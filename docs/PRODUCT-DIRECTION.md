@@ -3,7 +3,7 @@
 <a id="macseed--product-direction-and-delivery-sequence"></a>
 
 - **Decision date:** 2026-10-29
-- **Revision:** 2026-11-23 — Shell 1.0 scope and recovery requirements clarified
+- **Revision:** 2026-11-25 — everyday Shell, SSH and Git recovery and their integration approved as priorities before Stage 3C
 - **Status:** Native UI baseline visually accepted; later refinements and release qualification retain their own gates
 - **Repository:** `jetiaks-AKS/macseed`
 - **Working branch:** `develop`
@@ -30,13 +30,30 @@ it carries the same safety and verification standards as Standard Setup.
 
 Macseed is not a replacement for Migration Assistant, Time Machine, a filesystem backup, a complete Mac clone or a universal third-party application configuration migrator. Avoid stale caches, logs, sessions, unqualified preferences and broad copying of application data. Do not claim that an entire machine or application health is verified merely because supported requirements matched.
 
-Macseed must remain maintainable by a small developer project.
-Balance 1.0 development across the major environment categories. Every selectable
-Capture capability needs a working Restore, Verify and independent Check path.
-Capture alone does not complete a capability. Surface unsupported Shell forms in
-coverage diagnostics and reserve selectable items for supported recovery. A
-supported item can still be blocked on a particular target by conflicts, unsafe
-placement or missing prerequisites.
+Prioritize state that is difficult to reconstruct by hand, requires recovery across
+several tools, or depends on relationships such as a Git checkout using an SSH
+profile. Shell, SSH and Git serve everyday Mac recovery within this broader product.
+Specialized management of shells, repositories, SSH connections or credentials falls
+outside its purpose. Preserve accepted capabilities as the baseline for expansion.
+
+Before each bounded checkpoint, compare the proposed recovery with native
+export/import, cloud sync, remote repositories and specialized backups. Give
+straight duplication low priority. Even where recovery already exists, combining
+separate steps or restoring a lost dependency can justify the work. Weigh gains in
+portability, usability and integration alongside
+user demand and Core reuse against security, compatibility, implementation effort,
+ongoing maintenance and release readiness. Decide what 1.0 needs and what can
+wait for user feedback. Deferring an approved priority or advancing to another
+major stage requires a product-owner decision. Keep the overall scope maintainable
+for a small development team.
+
+Distinguish portable configuration and activation from application data, caches,
+credentials, repository contents and accumulated history. Before saving a Bundle,
+Capture must explain what can be recovered and which observed forms are unsupported
+or could not be assessed. Every selectable requirement needs a working Restore,
+Verify and independent Check path. Preview must identify conflicts, unsafe placement
+and missing prerequisites. Verification and Check must describe the scope actually
+assessed so that a partial match cannot imply complete migration of a domain.
 
 ## 2. Three equally important everyday workflows
 
@@ -58,9 +75,9 @@ placement or missing prerequisites.
 | macOS Settings | **Primary:** maximize useful **reliably supported** settings | Extend by evidence, with honest stored-value vs effective-behavior Verification and cross-version compatibility. No undocumented/destructive shortcuts. |
 | Saved Environment / Status | **Primary:** reusable reference, explicit comparison and manual reapplication | Preserve the existing Bundle V1 and Core pipeline. No auto cleanup, background drift daemon or separate comparison engine. |
 | VS Code Settings / Extensions | **Application Extras → VS Code:** Extensions and Settings only | Independent item/category selection. New application support requires confirmed demand, a separate product decision, qualified Core support and tests; no placeholders or universal adapter framework. |
-| Git configuration, repositories, linked worktrees | **For Experienced Users → Git** | Keep and qualify current supported scope, including implemented bounded SSH clone dependencies. Do not reopen unlimited Git topology or transport coverage. |
+| Git configuration, repositories, linked worktrees | **For Experienced Users → Git** | Preserve supported topology and SSH clone dependencies. Practical expansion of local Git configuration is planned. |
 | SSH configuration / selected SSH identities | **For Experienced Users → SSH → Configuration / SSH Keys** | Independent selection; separately encrypted, opt-in/default-off identities. Configuration restoration, explicit IdentityFile corrections, authenticated per-identity selection and safe custom destinations are implemented; `~/.ssh` remains the default. Stage 16H manual acceptance retains its original scope; joint SSH E2E stays open. |
-| Zsh / Shell | **For Experienced Users → Shell** | The 1.0 scope includes accepted B4 Custom Commands, B5 Variables & PATH and accepted B6A Shell Settings. Existing Bundles retain their recovery contracts, including eligible historical Saved Zsh files. |
+| Zsh / Shell | **For Experienced Users → Shell** | B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings are accepted within their recorded scopes. B6B is planned. Existing Bundles retain their recovery contracts, including eligible historical Saved Zsh files. |
 | `.code-workspace` descriptors | **For Experienced Users → Workspace, default OFF; scope frozen for 1.0** | Preserve Core, tests, Bundle V1, legacy selected-descriptor Restore, Verification and Status. No feature expansion or dependency auto-selection; only supported names/folder relationships. |
 | Workspace Folders (structure only) | **For Experienced Users → Workspace, default OFF; no ordinary promotion** | Preserve the Core domain, explicit folder-only Capture, descriptor dependencies and folder-only Bundle Restore selectors. Both accepted selection screens expose folders. No general file-content migration. |
 | Workspace file content transfer | **Deferred possible optional capability**, not required for 1.0 | Only after value, safety, provenance, conflict, permissions, privacy, and transport/storage contract assessment. No general folder migrator/backup. |
@@ -239,10 +256,12 @@ Possible Saved Environment history/profiles, confirmed-difference preselection f
 The Shell taxonomy is **Custom Commands**, **Variables & PATH**, and
 **Shell Settings**. Show Shell Settings only for actual supported requirements. B6A adds qualified static options, history parameters and interactive keymap selection
 through the [typed Shell contract](toolkit/CONFIGURATION.md#shell-settings-b6a).
-History contents stay outside migration. Starship, zoxide, fzf, completion/compinit
-and framework-managed plugins or themes remain candidates for a separate B6B
-product decision. Proceed only for a specific unmet migration need with a bounded
-recovery and qualification contract.
+B6B prioritizes native Zsh completion, Starship activation and recovery of useful
+Starship configuration, then fzf and zoxide integration. Evaluate the
+[B5 initializer support](toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
+and B6A startup placement before considering new mechanisms. Use the same
+activation and placement behavior for fzf and zoxide where practical. Preserve
+accepted B4/B5/B6A behavior, Native presentation and historical Bundle recovery.
 
 Custom Commands contains **Aliases & Functions** and optional **Scripts** in
 Capture/Rebuild Selection.
@@ -260,8 +279,9 @@ separate Automation/LaunchAgents evaluation; neither is current implementation.
 
 Exact transfer of selected Shell configuration files is technically feasible.
 Reconsider it only with real user feedback on unmet migration needs. Generic
-dotfiles management, arbitrary Shell activation, completion and prompt integrations,
-broad Plugins & Themes and comprehensive framework migration are deferred.
+dotfiles management, arbitrary dynamic startup execution, deep framework or
+plugin-manager migration, broad Plugins & Themes and transfer of accumulated
+history or application data remain deferred pending separate approval.
 
 Startup files, ZDOTDIR, source paths, dependencies and Homebrew initialization are
 provenance/prerequisites within functional items, not permanent extra categories.
@@ -283,13 +303,49 @@ portable provenance and definition order, and explain exclusions through existin
 coverage diagnostics. Runtime command-type evidence alone proves neither source
 provenance nor Capture eligibility.
 
+### SSH Configuration Completion
+
+Build on the [current literal Host profile contract](toolkit/CONFIGURATION.md#ssh-configuration)
+and preserve Secure Transfer and SSH Keys. Priorities for evaluation are common
+scalar directives, global defaults and `Host *`, literal profiles that omit
+`HostName`, bounded `Include` relationships and `ProxyJump`. Assess common
+forwarding and connection reuse settings where they solve a practical recovery need.
+Each supported subset must preserve OpenSSH ordering, precedence and dependencies,
+including settings inherited by selected hosts, as well as privacy and safe
+publication. Exact directive coverage remains a checkpoint decision. Arbitrary
+executable directives, complex conditionals, external providers and specialized
+key types require separate product decisions.
+
+### Git Configuration Completion
+
+Bring everyday local configuration coverage closer to the existing repository and
+worktree recovery. Starting from the [supported global keys](toolkit/CONFIGURATION.md#git-generated-state),
+evaluate Git aliases, common push/fetch/pull behavior, global ignore configuration,
+personal/work profiles with bounded `includeIf` relationships, signing settings,
+credential-helper references and useful editor, merge and diff settings. Ordinary
+configuration transfer excludes credentials, tokens and signing secrets.
+
+Remote repositories supply published history. Macseed reconstructs local settings,
+checkout locations, branches, topology and dependencies. Recovery of unpushed
+commits, arbitrary working-tree contents, complex hooks, filters, Git LFS and
+general repository backup stay outside this expansion pending separate evaluation.
+
+### Developer Environment Integration
+
+Resolve missing relationships across Shell, SSH, Git and Workspace where they
+affect recovery of a selected requirement. For SSH-dependent Git recovery, build
+on the [existing clone dependencies](toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
+and qualify readiness for the effective endpoint. Preserve explicit selection,
+dependency order and the distinction between saved configuration, local identity
+evidence and successful remote authentication. Retain accepted functional evidence
+and obtain missing real-Mac, Native and packaged evidence at their respective gates.
+
 ## 7. Next action
 
-Proceed to **Stage 3C Recovery** with the accepted Shell functionality and legacy
-Bundle compatibility intact. Keep release qualification for shipped capabilities
-in scope through remaining Stage 16 work, Stage 17 distribution and release preparation.
-[Roadmap](../ROADMAP.md#current-practical-execution-order) owns order and stage status;
-[TODO](../TODO.md#shell-qualification) owns remaining Shell qualification.
+The next functional checkpoint is bounded B6B work on native Zsh completion.
+[Roadmap](../ROADMAP.md#current-practical-execution-order) owns the sequence through
+1.0. [TODO](../TODO.md#shell--zsh-functional-completion--current) tracks the open
+Shell work, including the separate hosted CI gates for B5 and B6A.
 
 Fast CI / Full CI separation is deferred. Keep mandatory Full CI, its registered
 coverage and existing scheduling unchanged. Use focused regression, security and

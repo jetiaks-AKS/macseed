@@ -1419,12 +1419,12 @@ operational claims. Qualify required local files/tools under their owning contra
 report opaque behavior and unresolved dependencies honestly without converting a
 network outage into a declaration mismatch or claiming command execution succeeded.
 These broader dependencies do not reopen the accepted four-object checkpoint.
-Bounded [Functions Restore/Check](#functions-restore-verify--check-b3) follows B2B Capture;
-the later Stage 3C order remains unchanged.
+Bounded [Functions Restore/Check](#functions-restore-verify--check-b3) follows B2B Capture.
 
-Broader Functions prerequisites, additional provider profiles, broader alias forms, metadata-safe updates
-and framework/plugin prerequisites remain the
-[next bounded slices](../../TODO.md#shell--zsh-functional-completion--current).
+Broader Functions prerequisites, provider profiles, alias forms, metadata-safe
+updates and framework/plugin prerequisites extend beyond this contract. The
+[Shell priorities](../PRODUCT-DIRECTION.md#shell-scope-for-10) define the planned
+B6B scope and deferrals.
 Oh My Zsh and plugin-manager configuration is distinct from installed frameworks;
 Homebrew initialization is distinct from a portable static value. Neither silent
 installation nor arbitrary sourcing is part of this contract.

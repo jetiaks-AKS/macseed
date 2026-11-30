@@ -42,9 +42,10 @@ durable journals, Stop and safety fences remain implemented. Unified UI Scenario
 Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings have
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
 accepted. B5/B6A hosted CI and packaged clean-Mac qualification remain open.
-Further Shell integrations require a separate product decision. Stage 3C Recovery
-precedes remaining Stage 16 functionality, Stage 17 distribution, final comprehensive
-qualification and Early Access / 1.0. Fast/Full CI separation is deferred; retain all
+Bounded B6B Shell work comes next, followed by SSH Configuration Completion, Git
+Configuration Completion and Developer Environment Integration before Stage 3C
+Recovery. Obtain the product owner's decision before deferring an approved
+priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
 [execution order](ROADMAP.md#current-practical-execution-order), one checkpoint
 at a time without unrelated task hopping; historical slice IDs are unchanged.

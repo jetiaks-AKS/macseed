@@ -14,7 +14,7 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
 - **Implemented — Qualification Open:** development-runtime execution, completion
   and integration, native Workspace E2E, Homebrew Setup Installer handoff and the
   remaining supported-domain, lifecycle, security and accessibility gates.
-- **Current functional priority:** Stage 3C Recovery. Functional B4 Custom Commands passed real-Mac
+- **Current functional priority:** Shell functional completion through bounded B6B checkpoints. B4 Custom Commands passed real-Mac
   GUI acceptance on 2026-11-18. B5 Variables & PATH passed its
   [controlled real-Mac mixed Capture, Restore and Check](docs/qualification/SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance).
   [Provider qualification](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c),
@@ -22,7 +22,7 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
   B6A Shell Settings passed [controlled functional and visual acceptance](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md).
   Two real Native Restore cycles verified all five selected settings. Hosted CI for B6A
   and final packaged clean-Mac qualification remain open.
-  Additional integrations require a separate [product decision](docs/PRODUCT-DIRECTION.md#shell-scope-for-10).
+  [B6B priorities](docs/PRODUCT-DIRECTION.md#shell-scope-for-10) begin with native Zsh completion.
 - **Aliases & Scripts v5 — Implemented / Real GUI E2E Accepted (2026-11-15):** independent Add Script
   selection and alias-linked discovery, executable/non-executable Shell/Python
   transfer in Bundle V1, bounded resources, quarantine preservation, protected parent creation and file-level
@@ -53,10 +53,6 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
   restored three Aliases, three Functions and two Scripts after controlled removal.
   All eight verified and matched, the restored commands ran, and repeat Rebuild was a no-op.
   Dynamic startup, broader prerequisites, other platforms and packaged-release qualification remain open.
-- **Before Macseed 1.0:** finish Stage 3C and remaining Stage 16 functionality;
-  implement Stage 17 autonomous distribution; then complete comprehensive Native
-  Desktop/packaged clean-Mac qualification and Early Access. No stage is closed by
-  an ordinary functional checkpoint.
 
 Follow the [Current Execution Order](#current-practical-execution-order); a listed
 priority is not authorization to start another checkpoint. Implementation, local
@@ -247,23 +243,35 @@ The [Shell contract](docs/toolkit/CONFIGURATION.md#shell--zsh-configuration)
 defines the implemented recovery behavior. Retain its [qualification tasks](TODO.md#shell-qualification)
 alongside the following functional and release sequence.
 
-1. **Stage 3C Recovery — next functional checkpoint.** Extend
+1. **Shell functional completion.** Start B6B with native Zsh completion, then
+   address Starship activation and useful configuration, and shared fzf/zoxide
+   integration where practical. Assess reuse of B5 initializers and B6A placement.
+2. **SSH Configuration Completion.** Evaluate everyday Host settings, defaults,
+   includes and connection relationships against the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
+   Preserve OpenSSH precedence and the accepted Secure Transfer and SSH Keys flows.
+3. **Git Configuration Completion.** Extend local configuration recovery around
+   the [Git priorities](docs/PRODUCT-DIRECTION.md#git-configuration-completion),
+   including everyday behavior and personal/work profiles.
+4. **Developer Environment Integration.** Close demonstrated dependency gaps across
+   Shell, SSH, Git and Workspace, including effective-endpoint readiness for
+   SSH-dependent clones. Retain final real transport and Native E2E gates.
+5. **Stage 3C Recovery.** Extend
    existing durable lifecycle/admission journals and Stop/fences with operation-owned
    reconciliation for ordinary Cask/DMG resources and uncertain process outcomes.
    Allow fresh preparation/execution only after authoritative reconciliation under
    the [Core contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
    Unknown/foreign evidence stays blocked: no automatic journal clearing, unrelated
    volume detachment, user-data deletion or whole-Mac rollback.
-2. **Remaining Stage 16 functional completion.** Close outstanding implementation
+6. **Remaining Stage 16 functional completion.** Close outstanding implementation
    gaps in existing supported capabilities, including remaining 16I/16K work, without
    reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve
    Homebrew Setup, Workspace, SSH, security, lifecycle and accessibility qualification
    requirements separately from implementation status.
-3. **[Stage 17 — autonomous distribution](#stage-17--distribution--clean-mac-e2e).**
+7. **[Stage 17 — autonomous distribution](#stage-17--distribution--clean-mac-e2e).**
    Implement checkout-independent bundled Core/Python/runtime, a managed writable
    workspace, signing, notarization and DMG delivery. Packaging implementation does
    not itself establish clean-Mac or release qualification.
-4. **Final comprehensive qualification.** Complete full application-wide Native
+8. **Final comprehensive qualification.** Complete full application-wide Native
    Desktop Capture → Rebuild → Verify → Check → no-op in an isolated macOS account,
    packaged clean-Mac E2E, supported-platform/interoperability matrices, real
    Restore/Check, security, interruption/recovery and accessibility release gates.
@@ -273,9 +281,14 @@ alongside the following functional and release sequence.
    before those workflows. Separate standalone native integration and controlled
    real-GUI gates under [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1)
    remain open despite the Python admission PASS; no issue is automatically closed.
-5. **[Early Access / Alpha](#early-access--alpha) → [Macseed 1.0](#macseed-10).**
-   Validate with external technical users, resolve observed issues and complete
-   release preparation only after mandatory gates and supported limits are recorded.
+9. **[Alpha / Early Access](#early-access--alpha).** Validate with external
+   technical users and refine recovery and usability from their feedback.
+10. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
+    gates are satisfied, feedback is addressed and supported limits are documented.
+
+Apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise)
+at each bounded checkpoint. Obtain the product owner's decision before deferring
+an approved priority or moving to another major stage.
 
 **Fast CI / Full CI separation is deferred.** Preserve the existing mandatory Full
 CI, every registered test and current optimization/scheduling. Functional checkpoints
@@ -310,7 +323,7 @@ categories while preserving partial-selection comparison baselines and V1 reader
 Disclosure of retained partial-selection inventories remains a product decision.
 Native Desktop SSH E2E, including Secure Check presentation and Change Location
 cancellation, is deferred to the existing full application-wide Native Desktop E2E
-in [execution step 5](#current-practical-execution-order), after functional development
+in [final comprehensive qualification](#current-practical-execution-order), after functional development
 and using an isolated macOS test account. Configured CI PASS remains distinct from
 these native and release gates.
 [Capture / Restore](docs/CAPTURE-RESTORE.md#ssh-environment-completion--developer-environment-closure)
@@ -342,10 +355,10 @@ owns the contracts and compatibility limits. Independent-clone fallback is forbi
 - Establish idempotency, fresh-inspection retry and representative real-world
   gates, including repeat/no-op convergence.
 
-Expanding the bounded local clone SSH profile/identity support, adding proxies or
-migrating additional SSH configuration requires a separate Git/SSH-stage decision.
-Current exclusions remain in force; filters and Git LFS are neither supported nor
-automatically approved for implementation.
+The SSH Configuration and Developer Environment Integration checkpoints will assess
+which profile and connection settings can safely participate in a clone. Capturing
+a setting alone does not qualify its transport. Filters and Git LFS remain outside
+the approved expansion.
 
 Any transfer of unique Workspace data requires a separate bounded secure migration
 contract; preserving existing files does not implement that transfer. Current
@@ -403,8 +416,7 @@ resolve supported HOME-relative paths and identify dependencies on captured
 Scripts. Enabling/activating restored jobs requires explicit user authorization;
 restoration must not run them automatically. Initial scope excludes system
 LaunchDaemons. Evaluate cron and other automation mechanisms separately later.
-These ideas do not reorder Stage 3C, remaining Stage 16,
-distribution, signing/notarization, final qualification and release preparation.
+These proposals remain outside the [current execution order](#current-practical-execution-order).
 
 **Possible, demand-driven Environment Manager capabilities:** independent Profiles,
 Saved Environment History, Semantic Comparison, Drift Detection and explicit

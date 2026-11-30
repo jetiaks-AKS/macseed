@@ -7,12 +7,23 @@ Close future gates with the evidence location, revision, host/runtime, selected 
 and result. Preserve accepted evidence and obtain only missing evidence under the
 authorized gate; an interrupted run is not a full PASS and does not justify broad reruns.
 
+For each functional checkpoint, apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise).
+Define what Capture discloses before Bundle save and what Preview, Verification
+and Check can establish when only part of the environment is supported.
+
 <a id="shell--zsh-functional-completion--current"></a>
 
-## Shell qualification
+## Shell functional completion
 
-The next functional checkpoint is [Stage 3C reconciliation](#cancellation-recovery-and-runtime-reliability).
-Keep the following release and compatibility checks for the accepted Shell scope.
+- [ ] Start B6B with native Zsh completion. Check which startup declarations
+  and load positions the existing B5 initializer and B6A placement contracts can
+  recover and verify. Identify unsupported forms before Bundle save.
+- [ ] Bound Starship activation and useful configuration recovery, including what
+  happens when the tool or its configuration is missing on the target.
+- [ ] Evaluate fzf and zoxide together for shared activation and placement. Keep
+  accepted B4/B5/B6A behavior, GUI and historical Bundle handling throughout B6B.
+
+## Shell qualification
 
 - [ ] Qualify the B6A patch in hosted CI, including the [symbolic source
   regression](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md#isolated-symbolic-source-regression).
@@ -25,10 +36,36 @@ Keep the following release and compatibility checks for the accepted Shell scope
 - [ ] Qualify Native behavior on supported platforms and retain selection,
   conflict, approval and repeat/no-op coverage for B4, B5, B6A and historical Bundles.
 
-Reopen [deferred Shell capabilities](docs/PRODUCT-DIRECTION.md#shell-scope-for-10)
-only against a concrete user need. Existing references retain the
+Existing references retain the
 [provider qualification limits](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
 and [open dependency cases](docs/toolkit/CONFIGURATION.md#remaining-shell-recovery-integration-planned).
+
+## SSH Configuration Completion
+
+- [ ] Select the first recoverable subset of the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
+  Assess common scalars, global defaults, `Host *` and literal profiles without
+  `HostName`. Establish how partial selection preserves inherited values and order.
+- [ ] Evaluate bounded `Include`, `ProxyJump`, forwarding and connection reuse
+  against actual dependency, privacy and safe-publication requirements. Record
+  the supported forms and exclusions before making a requirement selectable.
+
+## Git Configuration Completion
+
+- [ ] Bound aliases, push/fetch/pull behavior and global ignore recovery against
+  the [current direct-global-key contract](docs/toolkit/CONFIGURATION.md#git-generated-state).
+- [ ] Evaluate personal/work profiles and bounded `includeIf` with their file
+  relationships. Assess editor, merge, diff, signing and credential-helper
+  settings. Specify which references can be restored and verified without
+  transferring secrets or running arbitrary configuration.
+
+## Developer Environment Integration
+
+- [ ] Identify missing recovery relationships among selected Shell requirements,
+  SSH profiles and keys, Git configuration and Workspace checkouts. Reuse
+  existing Core dependency handling and preserve explicit consent and ordering.
+- [ ] Resolve effective-endpoint readiness for SSH-dependent Git clones, including
+  local endpoints. Bind readiness to the selected transport at preparation and
+  execution. Retain the [isolated Git-over-SSH qualification gate](#ssh-environment-completion--developer-environment-closure).
 
 ## Complete Workspace & Git Worktree Restoration
 
@@ -312,9 +349,9 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
 
 These are optional future decisions, not Workspace closure or 1.0 requirements.
 
-- [ ] If demand warrants, assess any expansion of bounded local clone SSH profiles/
-  identity routing, additional migration or proxy support under a separate Git/SSH
-  contract. Keep existing exclusions; filters/LFS require their own scope decision.
+- [ ] If demand warrants, evaluate SSH transport or identity routing beyond the
+  [approved configuration priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
+  Filters and Git LFS require their own scope decision.
 - [ ] Assess any future unique Workspace-data transfer for value, provenance,
   conflicts, permissions, privacy and transport/storage safety before defining a
   bounded secure migration contract. Keep current folder restoration structure-only.
