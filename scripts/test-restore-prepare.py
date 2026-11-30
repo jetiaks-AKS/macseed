@@ -990,14 +990,25 @@ esac
         prepared = self.plan_result()
         rows = [row for row in prepared['plan'] if row['domain'] == 'macos-screenshots']
         self.assertEqual({(row['item_id'], row['action'], row['disposition']) for row in rows},
-                         {('com.apple.screencapture/location', 'set_preference', 'planned'),
+                         {('destination', 'none', 'satisfied'),
+                          ('com.apple.screencapture/location', 'set_preference', 'planned'),
                           ('SystemUIServer', 'restart_process', 'planned')})
         self.assertTrue(prepared['readiness']['ready'])
         defaults.write_text('#!/bin/bash\necho "The domain/default pair of ($2, $3) does not exist" >&2; exit 1\n')
         matched = self.plan_result()
         rows = [row for row in matched['plan'] if row['domain'] == 'macos-screenshots']
         self.assertEqual([(row['item_id'], row['action'], row['disposition']) for row in rows],
-                         [('com.apple.screencapture/location', 'none', 'satisfied')])
+                         [('destination', 'none', 'satisfied'),
+                          ('com.apple.screencapture/location', 'none', 'satisfied')])
+        # Keep the matching preference when only its target directory is missing.
+        (self.home / 'Desktop').rmdir()
+        directory_only = self.plan_result()
+        rows = [row for row in directory_only['plan'] if row['domain'] == 'macos-screenshots']
+        self.assertEqual([(row['item_id'], row['action'], row['disposition']) for row in rows],
+                         [('destination', 'create_directory', 'planned'),
+                          ('com.apple.screencapture/location', 'none', 'satisfied')])
+        self.assertFalse((self.home / 'Desktop').exists())
+        (self.home / 'Desktop').mkdir()
         (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 28.0\n')
         blocked = self.plan_result()
         self.assertFalse(blocked['readiness']['ready'])

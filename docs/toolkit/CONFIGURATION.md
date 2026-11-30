@@ -1776,6 +1776,8 @@ HOME. No silent `/Users/old-user` rewrite or external mount creation is allowed.
 - Destination requires write/execute access. Observation failure is not absence;
   path checks are not a race-free sandbox.
 
+For a managed save location, Preview reports directory availability and the effective
+location preference as separate requirements, including when both match.
 Preview distinguishes directory creation, preference write and restart, in that
 order. Prepare/verify the directory before writing the preference; failure blocks
 the write. Directory-only and boolean-only changes do not restart SystemUIServer.

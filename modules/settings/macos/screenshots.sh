@@ -182,12 +182,11 @@ preview_screenshots_settings() {
         screenshots_boolean_settings preview
         return 2
     fi
-    if [[ -n "$SCREENSHOTS_DESTINATION" && "$SCREENSHOTS_DIRECTORY_MISSING" != true && "$SCREENSHOTS_PREFERENCE_CHANGED" != true ]]; then
-        preview_record macos-screenshots com.apple.screencapture/location none satisfied
-    fi
     if [[ "$SCREENSHOTS_DIRECTORY_MISSING" == true ]]; then
         preview_record macos-screenshots destination create_directory planned
         preview_action "Would create screenshots directory: $SCREENSHOTS_DESTINATION"
+    elif [[ -n "$SCREENSHOTS_DESTINATION" ]]; then
+        preview_record macos-screenshots destination none satisfied
     fi
     if [[ "$SCREENSHOTS_PREFERENCE_CHANGED" == true ]]; then
         preview_record macos-screenshots com.apple.screencapture/location set_preference planned
@@ -198,6 +197,8 @@ preview_screenshots_settings() {
         [[ "$DEFAULTS_OBSERVED_PRESENT" != true ]] || current="$DEFAULTS_OBSERVED_VALUE"
         preview_action "Would change macOS setting: com.apple.screencapture/location ($current -> $SCREENSHOTS_DESTINATION)"
         preview_action "Would restart process: SystemUIServer"
+    elif [[ -n "$SCREENSHOTS_DESTINATION" ]]; then
+        preview_record macos-screenshots com.apple.screencapture/location none satisfied
     fi
     screenshots_boolean_settings preview
 }

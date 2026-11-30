@@ -299,6 +299,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Rebuild Preview counts the screenshot destination directory and the macOS
+  save-location preference independently, including when either already matches.
+  Its satisfied count now agrees with Check for the same selected requirements.
+
 * Rebuild can restore missing Aliases and Functions to a qualified startup file
   that also loads unrelated Git-managed sources. Preview checks the proposed
   declarations and their load order before offering the append.
