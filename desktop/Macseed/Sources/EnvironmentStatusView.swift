@@ -109,7 +109,6 @@ struct EnvironmentStatusActions: View {
     private func chooseReference() {
         let panel = NSOpenPanel()
         panel.title = "Choose Saved Environment"
-        panel.message = "Select a Macseed Saved Environment (.mbt) to check against this Mac."
         panel.prompt = "Choose Saved Environment"
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -180,7 +179,7 @@ struct EnvironmentComparisonView: View {
                     ComparisonMetricCard(outcome: outcome, count: outcome.count(result), explanation: outcome.explanation(result))
                 }
             }
-            if result.needsAttention || result.counts["extra", default: 0] > 0 || result.counts["unverified", default: 0] > 0 || result.counts["unresolved", default: 0] > 0 {
+            if !result.message.isEmpty && (result.needsAttention || result.counts["extra", default: 0] > 0 || result.counts["unverified", default: 0] > 0 || result.counts["unresolved", default: 0] > 0) {
                 Text(result.message).font(.callout).foregroundStyle(.secondary)
             }
             Text("Details by Category").font(.headline).accessibilityAddTraits(.isHeader)
@@ -199,7 +198,6 @@ struct EnvironmentComparisonView: View {
                         }
                     }.modifier(WorkspaceCardSurface())
                 }
-                Text("Nothing will be removed or changed.").font(.callout).foregroundStyle(.secondary)
             }
             .contentMargins(.trailing, pinnedList ? 18 : 0, for: .scrollContent)
             .padding(.trailing, pinnedList ? -18 : 0)
@@ -330,7 +328,8 @@ struct EnvironmentComparisonDomain: View {
         }.padding(.vertical, 6)
     }
     private var content: some View {
-        let sharedIDs = sharedObservationItemIDs
+        let groups = sharedObservationGroups
+        let sharedIDs = Set(groups.filter(\.suppressLeafExplanation).flatMap(\.ids))
         return VStack(alignment: .leading, spacing: 0) {
             if !childCategories.isEmpty {
                 ForEach(childCategories) { child in
@@ -355,8 +354,8 @@ struct EnvironmentComparisonDomain: View {
                 if category.id == "secure-ssh-identities", let secureActions {
                     secureActions.padding(.leading, CGFloat(depth + 1) * 24 + 34).padding(.vertical, 8)
                 }
-                if !sharedIDs.isEmpty {
-                    Text(category.id.hasPrefix("homebrew-") ? "Couldn’t read Homebrew state." : "Couldn’t read the current state of this category.")
+                ForEach(groups, id: \.message) { group in
+                    Text(group.message)
                         .font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
                 }
                 let items = EnvironmentComparisonView.visibleCategory(category).items
@@ -389,17 +388,26 @@ struct EnvironmentComparisonDomain: View {
             .accessibilityValue(showsStatus ? "" : EnvironmentComparisonView.visibleCategory(category).comparisonStatusText)
     }
     var sharedObservationFailure: Bool { !sharedObservationItemIDs.isEmpty }
-    var sharedObservationItemIDs: Set<String> {
-        let items = EnvironmentComparisonView.visibleCategory(category).items
+    var sharedObservationItemIDs: Set<String> { Set(sharedObservationGroups.flatMap(\.ids)) }
+    private var sharedObservationGroups: [(message: String, ids: [String], suppressLeafExplanation: Bool)] {
         guard childCategories.isEmpty else { return [] }
-        let candidates = items.filter { item in
-            guard item.status == .unverified, let facts = technicalFacts[item.id], facts.count == 1, let fact = facts.first else { return false }
-            return fact.result == "unverified" && fact.reason == "observation_failed"
-                && fact.phase == "observation" && fact.support == "supported" && fact.codes == ["observation_failed"]
+        let items = EnvironmentComparisonView.visibleCategory(category).items
+        var cli: [String] = [], observation: [String] = []
+        var observationPredicate: String?
+        for item in items {
+            guard let facts = technicalFacts[item.id], facts.count == 1,
+                  let fact = facts.first, let predicate = fact.predicate else { continue }
+            if category.id == "vscode-extensions", fact.vscodeCLIUnavailable {
+                cli.append(item.id)
+            } else if item.status == .unverified, fact.result == "unverified", fact.reason == "observation_failed",
+                      fact.phase == "observation", fact.support == "supported", fact.codes == ["observation_failed"] {
+                if observationPredicate == nil { observationPredicate = predicate }
+                if observationPredicate == predicate { observation.append(item.id) }
+            }
         }
-        guard let first = candidates.first, let predicate = technicalFacts[first.id]?.first?.predicate else { return [] }
-        let matching = candidates.filter { technicalFacts[$0.id]?.first?.predicate == predicate }
-        return matching.count > 1 ? Set(matching.map(\.id)) : []
+        return [(ComparisonTechnicalFact.vscodeCLIMessage, cli, false),
+                (category.id.hasPrefix("homebrew-") ? "Couldn’t read Homebrew state." : "Couldn’t read the current state of this category.", observation, true)]
+            .filter { $0.1.count > 1 }
     }
     static func visibleOutcomes(_ counts: [ComparisonOutcome: Int]) -> [ComparisonOutcome] {
         ComparisonOutcome.allCases.filter { counts[$0, default: 0] > 0 }
@@ -471,7 +479,7 @@ struct EnvironmentComparisonItem: View {
                             ContextualHelpButton(id: "check.help." + item.id, title: item.title, description: coverageHelp,
                                 hint: "Shows coverage details without changing this Mac.")
                         }
-                    } else { Text(item.title).help(item.pathHelp ?? item.title).accessibilityHint(item.pathHelp ?? item.title) }
+                    } else { Text(item.title).distinctHelp(item.pathHelp, label: item.title) }
                     if !suppressExplanation, let explanation = item.comparisonExplanation {
                         Text(explanation).font(.caption).foregroundStyle(.secondary)
                     }
@@ -529,7 +537,7 @@ enum ComparisonOutcome: String, CaseIterable, Identifiable {
         switch self { case .match: "checkmark.circle.fill"; case .different: "exclamationmark.triangle.fill"; case .missing: "xmark.circle.fill"; case .notApplicable: "minus.circle.fill"; case .needsAttention: "questionmark.circle.fill" }
     }
     var explanation: String {
-        switch self { case .match: "Checks match"; case .different: "Checks differ"; case .missing: "Not found on this Mac"; case .notApplicable: "No requirement in selected scope"; case .needsAttention: "Unsupported or incomplete checks" }
+        switch self { case .match: ""; case .different: "Checks differ"; case .missing: "Not found on this Mac"; case .notApplicable: "No requirement in selected scope"; case .needsAttention: "Unsupported or incomplete checks" }
     }
     func count(_ result: EnvironmentStatusPresentation) -> Int {
         switch self {
@@ -580,8 +588,9 @@ struct ComparisonMetricCard: View {
     let explanation: String
     var body: some View {
         WorkspaceMetricCard(title: outcome.title, value: count.map(String.init), symbol: outcome.symbol,
-            tint: outcome.tint, explanation: explanation)
+            tint: outcome.tint, explanation: explanation.isEmpty ? nil : explanation)
             .accessibilityLabel(outcome.title + (explanation.isEmpty ? "" : ". " + explanation))
+            .accessibilityAddTraits(.isStaticText)
     }
 }
 

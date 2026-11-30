@@ -12,6 +12,13 @@ extension EnvironmentValues {
     }
 }
 
+extension View {
+    @ViewBuilder func distinctHelp(_ help: String?, label: String) -> some View {
+        if let help, !help.isEmpty, help != label { self.help(help).accessibilityHint(help) }
+        else { self }
+    }
+}
+
 // The workspace supplies a bounded height. Standalone presentation renders keep
 // their intrinsic size; only the list scrolls in a workflow window.
 struct WorkflowList<Content: View>: View {
@@ -435,7 +442,7 @@ struct TaskDomainList: View {
     var expansion: Binding<Set<String>>? = nil
     var settingsExpansion: Binding<Bool>? = nil
     var prerequisiteReasons: [String: Set<String>] = [:]
-    var captureShellScripts: [CoreShellScript]? = nil
+    var captureShellScripts: [CoreShellScript] = []
     var captureShellScriptInspections: [String: CoreShellScriptInspection] = [:]
     var plannedShellScripts: [CoreShellScript] = []
     @TaskViewState<Set<String>> private var expanded = []
@@ -493,7 +500,7 @@ struct TaskDomainList: View {
                                     summary: "Ready to Save", attention: [.attention, .unverified, .failed, .partial].contains(domain.state) ? "Needs Attention" : nil))
                             },
                             settingsItems: captureSettingsDomain.map { AnyView(captureShellSettings($0)) },
-                            shellScripts: captureShellScripts.map { AnyView(captureScripts($0)) },
+                            shellScripts: captureShellScripts.isEmpty ? nil : AnyView(captureScripts(captureShellScripts)),
                             summary: { rows in
                                 if rows.contains(where: { [TaskRowState.attention, .unverified, .failed, .partial].contains($0.state) }) { return "Needs Attention" }
                                 return rows.isEmpty && captureSecureTransferGroup == nil ? "Not Included" : captureResultLayout ? "Saved" : "Ready to Save"
@@ -501,10 +508,20 @@ struct TaskDomainList: View {
                             attention: { $0.contains { [TaskRowState.attention, .unverified, .failed, .partial].contains($0.state) } ? "Needs Attention" : nil }) { domain in
                             if domain.id == "macos-settings", !settingsCategories.isEmpty {
                                 captureSettings(domain)
-                            } else if domain.id != "shell-zsh" || domain.items.contains(where: { ($0.id.hasPrefix("shell-zsh:shell-alias:") || $0.id.hasPrefix("shell-zsh:shell-function:")) }) || (captureShellScripts == nil && domain.items.contains(where: { !isEnvironmentItem($0) })) {
-                                domainRow(TaskDomainPresentation(id: domain.id, title: domain.title, symbol: domain.symbol,
-                                    items: domain.items.filter { !$0.id.hasPrefix("shell-zsh:shell-script:") && !isEnvironmentItem($0) }, activityState: domain.activityState, scopeInformation: domain.scopeInformation))
-                                    .padding(.leading, CaptureChildRowGrid.leadingInset + (domain.id == "shell-zsh" && domain.items.contains { ($0.id.hasPrefix("shell-zsh:shell-alias:") || $0.id.hasPrefix("shell-zsh:shell-function:")) } ? CaptureReviewPresentation.hierarchyStep : 0))
+                            } else {
+                                let members = captureMembers(of: domain)
+                                if captureResultLayout, domain.id == "shell-zsh", !members.isEmpty,
+                                   members.allSatisfy({ $0.captureRole == .categoryWarning }) {
+                                    // A physical Shell issue can survive without any saved definitions.
+                                    domainContents(TaskDomainPresentation(id: domain.id, title: domain.title, symbol: domain.symbol, items: members))
+                                } else if domain.id != "shell-zsh" || members.contains(where: {
+                                    $0.id.hasPrefix("shell-zsh:shell-alias:") || $0.id.hasPrefix("shell-zsh:shell-function:") ||
+                                    (!captureResultLayout && $0.captureRole == .categoryWarning)
+                                }) || (captureShellScripts.isEmpty && !members.isEmpty) {
+                                    domainRow(TaskDomainPresentation(id: domain.id, title: domain.title, symbol: domain.symbol,
+                                        items: members, activityState: domain.activityState, scopeInformation: domain.scopeInformation))
+                                        .padding(.leading, CaptureChildRowGrid.leadingInset + (domain.id == "shell-zsh" && members.contains { ($0.id.hasPrefix("shell-zsh:shell-alias:") || $0.id.hasPrefix("shell-zsh:shell-function:")) } ? CaptureReviewPresentation.hierarchyStep : 0))
+                                }
                             }
                         }
                     } else {
@@ -737,6 +754,10 @@ struct TaskDomainList: View {
         return CoreCaptureInventoryRow.Item.isEnvironmentID(String(item.id.dropFirst("shell-zsh:".count)))
     }
 
+    private func captureMembers(of domain: TaskDomainPresentation) -> [TaskItemPresentation] {
+        domain.items.filter { !$0.id.hasPrefix("shell-zsh:shell-script:") && !isEnvironmentItem($0) }
+    }
+
     private var captureEnvironmentDomain: TaskDomainPresentation? { captureDeclarations(settings: false) }
     private var captureSettingsDomain: TaskDomainPresentation? { captureDeclarations(settings: true) }
 
@@ -746,18 +767,17 @@ struct TaskDomainList: View {
         guard !items.isEmpty else { return nil }
         return TaskDomainPresentation(id: settings ? DeveloperSelectionGroup.settingsID : DeveloperSelectionGroup.environmentID,
             title: settings ? DeveloperSelectionGroup.settingsTitle : "Variables & PATH", symbol: settings ? "slider.horizontal.3" : "list.bullet.rectangle",
-            items: items, activityState: shell.activityState)
+            items: items, activityState: captureResultLayout ? nil : shell.activityState)
     }
 
-    private func confirmationSettingGroups(_ settings: TaskDomainPresentation) -> [TaskDomainPresentation] {
-        guard !captureResultLayout else { return [] }
-        return ShellSettingGroup.sections(settings.items, by: \.item.shellSettingGroup).map { group, items in
+    private func captureSettingGroups(_ settings: TaskDomainPresentation) -> [TaskDomainPresentation] {
+        ShellSettingGroup.sections(settings.items, by: \.item.shellSettingGroup).map { group, items in
             TaskDomainPresentation(id: group.disclosureID, title: group.title, symbol: "list.bullet", items: items)
         }
     }
 
     @ViewBuilder private func captureShellSettings(_ settings: TaskDomainPresentation) -> some View {
-        let groups = confirmationSettingGroups(settings)
+        let groups = captureSettingGroups(settings)
         if groups.isEmpty {
             domainContents(settings).padding(.leading, CaptureChildRowGrid.leadingInset)
         } else {
@@ -772,14 +792,19 @@ struct TaskDomainList: View {
         }
     }
 
-    private func captureDisclosureIDs(in scope: CaptureSelectionScope) -> Set<String> {
+    func captureDisclosureIDs(in scope: CaptureSelectionScope) -> Set<String> {
         let shell = domains.contains { $0.id == "shell-zsh" && $0.items.contains { $0.id.hasPrefix("shell-zsh:shell-alias:") || $0.id.hasPrefix("shell-zsh:shell-function:") || $0.id.hasPrefix("shell-zsh:shell-script:") } }
-        let settingIDs = captureSettingsDomain.map { [$0.id] + confirmationSettingGroups($0).map(\.id) } ?? []
-        return CaptureHierarchy.disclosureIDs(domains.map(\.id) + settingsCategories.map(\.id)
+        let settingIDs = captureSettingsDomain.map { [$0.id] + captureSettingGroups($0).map(\.id) } ?? []
+        var ids = CaptureHierarchy.disclosureIDs(domains.map(\.id) + settingsCategories.map(\.id)
             + (shell ? [ShellCommandPresentation.commandsID] : [])
             + settingIDs
             + (captureEnvironmentDomain == nil ? [] : [DeveloperSelectionGroup.environmentID])
-            + (captureShellScripts == nil ? [] : [ShellCommandPresentation.scriptsID]), scope: scope)
+            + (captureShellScripts.isEmpty ? [] : [ShellCommandPresentation.scriptsID]), scope: scope)
+        if captureResultLayout, let domain = domains.first(where: { $0.id == "shell-zsh" }),
+           captureMembers(of: domain).allSatisfy({ $0.captureRole == .categoryWarning }) {
+            ids.remove(domain.id)
+        }
+        return ids
     }
 
     private func captureScripts(_ scripts: [CoreShellScript]) -> some View {
@@ -791,25 +816,19 @@ struct TaskDomainList: View {
         }
         return DisclosureGroup(isExpanded: WorkflowExpansion.binding(ShellCommandPresentation.scriptsID, in: treeExpansion)) {
             VStack(alignment: .leading, spacing: 6) {
-                if !scripts.isEmpty {
-                    CaptureIncludedSettingsList(labels: scripts.map { ShellScriptPresentation.title($0.path, paths: scripts.map(\.path)) },
-                        helpLabels: Dictionary(uniqueKeysWithValues: scripts.map { (ShellScriptPresentation.title($0.path, paths: scripts.map(\.path)), "~/" + $0.path) }))
-                    Text(captureResultLayout ? "Selected script files were saved unencrypted." : "Selected script files will be saved unencrypted.")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else { Text("No script files selected for transfer.").font(.callout).foregroundStyle(.secondary) }
+                CaptureIncludedSettingsList(labels: scripts.map { ShellScriptPresentation.title($0.path, paths: scripts.map(\.path)) },
+                    helpLabels: Dictionary(uniqueKeysWithValues: scripts.map { (ShellScriptPresentation.title($0.path, paths: scripts.map(\.path)), "~/" + $0.path) }))
+                Text(captureResultLayout ? "Selected script files were saved unencrypted." : "Selected script files will be saved unencrypted.")
+                    .font(.callout).foregroundStyle(.secondary)
             }.padding(.vertical, 6)
         } label: {
             CaptureRowColumns(title: WorkspaceCategoryTitle(id: ShellCommandPresentation.scriptsID,
                 title: "Scripts", fallbackSymbol: "applescript", developerGroup: .shell),
                 status: VStack(alignment: .leading, spacing: 3) {
-                    if scripts.isEmpty {
-                        CaptureStatusText(title: "", secondary: true)
-                    } else {
-                        TaskStatusLabel(state: ready ? (captureResultLayout ? .completed : .planned) : .attention,
-                            title: ready ? (captureResultLayout ? "Saved" : "Ready to Save") : nil)
-                        Text("\(scripts.count) \(scripts.count == 1 ? "item" : "items") included")
-                            .font(.caption).foregroundStyle(.secondary).padding(.leading, CaptureStatusText.textInset)
-                    }
+                    TaskStatusLabel(state: ready ? (captureResultLayout ? .completed : .planned) : .attention,
+                        title: ready ? (captureResultLayout ? "Saved" : "Ready to Save") : nil)
+                    Text("\(scripts.count) \(scripts.count == 1 ? "item" : "items") included")
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, CaptureStatusText.textInset)
                 })
         }.disclosureGroupStyle(TaskDisclosureStyle())
             .padding(.leading, 16 + CaptureChildRowGrid.leadingInset + CaptureReviewPresentation.hierarchyStep)
@@ -1000,9 +1019,9 @@ struct TaskDomainItems: View {
         }
     }
     private func details(_ item: TaskItemPresentation, suppressExplanation: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(itemTitles[item.id] ?? item.item.title)
-                .help(item.item.pathHelp ?? item.item.title).accessibilityHint(item.item.pathHelp ?? item.item.title)
+        let title = itemTitles[item.id] ?? item.item.title
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title).distinctHelp(item.item.pathHelp ?? item.item.title, label: title)
             if !suppressExplanation, !item.item.action.isEmpty, item.state != .matching || (restorePreview && item.sourceDomain == CoreRestorePreparation.secureDomain) {
                 Text(item.assistedAppStore?.message ?? item.item.action).font(.caption).foregroundStyle(.secondary)
             }

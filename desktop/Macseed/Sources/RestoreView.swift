@@ -103,7 +103,8 @@ struct RestoreAreaSelectionView: View {
         SelectionCategoryTitle(id: area.id, title: DeveloperSelectionGroup.title(area.id, fallback: area.label),
             symbol: RestoreRowIcon.symbol(for: area.id), flow: .rebuild,
             toggle: Self.hasDisclosure(area) ? { (expansion ?? $expanded).wrappedValue.toggle() } : nil,
-            information: area.id == "ssh-configuration" ? model.sshCorrectionSummary : nil)
+            information: area.id == "ssh-configuration" ? model.sshCorrectionSummary : nil,
+            wholeFileShell: area.id == "shell-zsh" && area.selectionMode == "category")
     }
     private var status: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -246,15 +247,12 @@ struct RestoreSelectionContent: View {
                 shellCommandsSummary: DeveloperSelectionGroup.summary(commandsState, available: true),
                 environmentStatus: AnyView(CaptureStatusText(title: CaptureStatusText.selectionCount(environmentSelected.count, total: environmentIDs.count), secondary: environmentSelected.isEmpty)),
                 environmentSelection: AnyView(NativeSelectionCheckbox("", state: SelectionState.summarize(selected: environmentSelected, children: Array(environmentIDs)),
-                    accessibilityTitle: "Select Variables & PATH", mixedSelectsAll: false) { model.selectShellItems(environmentIDs, included: $0) }),
+                    accessibilityTitle: "Select Variables & PATH", helpText: ShellDeclarationHelp.group(model.shellEnvironmentItems.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }, capture: false), mixedSelectsAll: false) { model.selectShellItems(environmentIDs, included: $0) }),
                 environmentItems: environmentIDs.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 0) {
                     ForEach(model.shellEnvironmentItems) { item in
                         CaptureItemSelectionRow(title: item.label, included: Binding(get: { environmentSelected.contains(item.id) },
                             set: { model.selectItem("shell-zsh", item: item.id, included: $0) }),
-                            helpButton: item.environment.map { detail in
-                                ContextualHelpButton(id: item.id, title: item.label, description: detail.explanation,
-                                    information: detail.context + " · " + detail.origin, hint: "Show declaration details", aboveFooter: true)
-                            })
+                            provenance: item.environment?.provenance)
                     }
                 }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep).padding(.trailing, 16)),
                 settingsStatus: AnyView(shellSettings.parentStatus),
@@ -1433,7 +1431,7 @@ struct RestoreResultItemRow: View {
         VStack(alignment: .leading, spacing: 4) {
             RestoreResultColumns {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.item.title).help(item.item.pathHelp ?? item.item.title).accessibilityHint(item.item.pathHelp ?? item.item.title)
+                    Text(item.item.title).distinctHelp(item.item.pathHelp, label: item.item.title)
                     if explanation == nil, !suppressExplanation, RestoreFinalDomain.showsItemDetails(item), let detail {
                         Text(detail).font(.caption).foregroundStyle(.secondary)
                     }

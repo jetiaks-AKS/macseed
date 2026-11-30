@@ -21,6 +21,8 @@ The subsequent optimization checkpoint remains **HOSTED NOT YET VERIFIED**.
 
 ## Reports
 
+- [B6B.1 Zsh Completion](SHELL-COMPLETION-B6B1-2026-11-30.md) records the accepted mixed Native run, exact restoration and cleanup, the subsequent accounting replay and the completion-file transfer decision.
+
 - [Shell Settings B6A](SHELL-SETTINGS-B6A-2026-11-25.md) records both accepted Native Restore cycles, independent Check, no-op Preview and cleanup.
 
 - [Variables & PATH Native lifecycle](SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance) records the accepted mixed B4+B5 real-Mac run, independent Check, repeat Preview and cleanup.

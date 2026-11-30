@@ -163,7 +163,7 @@ struct RestoreTaskPresentation {
     }
     static func scopeWarningMessages(_ plan: CoreRestorePreparation) -> [String] {
         (plan.scopeWarnings ?? []).map {
-            "Preview reported a category-level warning for \(CaptureCategory.title(for: $0)). Review its details before rebuilding."
+            "Preview reported a category-level warning for \(CaptureCategory.title(for: $0))."
         }
     }
     // A Preview scope warning can outlive the missing definitions that caused it.

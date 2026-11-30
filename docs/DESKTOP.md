@@ -235,6 +235,14 @@ and metadata boundaries.
 
 ### Contextual capability guidance
 
+Use Info only when the explanation changes what a user can decide or safely
+conclude. Prefer the relevant category or subgroup. Ordinary requirements and
+files have no routine Info button. Keep mandatory disclosures and explicit
+consent at their existing decision points. Status labels stand on their own
+unless a specific cause or recovery action adds information. Show a proven shared
+inspection problem once for its affected group and retain independent item issues.
+New presentation patterns require product-owner approval.
+
 Capture Review and Rebuild Selection use optional native `info.circle.fill` buttons beside
 categories with specific capability guidance. No description means no button; macOS
 preferences and unknown categories have none. Native popovers explain the flow's saved/restored scope, portability
@@ -363,6 +371,14 @@ when its count is positive.
 
 ### Capture Review — selection and disclosure
 
+Capture Review shows selectable requirements, existing manual-add actions and actionable
+observation failures, together with their parents. Empty branches are hidden.
+Add Script keeps Custom Commands available with an empty inventory. Definition
+coverage follows the selected Alias or Function IDs. Completion and other Shell
+declarations retain their own selection. Applicable Shell coverage is available at group level. Review counts each
+affected category once, independently of disclosure, and shows the cause in the
+affected branch. Saved requirements remain visible in Rebuild and Check.
+
 The ordinary group headers, Git, SSH, Workspace, Shell, Custom Commands, SSH Keys and VS Code have native tri-state masters:
 **checked** means all eligible descendants, **unchecked** none, and **mixed** a
 partial selection. Clicking an unchecked master selects its eligible scope and clicking
@@ -375,8 +391,7 @@ master and individual checkboxes; Capture automatically checks files after expli
 `DeveloperSelectionGroup` derives state from the existing model maps and invokes
 existing category/key selection methods; ordinary `CaptureGroupControls` is unchanged.
 `NativeSelectionCheckbox` retains native checkbox/accessibility
-semantics and a separate hit target from disclosure. An empty eligible scope has
-no active master and an Unavailable summary. Secure Transfer reuses its existing
+semantics and a separate hit target from disclosure. A manual-add branch with no eligible items keeps its action available and its master disabled. Secure Transfer reuses its existing
 `selectAllSecureIdentities` / `selectSecureIdentity` callbacks and shared selected-ID set.
 
 Application Extras and its VS Code subgroup currently cover the same two Core
@@ -443,6 +458,7 @@ trailing disclosure column. Secure Transfer shows the prepared SSH identity coun
 and retains its expandable identity list.
 When SSH identities are selected, Confirmation explains their separate encryption,
 the plaintext settings boundary and how to safeguard the Bundle passphrase.
+Selected Shell declarations retain their plaintext disclosure before publication.
 Selected Scripts retain their plaintext disclosure inside the hierarchy.
 Destination/path correction guidance stays in context.
 Only groups included in the effective prepared selection appear. Ordinary categories
@@ -462,10 +478,7 @@ to source and focused tests.
 
 The visually accepted minimal design is specific to Capture. Clean validated publication shows
 one green **Save Complete** card with authoritative saved domains/items counts,
-then the Bundle filename, actual destination and **Reveal in Finder**. Confirmed
-Shell definitions and separately authorized files use the existing Shell task
-hierarchy with **Saved** labels. Other categories retain the minimal outcome;
-there is no repeated full inventory or per-category success list.
+then the Bundle filename, actual destination and **Reveal in Finder**.
 
 Publication with selected-scope limitations retains Save Complete and adds a
 separate amber **Needs Attention** card counting distinct affected Core domains,
@@ -489,15 +502,12 @@ operation into a warning: any remaining Bundle must be validated separately.
 render it, using `CaptureBundleLocationView` and the existing fixed footer actions
 View Log, Capture Again and Done. Publication proves the saved Bundle, not
 application health or target verification. See [Capture](#capture-this-mac)
-for the publication and re-entry contract. The previous minimal outcome layout is
-**Visually Accepted**; the affected-category disclosure extension requires final
-user visual acceptance.
+for the publication and re-entry contract. The operator accepted the corrected
+Save Complete presentation and the subsequent information-density corrections.
+The [November 30 record](qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
+identifies the Native and disposable evidence for each.
 
-A clean Capture Result omits the redundant saved Shell inventory. The existing
-Shell result hierarchy is shown only for actionable selected Shell attention;
-other affected categories keep their own details. Informational excluded startup
-initialization does not create attention. Selection and Confirmation retain their
-full definition/Script details.
+Successful Capture results show the summary and saved Bundle information. Detailed category projections are displayed only for relevant problems or partial outcomes. Successfully saved categories are not displayed merely to enumerate saved contents.
 
 ### Canonical developer presentation
 
@@ -1557,14 +1567,22 @@ Known rejected files remain explained and outside the eligible parent scope.
 The operator accepted the Shell Settings presentation in the [controlled real-Mac workflow](qualification/SHELL-SETTINGS-B6A-2026-11-25.md).
 Shell groups **Custom Commands**, **Variables & PATH** and **Shell Settings**. Capture
 and Rebuild show Shell Settings when supported items exist. Its populated Shell Options,
-History and Key Bindings groups share the existing selection and disclosure controls.
-Clicking a mixed Settings subgroup selects all its eligible items. Item Info shows
-the startup context and origin. A setting counts once in Preview, Result and Check.
-Shell selects all eligible children. Variables & PATH selects
-only its listed declarations and initializers. Either action authorizes the exact
-selected IDs for plaintext Capture. Individual declaration checkboxes operate
-independently. Only adding executable Scripts requires a separate decision. Item Info shows Core’s explanation, startup context and origin.
-Excluded declarations share one compact, sanitized Info explanation. Rebuild uses
+History, Key Bindings and Completion groups share the existing selection and disclosure controls.
+Completion is shown when the negotiated Core returns eligible initialization or
+style items. The B6A acceptance record covers the first three subgroups.
+The [B6B.1 mixed Native run](qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
+accepted Completion with an existing user-owned function. Files in the qualified
+search directory are prerequisites and have no separate selection or picker.
+Clicking a mixed Settings subgroup selects all its eligible items. A setting counts
+once in Preview, Result and Check. Shell selects all eligible children. Variables
+& PATH selects only its listed declarations and initializers. The existing group
+selection controls provide plaintext guidance and relevant limitations before
+selection. The checkboxes authorize the exact selected IDs. Capture Confirmation
+discloses plaintext storage before publication, including any capture-only limitation.
+Existing native help retains declaration provenance and full paths where needed.
+Only adding executable Scripts requires a separate decision. When no declaration
+is eligible, the existing Shell command category Info can carry scan coverage.
+Qualified selections remain Ready to Save. Rebuild uses
 its existing Shell selection controls for Variables & PATH alongside Custom Commands.
 Preview reports Core's target qualifications, including conflicts. The universal
 Rebuild confirmation and separate Scripts consent retain their established behavior.
@@ -1635,14 +1653,13 @@ Core-qualified file identity in the same Shell module. Its Preview row stays und
 Scripts. Rebuild Progress keeps a flat execution row. Rebuild Result groups visible
 requirements under Shell, with Aliases & Functions and Scripts under Custom Commands,
 Variables & PATH, and the populated Shell Settings subgroups. Check reports file conformity.
-Selection keeps one visible safety line: **Script files are saved unencrypted.**
-in Capture; **Restore trusted scripts only. They may run later.** in Rebuild.
-The warning is inside expanded Scripts only. Collapsed Scripts shows the ordinary
-category row; Info retains the full safety explanation. The consent dialog lists the reviewed files using their shortest unambiguous filename suffixes. Scripts' checkbox/count covers
+Capture Scripts Info explains inspection, unencrypted saving, the limits of secret
+checks, possible later execution and separate Restore consent. Rebuild retains
+**Restore trusted scripts only. They may run later.** inside expanded Scripts. The consent dialog lists the reviewed files using their shortest unambiguous filename suffixes. Scripts' checkbox/count covers
 currently eligible files; pending checks and disabled files explain checking, unsupported
 content, failed observation or the need to select a related alias.
-Capture's **Add Script…** action sits left aligned inside expanded Scripts, below
-its security line and above the candidates. The header retains its checkbox, icon,
+Capture's **Add Script…** action sits left aligned inside expanded Scripts, above
+the candidates. The header retains its checkbox, icon,
 title, selection status and disclosure chevron. Add Script remains reachable with
 empty Discovery and accepts multiple files through the native macOS picker; repeat
 picks can come from different folders. Core qualifies and deduplicates files; new
@@ -1687,8 +1704,8 @@ Capture Confirmation keeps counts and **Ready to Save** in **Included in this ca
 Selected Scripts carry their plaintext warning there. Selected SSH identities retain
 the separate encryption and passphrase guidance. Capture Result retains Save Complete,
 publication metrics, destination and attention. Affected categories reuse Rebuild
-Result's expandable category headers, counts and item rows. Shell warnings appear
-under Shell → Custom Commands → Aliases & Functions. For an observed, qualified
+Result's expandable category headers, counts and item rows. Definition coverage appears
+under Shell → Custom Commands → Aliases & Functions. A general Shell issue stays under Shell. For an observed, qualified
 item inventory with only excluded initialization (`unsupported_context`),
 `source_partial` is information in the category's existing scope help, not another
 Needs Attention metric, parent warning or confirmation banner. It does not claim

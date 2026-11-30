@@ -462,6 +462,138 @@ private struct StatusAnchorFrames: PreferenceKey {
         print("PASS: concise Status failures and summary, retained independent SSH warning and item counts")
     }
 
+    @MainActor static func missingMessageChecks() async throws {
+        var specific = row(1, "missing", reason: "confirmed_mismatch")
+        specific["domain"] = "macos-screenshots"
+        specific["item_id"] = "com.apple.screencapture/location"
+        var object = payload([row(0, "missing"), specific, row(2, "matching")], verdict: "differences_detected")
+        var records = object["records"] as! Object
+        records["verification_records"] = [["record_id": "v:1", "domain": "macos-screenshots",
+            "item_id": "com.apple.screencapture/location", "predicate": "stored_preference"]]
+        object["records"] = records
+        let result = try presentation(object)
+        let generic = result.categories.first { $0.id == "homebrew-packages" }!.items.first { $0.status == .missing }!
+        let preference = result.categories.first { $0.id == "macos-screenshots" }!.items.first!
+        precondition(result.counts["missing"] == 2 && result.counts["matching"] == 1 && generic.comparisonExplanation == nil)
+        precondition(preference.status == .missing && preference.comparisonExplanation == "Saved preference is not explicitly set on this Mac.")
+
+        let shown = try await expandedCheckText(result)
+        precondition(shown.contains(generic.title) && shown.contains("Missing") && shown.contains(preference.comparisonExplanation!), shown)
+        precondition(!shown.contains("Reference requirement was not found on this Mac.") &&
+            !shown.contains("Nothing will be removed or changed.") && !shown.contains("Checks match"), shown)
+        precondition(ProductTask.status.subtitle == "Check a saved environment.")
+        print("PASS: expanded Check retains Missing and the specific preference explanation, without either redundant message")
+    }
+
+    @MainActor static func expandedCheckText(_ result: EnvironmentStatusPresentation) async throws -> String {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        let host = NSHostingView(rootView: EnvironmentComparisonView(result: result,
+            categoryExpansion: .constant(EnvironmentComparisonView.disclosureIDs(result))).frame(width: 1000))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 1100),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        try await Task.sleep(for: .milliseconds(120))
+        host.layoutSubtreeIfNeeded()
+        func text(_ node: AnyObject, depth: Int = 0) -> [String] {
+            guard depth < 40 else { return [] }
+            var values = [node.accessibilityLabel?()].compactMap { $0 }
+            let selector = NSSelectorFromString("accessibilityValue")
+            if let object = node as? NSObject, object.responds(to: selector),
+               let value = object.perform(selector)?.takeUnretainedValue() as? String { values.append(value) }
+            return values + (node.accessibilityChildren?() ?? []).flatMap { text($0 as AnyObject, depth: depth + 1) }
+        }
+        if let count = result.counts["matching"], count > 0 {
+            func matchCard(_ node: AnyObject, depth: Int = 0) -> Bool {
+                guard depth < 40 else { return false }
+                if node.accessibilityLabel?() == "Match", let object = node as? NSObject {
+                    let value = NSSelectorFromString("accessibilityValue")
+                    if object.responds(to: value),
+                       object.perform(value)?.takeUnretainedValue() as? String == String(count) { return true }
+                }
+                return (node.accessibilityChildren?() ?? []).contains { matchCard($0 as AnyObject, depth: depth + 1) }
+            }
+            precondition(matchCard(host), "Match must retain its accessible label and numeric value")
+        }
+        return text(host).joined(separator: "\n")
+    }
+
+    @MainActor static func diagnosticScopeChecks() async throws {
+        var rows = (0..<3).map { row($0, "unverified", reason: "dependency_unavailable") }
+        var diagnostics: [Object] = []
+        var owners: [Object] = []
+        for i in rows.indices {
+            rows[i]["domain"] = "vscode-extensions"
+            rows[i]["phase"] = "observation"
+            owners.append(["domain": "vscode-extensions", "item_id": "item-\(i)", "record_id": "v:\(i)", "predicate": "installed"])
+            diagnostics.append(["record_id": "v:\(i)", "code": "dependency_unavailable", "phase": "observation", "severity": "warning"])
+        }
+        diagnostics.append(["record_id": "v:2", "code": "input_invalid", "phase": "observation", "severity": "error"])
+        var object = payload(rows, verdict: "incomplete")
+        var records = object["records"] as! Object
+        records["verification_records"] = owners
+        records["diagnostics"] = diagnostics
+        object["records"] = records
+        let mixed = try presentation(object)
+        let category = mixed.categories[0]
+        let group = EnvironmentComparisonDomain(category: category, technicalFacts: mixed.technicalFacts)
+        precondition(mixed.attentionCount == 3 && mixed.counts["unverified"] == 3)
+        precondition(group.sharedObservationItemIDs == Set(category.items.map(\.id)))
+        precondition(category.items.prefix(2).allSatisfy { $0.status == .unverified })
+        precondition(category.items.last?.action.contains("could not be validated") == true)
+        let rendered = try await expandedCheckText(mixed)
+        precondition(rendered.components(separatedBy: ComparisonTechnicalFact.vscodeCLIMessage).count == 2 && rendered.contains("could not be validated"), rendered)
+        diagnostics.removeLast()
+        records["diagnostics"] = diagnostics
+        object["records"] = records
+        let sharedText = try await expandedCheckText(try presentation(object))
+        precondition(sharedText.components(separatedBy: ComparisonTechnicalFact.vscodeCLIMessage).count == 2, sharedText)
+
+        // The same code with different ownership or phase is independent.
+        owners[1]["predicate"] = "file_content"
+        diagnostics[2]["phase"] = "scope"
+        records["verification_records"] = owners
+        records["diagnostics"] = diagnostics
+        object["records"] = records
+        let separate = try presentation(object)
+        let ungrouped = EnvironmentComparisonDomain(category: separate.categories[0], technicalFacts: separate.technicalFacts)
+        precondition(ungrouped.sharedObservationItemIDs.isEmpty && separate.attentionCount == 3)
+        precondition(separate.categories[0].items.first?.action == ComparisonTechnicalFact.vscodeCLIMessage)
+        precondition(separate.categories[0].items.dropFirst().allSatisfy { $0.status == .attention })
+
+        var scope = payload([row(0, "matching")], verdict: "incomplete", unresolved: true)
+        var evidence = scope["records"] as! Object
+        evidence["coverage_records"] = [["record_id": "c:0", "domain": "shell-zsh", "item_id": "scope", "disposition": "unresolved", "source_status": "partial"]]
+        evidence["diagnostics"] = [["record_id": "c:0", "code": "partial_source_coverage", "phase": "scope", "severity": "warning"]]
+        scope["records"] = evidence
+        let coverage = try presentation(scope)
+        precondition(coverage.message.isEmpty && coverage.needsAttention && coverage.attentionCount == 1 && coverage.counts["matching"] == 1)
+        let scopeText = try await expandedCheckText(coverage)
+        precondition(scopeText.contains("incomplete Shell coverage") && !scopeText.contains("Some requirements could not be verified"), scopeText)
+        var host = row(0, "differing", reason: "confirmed_mismatch")
+        host["domain"] = "ssh-configuration"
+        host["item_id"] = "config"
+        var hosts = payload([host], verdict: "differences_detected")
+        var hostRecords = hosts["records"] as! Object
+        hostRecords["verification_records"] = [["record_id": "v:0", "domain": "ssh-configuration", "item_id": "config", "predicate": "supported_config_match"]]
+        hosts["records"] = hostRecords
+        let digest = String(repeating: "a", count: 64)
+        hosts["reference_presentation"] = ["groups": [], "app_store_names": [:], "ssh_hosts": [
+            "version": 1, "snapshot_id": digest, "observation_id": digest, "comparison_record_id": "v:0",
+            "hosts": [["item_id": CoreSSHHosts.identity("first"), "label": "first", "state": "missing", "reason": NSNull()],
+                      ["item_id": CoreSSHHosts.identity("second"), "label": "second", "state": "differing", "reason": "target_conflict"]]] as Object]
+        let hostCheck = try presentation(hosts)
+        precondition(hostCheck.counts["missing"] == 1 && hostCheck.counts["differing"] == 1)
+        let hostText = try await expandedCheckText(hostCheck)
+        precondition(hostText.contains("Missing") && hostText.contains("Different") &&
+            !hostText.contains("This saved Host was not found on this Mac.") && !hostText.contains("This Host differs from the saved configuration."))
+        print("PASS: shared CLI cause, retained independent error, coverage-only attention, and rendered Check counts")
+    }
+
     @MainActor static func legacySSHCoverageChecks() throws {
         var config = row(0, "matching"); config["domain"] = "ssh-configuration"; config["item_id"] = "config"
         var raw = payload([config], verdict: "incomplete", alsoIncomplete: true)
@@ -1122,13 +1254,20 @@ private struct StatusAnchorFrames: PreferenceKey {
     }
 
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--concise-messages-only") {
+            try conciseMessageChecks()
+            try await missingMessageChecks()
+            try await diagnosticScopeChecks()
+            return
+        }
         try legacySSHCoverageChecks()
         try await secureCheckTests()
         if CommandLine.arguments.contains("--secure-check-only") { return }
         try groupedPresentationChecks()
         if CommandLine.arguments.contains("--status-grouping-only") { _ = try finalConsistencyChecks(); return }
         try topologyChecks()
-        if CommandLine.arguments.contains("--concise-messages-only") { try conciseMessageChecks(); return }
+        try await missingMessageChecks()
+        try await diagnosticScopeChecks()
         let finalVisual = try finalConsistencyChecks()
         let renderRuntime = CoreRuntime()
         let renderModel = EnvironmentStatusModel(runtime: renderRuntime)
@@ -1256,7 +1395,7 @@ private struct StatusAnchorFrames: PreferenceKey {
             ["id": "Shell", "domains": ["shell-zsh"]]], "app_store_names": [:]] as Object
         let precise = try presentation(scoped)
         let firefoxItem = precise.categories.first { $0.id == "homebrew-casks" }!.items[0]
-        precondition(firefoxItem.status == .different && firefoxItem.action == "Current state differs from the selected reference.")
+        precondition(firefoxItem.status == .different && firefoxItem.action.isEmpty)
         precondition(EnvironmentComparisonDomain.summaryStatus(precise.categories.first { $0.id == "homebrew-casks" }!) == .different)
         let mixedApplications = DisplayCategory(id: "homebrew-casks", title: "Homebrew Applications", symbol: "app",
             items: [firefoxItem, DisplayItem(id: "matching", title: "Matching app", status: .matching, action: "")])

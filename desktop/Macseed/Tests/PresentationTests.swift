@@ -599,6 +599,11 @@ private struct CaptureRefinementHost: View {
         let general = source.components(separatedBy: "struct FoundationGeneralSettings:")[1].components(separatedBy: "struct FoundationToolsSettings:")[0]
         precondition(general.contains("DesktopAppearance.allCases") && general.contains("About Macseed…") && !general.contains("HomebrewDependencySection"))
         let tools = source.components(separatedBy: "struct FoundationToolsSettings:")[1].components(separatedBy: "struct BundledAgeObservation:")[0]
+        precondition(tools.contains("Used to encrypt and decrypt SSH identities.") && !tools.contains("Included with Macseed.") && !tools.contains("No separate installation is required."))
+        let capture = try String(contentsOfFile: "Sources/CaptureView.swift")
+        precondition(!capture.contains("This confirmation is required before import.") && capture.contains("Existing identities will not be overwritten.") && capture.contains(".confirmImport"))
+        let check = try String(contentsOfFile: "Sources/EnvironmentStatusView.swift")
+        precondition(check.components(separatedBy: "Select a Macseed Saved Environment (.mbt) to check against this Mac.").count == 2)
         precondition(tools.contains("HomebrewDependencySection(model: homebrew)") && tools.contains("GroupBox(\"Built-in Tools\")"))
         precondition(source.contains("await age.checkIfNeeded()") && tools.contains("await age.check()") && !tools.contains("await homebrew.check()"))
         precondition(source.contains("OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)") && source.contains("selectedTab = \"general\""))
@@ -1591,32 +1596,42 @@ private struct CaptureRefinementHost: View {
                let content = object.perform(NSSelectorFromString("accessibilityValue"))?.takeUnretainedValue() as? String { result.append(content) }
             return (result + (value.accessibilityChildren?() ?? []).map { text($0 as AnyObject, depth: depth + 1) }).joined(separator: " ")
         }
-        let publication = try JSONDecoder().decode(CoreCapturePublication.self, from: Data(
-            #"{"prepared_capture_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publication_occurred":true,"destination":"/tmp/fixture.mbt","bundle":{"format_version":1,"selected_categories":[],"selected_item_counts":{"shell-zsh":16,"homebrew-packages":1},"secure_component":false}}"#.utf8))
-        for domain in ["", "shell-zsh", "homebrew-packages"] {
+        // Same selection shape as the operator's mixed Bundle, with seven whole-category selections.
+        let publication = CoreCapturePublication(publicationOccurred: true, destination: "/tmp/fixture.mbt",
+            preparedCaptureID: String(repeating: "a", count: 64), bundle: .init(formatVersion: 1,
+                selectedCategories: CaptureMacOSSettingsGroup.domainIDs + ["vscode-settings", "shell-zsh"],
+                selectedItemCounts: ["shell-zsh": 2, "vscode-extensions": 24], secureComponent: false,
+                shellFunctionalCounts: ["settings": 2]))
+        for domain in ["", "shell-zsh", "vscode-extensions"] {
             let warning = DisplayItem(id: "evidence", title: "Capture evidence", status: .unverified,
                 action: "The selected category's capture details could not be confirmed.", reason: "observation_failed")
-            let notices = domain.isEmpty ? [] : [DisplayCategory(id: domain, title: CaptureCategory.title(for: domain), symbol: "terminal", items: [warning])]
-            var result = CaptureResultPresentation(publication: publication, notices: notices)
-            let item = TaskItemPresentation(id: "saved", item: DisplayItem(id: "saved", title: "Alias: fixture", status: .ready, action: ""), state: .completed)
-            let issues = domain == "shell-zsh" ? [TaskItemPresentation(id: "evidence", item: warning, state: .attention,
-                captureRole: .categoryWarning, resultLabels: ["Needs Attention"], sourceDomain: domain, sourceItemID: warning.id)] : []
-            result.savedDomains = [TaskDomainPresentation(id: "shell-zsh", title: "Aliases & Functions", symbol: "terminal", items: [item] + issues)]
+            let notices = domain.isEmpty ? [] : [DisplayCategory(id: domain, title: CaptureCategory.title(for: domain), symbol: "terminal",
+                items: [warning, DisplayItem(id: "clean", title: "Successful sibling", status: .ready, action: "")])]
+            let result = CaptureResultPresentation(publication: publication, notices: notices)
+            let tree = result.resultHierarchy
+            precondition(result.affectedCount == (domain.isEmpty ? 0 : 1))
+            precondition(tree.explanations.count == result.affectedCount)
+            precondition(tree.roots.flatMap(\.items).map(\.item.id) == (domain.isEmpty ? [] : ["evidence"]))
+            let expanded = Set(tree.roots.map(\.id) + tree.children.values.flatMap { $0.map(\.id) })
             let host = NSHostingView(rootView: CaptureResultContent(result: result,
-                expansion: .constant([DeveloperSelectionGroup.shell.id, ShellCommandPresentation.commandsID, "shell-zsh"])) .frame(width: 985))
+                expansion: .constant(expanded)).frame(width: 985))
             let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
             defer { window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(120)); host.layoutSubtreeIfNeeded()
             let shown = text(host)
-            precondition(shown.contains("Save Complete") && shown.contains("17 items saved"))
+            precondition(shown.contains("Save Complete") && shown.contains("9 domains · 26 items saved"), shown)
             precondition(shown.contains("fixture.mbt") && shown.contains("Reveal in Finder"))
-            precondition(shown.contains("Saved Shell contents") == (domain == "shell-zsh"))
-            precondition(shown.contains("Needs Attention") == !domain.isEmpty)
-            if domain == "shell-zsh" { precondition(shown.contains(warning.action)) }
-            precondition(result.attention.count == (domain.isEmpty ? 0 : 1))
+            for hidden in ["Saved Shell contents", "Successful sibling", "Aliases & Functions", "Shell Settings", "macOS Settings",
+                "Standard Setup", "For Experienced Users", "Expand All", "Collapse All"] {
+                precondition(!shown.contains(hidden), shown)
+            }
+            precondition(shown.contains("Needs Attention") == !domain.isEmpty, shown)
+            precondition(shown.contains(warning.action) == !domain.isEmpty, shown)
+            precondition(shown.contains("Extensions") == (domain == "vscode-extensions"), shown)
+            precondition(shown.contains("Shell") == (domain == "shell-zsh"), shown)
         }
-        print("PASS: clean Capture hides saved Shell inventory; genuine selected attention and saved counts/Bundle controls remain")
+        print("PASS: mixed Save Complete shows the validated 9/26 summary, Bundle controls and only genuine affected categories")
     }
 
     @MainActor static func restoreSummaryChecks() {
@@ -2178,7 +2193,7 @@ private struct CaptureRefinementHost: View {
         let secure = capturePresentation.components(separatedBy: "struct CaptureSecureTransferView:")[1].components(separatedBy: "extension SelectionState")[0]
         precondition(secure.contains(".disclosureGroupStyle(SelectionCategoryDisclosureStyle())") && secure.contains("Color.clear.frame(width: 28, height: 28)"))
         precondition(secure.contains("DisclosureGroup(isExpanded: expansion ?? $expanded)"))
-        precondition(secure.contains("if inventory.items.isEmpty { return \"Unavailable\" }") && secure.contains("ForEach(inventory.items)")
+        precondition(secure.contains("if inventory.items.isEmpty { return addIdentity == nil ? \"Unavailable\" : \"\" }") && secure.contains("ForEach(inventory.items)")
             && secure.contains("NativeSelectionCheckbox") && !secure.contains("Divider()"))
         let header = capturePresentation.components(separatedBy: "struct CaptureGroupHeader:")[1].components(separatedBy: "struct CaptureGroupedContent<")[0]
         precondition(header.contains("CaptureAccordionStyle(selection: selection,")
@@ -5578,7 +5593,7 @@ private struct CaptureRefinementHost: View {
                                let value = object.perform(selector)?.takeUnretainedValue() as? String { text.append(value) }
                             return text
                         }.joined(separator: " ")
-                        precondition(popupText.contains(label == "About Scripts" ? (flow == .capture ? "Selecting a file explicitly authorizes" : "explicit authorization") : "matching aliases"))
+                        precondition(popupText.contains(label == "About Scripts" ? (flow == .capture ? "Selecting a script authorizes inspection and unencrypted saving" : "explicit authorization") : "matching aliases"))
                         if label == "About Scripts", flow == .rebuild {
                             precondition(popupText.contains("Capture consent does not grant Restore consent") && popupText.contains("Verification") && popupText.contains("later interactive session"))
                         }
@@ -5911,6 +5926,11 @@ private struct CaptureRefinementHost: View {
     }
 
     @MainActor static func captureScriptConfirmationChecks() async throws {
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
         func elements(_ value: AnyObject, depth: Int = 0) -> [AnyObject] {
             guard depth < 30 else { return [] }
             return [value] + (value.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
@@ -5925,7 +5945,7 @@ private struct CaptureRefinementHost: View {
         let alias = TaskItemPresentation(id: "shell-zsh:shell-alias:fixture", item: DisplayItem(id: "alias", title: "Fixture alias",
             status: .ready, action: "Supported declaration."), state: .planned)
         let domains = [TaskDomainPresentation(id: "shell-zsh", title: "Aliases & Functions", symbol: "terminal", items: [alias, warning])]
-        for issue in ["none", "unverified", "unsupported", "missing", "stale"] {
+        for issue in ["empty", "none", "unverified", "unsupported", "missing", "stale"] {
             var inspections = Dictionary(uniqueKeysWithValues: scripts.map {
                 ($0.id, CoreShellScriptInspection(id: $0.id, observationID: $0.observationID!, status: "qualified", reason: nil))
             })
@@ -5942,9 +5962,9 @@ private struct CaptureRefinementHost: View {
                 var tree: Set<String> = [DeveloperSelectionGroup.shell.id, ShellCommandPresentation.commandsID]
                 if expanded { tree.insert(ShellCommandPresentation.scriptsID) }
                 let view = TaskDomainList(domains: domains, stateTitles: [.planned: "Ready to Save"], compactReadyItems: true,
-                    captureHierarchy: true, expansion: .constant(tree), captureShellScripts: scripts, captureShellScriptInspections: inspections)
-                    .padding(20).frame(width: 580)
-                let host = NSHostingView(rootView: view)
+                    captureHierarchy: true, expansion: .constant(tree), captureShellScripts: issue == "empty" ? [] : scripts, captureShellScriptInspections: inspections)
+                precondition(view.captureDisclosureIDs(in: .advanced).contains(ShellCommandPresentation.scriptsID) == (issue != "empty"))
+                let host = NSHostingView(rootView: view.padding(20).frame(width: 580))
                 let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 580, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
                 defer { window.contentView = nil; window.close() }
@@ -5958,6 +5978,11 @@ private struct CaptureRefinementHost: View {
                        let value = object.perform(selector)?.takeUnretainedValue() as? String { values.append(value) }
                     return values
                 }.joined(separator: "\n")
+                precondition(!content.contains("No script files selected for transfer."))
+                if issue == "empty" {
+                    precondition(!labels.contains { $0.hasPrefix("Scripts,") } && !content.contains("Selected script files will be saved unencrypted."))
+                    continue
+                }
                 guard let header = nodes.first(where: { [.button, .disclosureTriangle].contains($0.accessibilityRole?())
                     && $0.accessibilityLabel?()?.hasPrefix("Scripts,") == true }) else { preconditionFailure("Missing Scripts disclosure") }
                 let label = header.accessibilityLabel?() ?? ""
@@ -6394,6 +6419,25 @@ private struct CaptureRefinementHost: View {
             }
         }
         let pathID = "shell-path-operation:" + digest
+        let brewID = "shell-initializer:" + digest
+        let brewSelection = CoreRestoreSelection(categories: [], items: ["shell-zsh": [ids[0], brewID]])
+        let brewLabel = "Homebrew — Shell environment"
+        let brewCatalog = CoreRestoreInspection.Inventory(groups: catalog.groups, inventory: [
+            .init(domain: "shell-zsh", label: "Shell", selectionMode: "items", availability: "available", reason: nil,
+                  items: [.init(itemID: ids[0], label: names[0]), .init(itemID: brewID, label: brewLabel, environment:
+                    .init(explanation: "Restores Homebrew paths with Zsh declarations, without using eval.",
+                          context: "Login shells", origin: "the Zsh login profile", homebrewEnvironment: true, captureOnly: false))])])
+        var brewPlan = plan
+        brewPlan["selection"] = ["categories": [], "items": brewSelection.items]
+        var brewRows = brewPlan["plan"] as! [Object]
+        brewRows[1] = ["domain": "shell-zsh", "item_id": brewID, "action": "none", "disposition": "conflict", "reason": "target_conflict"]
+        brewPlan["plan"] = brewRows
+        let preparedBrew = try JSONDecoder().decode(CoreRestorePreparation.self, from: data(brewPlan))
+        try preparedBrew.validate(expected: brewSelection, catalog: brewCatalog)
+        let brewPreview = RestorePreviewPresentation(preparedBrew, catalog: brewCatalog)
+        let brewItem = brewPreview.categories.flatMap(\.items).first { $0.title == brewLabel }
+        precondition(brewItem?.action == "Review the existing Homebrew declaration in the Zsh login profile. Rebuild will preserve it.")
+        precondition(brewItem?.pathHelp?.contains("Login shells · the Zsh login profile") == true)
         let pathSelection = CoreRestoreSelection(categories: [], items: ["shell-zsh": [ids[0], pathID]])
         let pathCatalog = CoreRestoreInspection.Inventory(groups: catalog.groups, inventory: [
             .init(domain: "shell-zsh", label: "Shell", selectionMode: "items", availability: "available", reason: nil,
@@ -6517,7 +6561,9 @@ private struct CaptureRefinementHost: View {
         precondition(RestorePreviewMetrics.counts(planned.domains).changes == 2)
         precondition(planned.domains[0].previewItems.count == 3)
         precondition(RestoreExecutionCategories.orderedRows(planned.domains).map(\.id) == ["shell-zsh"])
-        precondition(RestoreExecutionCategories.disclosureIDs(planned.domains) == ["shell-zsh"], "Progress/Result retain the flat execution categories")
+        precondition(RestoreExecutionCategories.disclosureIDs(planned.domains) ==
+                     ["shell-zsh", ShellCommandPresentation.commandsID, ShellCommandPresentation.aliasesID],
+                     "Result exposes only the saved Custom Commands and Aliases & Functions branches")
         precondition(planned.domains[0].items.count == 3, "Presentation groups do not create execution or Verification requirements")
         // Deliberately interleaved source order: display order must never alter identities or plans.
         let mixedNames = ["zeta", "Zulu", "alpha", "alpha"]
@@ -8073,6 +8119,11 @@ private struct CaptureRefinementHost: View {
             restoreResultSummaryChecks(); resultCleanupChecks(); restoreResultColumnsChecks(); return
         }
         if CommandLine.arguments.contains("--hierarchical-status-only") { try! await hierarchicalWarningChecks(); return }
+        if CommandLine.arguments.contains("--density-only") {
+            try! await captureScriptConfirmationChecks()
+            try! await settingsToolsChecks()
+            return
+        }
         if CommandLine.arguments.contains("--shell-status-only") { try! await shellUIStatusChecks(); return }
         if CommandLine.arguments.contains("--consistency-only") { try! await shellConsistencyChecks(); return }
         if CommandLine.arguments.contains("--shell-ui-only") {

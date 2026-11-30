@@ -58,7 +58,7 @@ struct CaptureMacOSSettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Supported settings only").font(.caption).foregroundStyle(.secondary)
                 .padding(.leading, 16 + CaptureChildRowGrid.leadingInset + (editable ? CaptureReviewPresentation.hierarchyStep : 0))
-            ForEach(model.macOSSettings.children.filter { editable || model.selectionState($0) != .none }) { category in
+            ForEach(model.macOSSettings.children.filter { editable ? ($0.selectable || $0.scanNeedsAttention) : model.selectionState($0) != .none }) { category in
                 CaptureSettingsSubcategoryView(model: model, category: category, editable: editable,
                     expansion: treeExpansion.map { WorkflowExpansion.binding(category.id, in: $0) } ?? childExpansion)
             }.padding(.leading, 16 + (editable ? CaptureChildRowGrid.leadingInset : 0)).padding(.trailing, 16)
@@ -146,7 +146,7 @@ struct CaptureView: View {
                 .padding(18).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
             case .review:
-                let rows = CaptureReviewRow.project(model.categories)
+                let rows = CaptureReviewRow.project(model.reviewCategories)
                 CaptureReviewMetrics(summary: selectionSummary)
                 Text("Review and select").font(.headline).accessibilityAddTraits(.isHeader)
                 WorkflowList {
@@ -168,21 +168,26 @@ struct CaptureView: View {
                             manualIDs: model.manualIdentityIDs, checkingIdentity: model.addingIdentity,
                             identityError: model.identityError, cancelIdentity: model.cancel)),
                         developerSelection: { group in AnyView(NativeSelectionCheckbox("", state: model.developerGroupState(group),
-                            accessibilityTitle: "Select " + group.title, mixedSelectsAll: group != .shell) { model.selectDeveloperGroup(group, included: $0) }
+                            accessibilityTitle: "Select " + group.title, helpText: group == .shell && !model.declarationItems.isEmpty ? ShellDeclarationHelp.plaintext : nil, mixedSelectsAll: group != .shell) { model.selectDeveloperGroup(group, included: $0) }
                             .disabled(!model.developerGroupAvailable(group) || model.state != .review || runtime.isActive)) },
-                        developerSummary: { DeveloperSelectionGroup.summary(model.developerGroupState($0), available: model.developerGroupAvailable($0)) },
-                        shellCustomCommands: model.supportsManualScripts || model.categories.contains { $0.id == "shell-zsh" && $0.customCommands.itemSelectable },
-                        shellCommandsSummary: DeveloperSelectionGroup.summary(model.developerGroupState(.shell, commandsOnly: true),
-                            available: model.customCommandsAvailable),
-                        environmentStatus: AnyView(CaptureStatusText(title: model.environmentSelectionState == .none
+                        developerSummary: { group in
+                            if !model.developerGroupAvailable(group) && (group == .ssh || (group == .shell && model.supportsManualScripts)) { return "" }
+                            return DeveloperSelectionGroup.summary(model.developerGroupState(group), available: model.developerGroupAvailable(group))
+                        },
+                        shellCustomCommands: model.showsCustomCommands,
+                        shellCommandsSummary: model.customCommandsAvailable ? DeveloperSelectionGroup.summary(model.developerGroupState(.shell, commandsOnly: true),
+                            available: true) : "",
+                        shellCommandsAttention: { CaptureReviewPresentation.attention($0.flatMap(\.categories).map(\.customCommands), model: model) },
+                        reviewSelection: true, secureIssue: model.secureReviewIssue,
+                        environmentIssue: model.environmentInspectionFailed ? (model.environmentNotes.isEmpty ? "Couldn’t inspect Variables & PATH." : model.environmentNotes.joined(separator: "\n")) : nil,
+                        environmentStatus: AnyView(CaptureStatusText(title: model.environmentInspectionFailed ? "Needs Attention" : model.environmentSelectionState == .none
                             ? DeveloperSelectionGroup.summary(.none, available: !model.environmentItems.isEmpty)
                             : CaptureStatusText.selectionCount(model.environmentSelectedCount, total: model.environmentItems.count),
-                            secondary: model.environmentSelectionState == .none)),
+                            state: model.environmentInspectionFailed ? .attention : nil, secondary: model.environmentSelectionState == .none)),
                         environmentSelection: AnyView(NativeSelectionCheckbox("", state: model.environmentSelectionState,
-                            accessibilityTitle: "Select Variables & PATH", mixedSelectsAll: false, setIncluded: model.selectEnvironmentItems)
-                            .disabled(model.environmentItems.isEmpty || runtime.isActive)
-                            .help("Select these declarations for plaintext capture.")),
-                        environmentItems: model.environmentItems.isEmpty && model.environmentNotes.isEmpty ? nil : AnyView(environmentRows),
+                            accessibilityTitle: "Select Variables & PATH", helpText: ShellDeclarationHelp.group(model.environmentItems, capture: true, coverage: model.environmentNotes), mixedSelectsAll: false, setIncluded: model.selectEnvironmentItems)
+                            .disabled(model.environmentItems.isEmpty || runtime.isActive)),
+                        environmentItems: model.environmentItems.isEmpty ? nil : AnyView(environmentRows),
                         settingsStatus: AnyView(shellSettings.parentStatus),
                         settingsSelection: shellSettings.checkbox(model.settingItems, title: DeveloperSelectionGroup.settingsTitle),
                         settingsItems: shellSettings.rows(expanded: treeExpansion),
@@ -196,12 +201,14 @@ struct CaptureView: View {
                             selectAll: model.selectAllShellScripts, inspections: model.shellScriptInspections,
                             inspecting: model.inspectingShellScripts, pending: model.pendingShellScripts, inspectionError: model.shellSelectionIssue ?? model.shellInspectionError,
                             collapsedSelection: model.selectCollapsedShellScripts,
-                            addScript: model.supportsManualScripts ? chooseScripts : nil)),
+                            addScript: model.supportsManualScripts ? chooseScripts : nil,
+                            coverageInformation: model.declarationItems.isEmpty && !model.categories.contains { $0.id == "shell-zsh" && ($0.customCommands.selectable || $0.scanNeedsAttention) } && !model.environmentNotes.isEmpty
+                                ? model.environmentNotes.joined(separator: "\n") : nil)),
                         summary: { CaptureReviewPresentation.summary($0.flatMap(\.categories), model: model) },
                         attention: { CaptureReviewPresentation.attention($0.flatMap(\.categories), model: model) }) { row in
                         if row.id == "macos-settings" {
                             CaptureMacOSSettingsView(model: model, treeExpansion: treeExpansion)
-                        } else if let category = row.categories.first?.customCommands, category.selectable || row.categories.first?.row.items.contains(where: { $0.environment != nil }) != true {
+                        } else if let category = row.categories.first?.customCommands, category.selectable || category.scanNeedsAttention {
                             CaptureCategorySelectionView(model: model, category: category,
                                 expansion: WorkflowExpansion.binding(row.id, in: treeExpansion),
                                 displayTitle: DeveloperSelectionGroup.title(category.id, fallback: category.title),
@@ -214,13 +221,6 @@ struct CaptureView: View {
             case .confirmation:
                 if let prepared = model.preparation, let selection = prepared.publicationSelection {
                     Text("Save this environment?").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    if selection.items["shell-zsh"]?.contains(where: CoreCaptureInventoryRow.Item.isEnvironmentID) == true {
-                        Text(model.environmentItems.contains { $0.environment?.captureOnly == true }
-                            ? "Variables & PATH will be saved as plaintext. Rebuild and Check are unavailable for this bundle."
-                            : (selection.items["shell-zsh"]?.contains(where: CoreCaptureInventoryRow.Item.isSettingID) == true
-                                ? "Selected Shell declarations will be saved as plaintext." : "Variables & PATH will be saved as plaintext."))
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
                     if let duplicates = prepared.applicationDuplicates, !duplicates.isEmpty {
                         Text("Confirmed duplicate applications will be saved as Homebrew requirements. Your original selection is retained.")
                             .font(.callout).foregroundStyle(.secondary)
@@ -230,12 +230,16 @@ struct CaptureView: View {
                             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    if !model.confirmationWarnings.isEmpty {
-                        Label(model.confirmationWarnings.map { CaptureHierarchy.title($0.id, fallback: $0.title) }.joined(separator: ", ") + " needs attention",
+                    let summaryWarnings = model.confirmationWarnings.filter { $0.id != "shell-zsh" }
+                    if !summaryWarnings.isEmpty {
+                        Label(summaryWarnings.map { CaptureHierarchy.title($0.id, fallback: $0.title) }.joined(separator: ", ") + " needs attention",
                               systemImage: "exclamationmark.triangle")
                             .font(.callout).foregroundStyle(.orange)
                     }
-                    if let message = CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: !selection.secureIdentities.isEmpty) {
+                    let declarations = prepared.inventory.filter { $0.domain == "shell-zsh" }.flatMap(\.items).filter {
+                        selection.items["shell-zsh"]?.contains($0.itemID) == true && $0.environment != nil
+                    }
+                    if let message = CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: !selection.secureIdentities.isEmpty, declarations: declarations) {
                         Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     let tasks = CaptureTaskPresentation(categories: prepared.inventory.map { CaptureCategory(row: $0, shellObservation: prepared.shellFunctions) }, selection: selection,
@@ -243,7 +247,7 @@ struct CaptureView: View {
                     TaskDomainList(domains: tasks.domains, stateTitles: [.planned: "Ready to Save"], compactReadyItems: true, title: "Included in this capture",
                         captureHierarchy: true, settingsCategories: CaptureSettingsPresentation.children(tasks.domains),
                         settingLabels: CaptureSettingsPresentation.labels(prepared.inventory),
-                        expansion: treeExpansion, captureShellScripts: model.shellScriptCandidates.isEmpty ? nil : model.selectedShellScripts,
+                        expansion: treeExpansion, captureShellScripts: model.selectedShellScripts,
                         captureShellScriptInspections: model.shellScriptInspections)
                 }
             case .result:
@@ -293,14 +297,15 @@ struct CaptureView: View {
     }
     private var selectionSummary: CaptureSummaryPresentation {
         CaptureSummaryPresentation.review(categories: model.state == .review ? model.categories : model.categories.filter { model.selectionState($0) != .none }, domainCount: model.selectedDomainCount, itemCount: model.selectedItemCount,
-            selectedDomains: Set(model.selection.categories).union(model.selection.items.keys), secureIdentityCount: model.selectedSecureIdentities.count,
-            scriptsNeedAttention: model.state == .review && model.scriptsNeedAttention)
+            selection: model.selection, secureIdentityCount: model.selectedSecureIdentities.count,
+            scriptsNeedAttention: model.state == .review && model.scriptsNeedAttention,
+            environmentInspectionFailed: model.environmentInspectionFailed, secureInspectionFailed: model.secureReviewIssue != nil)
     }
     static func scriptPicker() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = "Add Script"
         panel.prompt = "Add Script"
-        panel.message = "Choose Shell or Python script files inside your home folder. Files are checked without running them and added unchecked."
+        panel.message = "Choose Shell or Python script files inside your home folder. Adding a file authorizes inspection without execution. Files are added unchecked. Selecting a file saves it unencrypted."
         panel.canChooseFiles = true; panel.canChooseDirectories = false
         panel.canCreateDirectories = false; panel.allowsMultipleSelection = true
         panel.resolvesAliases = false; panel.showsHiddenFiles = true
@@ -333,39 +338,31 @@ struct CaptureView: View {
             panel.begin { response in if response == .OK, let url = panel.url { model.addSSHIdentity(url) } }
         }
     }
-    private var shellSettings: ShellSettingsSelection {
-        ShellSettingsSelection(items: model.settingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations)
+    var shellSettings: ShellSettingsSelection {
+        ShellSettingsSelection(items: model.settingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: model.environmentItems.isEmpty ? model.environmentNotes : [])
     }
     private var environmentRows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !model.environmentItems.isEmpty {
-                Text(model.environmentItems.contains { $0.environment?.captureOnly == true } ? "Plaintext · Capture only" : "Plaintext").font(.caption).foregroundStyle(.secondary)
-            }
-            if !model.environmentNotes.isEmpty {
-                HStack(spacing: 8) {
-                    Text("Excluded declarations").font(.callout)
-                    ContextualHelpButton(id: "selection.help.shell-environment.exclusions", title: "Excluded declarations",
-                        description: model.environmentNotes.joined(separator: "\n"), hint: "Show exclusion details", aboveFooter: true)
-                }
+            if model.environmentItems.contains(where: { $0.environment?.captureOnly == true }) {
+                Text("Capture only").font(.caption).foregroundStyle(.secondary)
             }
             ForEach(model.environmentItems, id: \.itemID) { item in
                 if let detail = item.environment {
                     CaptureItemSelectionRow(title: item.label, included: Binding(
                         get: { model.selectedItems["shell-zsh"]?.contains(item.itemID) == true },
                         set: { model.selectItem("shell-zsh", item: item.itemID, included: $0) }),
-                        helpButton: ContextualHelpButton(id: item.itemID, title: item.label, description: detail.explanation,
-                            information: detail.context + " · " + detail.origin, hint: "Show declaration details", aboveFooter: true))
+                        provenance: detail.provenance)
                 }
             }
         }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep).padding(.trailing, 16)
     }
     private func disclosureIDs(in scope: CaptureSelectionScope) -> Set<String> {
-        let ids = model.categories.map(\.id) + [CaptureHierarchy.secureTransferID] + shellSettings.disclosureIDs
-            + (model.supportsManualScripts || model.categories.contains { $0.id == "shell-zsh" && $0.itemSelectable } ? [ShellCommandPresentation.commandsID] : [])
-            + (model.environmentItems.isEmpty && model.environmentNotes.isEmpty ? [] : [DeveloperSelectionGroup.environmentID])
+        let ids = model.reviewCategories.map(\.id) + [CaptureHierarchy.secureTransferID] + shellSettings.disclosureIDs
+            + (model.showsCustomCommands ? [ShellCommandPresentation.commandsID] : [])
+            + (model.environmentItems.isEmpty && !model.environmentInspectionFailed ? [] : [DeveloperSelectionGroup.environmentID])
             + (model.supportsManualScripts || !model.shellScriptCandidates.isEmpty ? [ShellCommandPresentation.scriptsID] : [])
         return (scope == .advanced ? DeveloperSelectionGroup.disclosureIDs(ids) : CaptureHierarchy.disclosureIDs(ids, scope: scope))
-            .subtracting(model.categories.filter { !CaptureCategorySelectionView.hasDisclosure($0) }.map(\.id))
+            .subtracting(model.reviewCategories.filter { !CaptureCategorySelectionView.hasDisclosure($0) || ($0.id == "shell-zsh" && !$0.customCommands.selectable && !$0.scanNeedsAttention) }.map(\.id))
     }
 }
 
@@ -417,7 +414,7 @@ struct CaptureSecureInputView: View {
                     }
                 }
             }
-            Text(confirmingImport ? "Import the selected SSH identities from the validated encrypted package? Existing identities will not be overwritten. This confirmation is required before import."
+            Text(confirmingImport ? "Import the selected SSH identities from the validated encrypted package? Existing identities will not be overwritten."
                  : challenge.kind == .bundleUnlock ? "Enter the Bundle passphrase created when capturing this environment. It unlocks the encrypted Secure Transfer package."
                  : encrypting
                  ? "Choose a new Bundle passphrase for the encrypted SSH identities. Other saved settings are not encrypted."
@@ -462,7 +459,8 @@ struct CaptureGroupControls: View {
     var body: some View {
         let categories = CaptureReviewPresentation.bulkCategories(model.categories, group: group)
         let state = model.bulkState(for: categories)
-        NativeSelectionCheckbox("", state: state, accessibilityTitle: "Select " + (subgroup ? group.title : group.section.title)) { _ in
+        NativeSelectionCheckbox("", state: state, accessibilityTitle: "Select " + (subgroup ? group.title : group.section.title),
+            helpText: categories.contains(where: { $0.id == "shell-zsh" }) && !model.declarationItems.isEmpty ? ShellDeclarationHelp.plaintext : nil) { _ in
             model.toggleCategories(categories)
         }.disabled(!categories.contains(where: \.selectable) || model.state != .review || model.runtime.isActive)
             .accessibilityIdentifier("capture.controls." + (subgroup ? group.id : group.section.id))

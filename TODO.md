@@ -15,16 +15,25 @@ and Check can establish when only part of the environment is supported.
 
 ## Shell functional completion
 
-- [ ] Start B6B with native Zsh completion. Check which startup declarations
-  and load positions the existing B5 initializer and B6A placement contracts can
-  recover and verify. Identify unsupported forms before Bundle save.
-- [ ] Bound Starship activation and useful configuration recovery, including what
+- [ ] Bound B6B.2 Starship activation and useful configuration recovery, including what
   happens when the tool or its configuration is missing on the target.
 - [ ] Evaluate fzf and zoxide together for shared activation and placement. Keep
   accepted B4/B5/B6A behavior, GUI and historical Bundle handling throughout B6B.
 
 ## Shell qualification
 
+Automatic completion-file transfer is deferred until external user feedback
+justifies implementation. The [Completion contract](docs/toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
+retains the lookup-order collision and required safeguards.
+
+- [ ] Qualify the [B6B.1 patch](docs/qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
+  in hosted CI.
+- [ ] Include the [declarative Homebrew environment](docs/toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification)
+  in broader Native qualification for conflict disclosure, target-local exports,
+  independent Check and repeat Preview. The accepted B6B.1 mixed run used a
+  user-owned completion directory.
+- [ ] Assess separated fpath setup, executable prefix substitutions and styles
+  before initialization as possible later Shell forms.
 - [ ] Qualify the B6A patch in hosted CI, including the [symbolic source
   regression](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md#isolated-symbolic-source-regression).
   Retain the accepted real-Mac result.

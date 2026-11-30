@@ -42,8 +42,12 @@ durable journals, Stop and safety fences remain implemented. Unified UI Scenario
 Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings have
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
 accepted. B5/B6A hosted CI and packaged clean-Mac qualification remain open.
-Bounded B6B Shell work comes next, followed by SSH Configuration Completion, Git
-Configuration Completion and Developer Environment Integration before Stage 3C
+B6B.1 Completion declaration recovery is functionally accepted with qualified
+installed dependencies. Hosted CI remains open. Automatic user-owned completion
+file transfer is deferred until external user feedback justifies it.
+B6B.2 Starship is the next Shell checkpoint. The remaining Shell work precedes
+SSH Configuration Completion, Git Configuration Completion and Developer
+Environment Integration before Stage 3C
 Recovery. Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
@@ -263,6 +267,14 @@ mandatory full-suite cycle after every correction or checkpoint.
   parent/child consent behavior. Parent selection includes all eligible children.
   Request separate authorization only for operations that require it. Validate the affected
   hierarchy in the rebuilt app before handoff. See [Native category guidance](docs/DESKTOP.md#capture-review--implemented-structure-and-geometry).
+  Use Info only for a demonstrated user benefit, at the relevant category or subgroup.
+  Ordinary requirements and files must not receive routine Info. Avoid explanations
+  that repeat a status. Present genuine problems through existing attention states
+  with specific causes. Explain a proven shared cause once for the affected group
+  and preserve independent issues. New presentation patterns require product-owner approval.
+  Preserve mandatory consent and accurate diagnostics. New visible statuses,
+  labels, indicators, controls or layouts require explicit operator approval.
+  If approved components cannot convey required information, request a product decision.
 - **Reuse prior PASS evidence:** record its command, scope, revision/patch context
   and relevant environment assumptions. Retain it when diff review confirms the
   tested code, dependencies, fixtures and contracts are unchanged. Revalidate only

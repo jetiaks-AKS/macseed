@@ -22,7 +22,12 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
   B6A Shell Settings passed [controlled functional and visual acceptance](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md).
   Two real Native Restore cycles verified all five selected settings. Hosted CI for B6A
   and final packaged clean-Mac qualification remain open.
-  [B6B priorities](docs/PRODUCT-DIRECTION.md#shell-scope-for-10) begin with native Zsh completion.
+  **B6B.1 is functionally accepted.** The [November 30 mixed Native run](docs/qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
+  restored initialization and style declarations with the user function already
+  installed. The [Homebrew contract](docs/toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification)
+  qualifies the installed environment and completion directory across compatible
+  upgrades. Automatic completion-file transfer is deferred pending external user
+  feedback. Hosted CI remains open. **B6B.2 Starship is next.**
 - **Aliases & Scripts v5 — Implemented / Real GUI E2E Accepted (2026-11-15):** independent Add Script
   selection and alias-linked discovery, executable/non-executable Shell/Python
   transfer in Bundle V1, bounded resources, quarantine preservation, protected parent creation and file-level
@@ -243,8 +248,8 @@ The [Shell contract](docs/toolkit/CONFIGURATION.md#shell--zsh-configuration)
 defines the implemented recovery behavior. Retain its [qualification tasks](TODO.md#shell-qualification)
 alongside the following functional and release sequence.
 
-1. **Shell functional completion.** Start B6B with native Zsh completion, then
-   address Starship activation and useful configuration, and shared fzf/zoxide
+1. **Shell functional completion.** Following accepted B6B.1, address B6B.2
+   Starship activation and useful configuration, then shared fzf/zoxide
    integration where practical. Assess reuse of B5 initializers and B6A placement.
 2. **SSH Configuration Completion.** Evaluate everyday Host settings, defaults,
    includes and connection relationships against the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).

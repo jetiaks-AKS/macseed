@@ -170,6 +170,11 @@ struct CoreCaptureShellObservation: Decodable {
     var qualifiedScopeLimitation: Bool {
         status == .observed && codes.isSubset(of: ["unsupported_context"])
     }
+    var onlyDefinitionLimitations: Bool {
+        status != .unavailable && !codes.isEmpty && codes.isSubset(of: [
+            "unsupported_context", "ambiguous_function", "ambiguous_alias", "alias_scope_unresolved"
+        ])
+    }
     var notice: String? {
         guard status != .observed else { return nil }
         // Fixed messages only. Unknown codes never become user-visible text.
@@ -184,13 +189,13 @@ struct CoreCaptureShellObservation: Decodable {
         if !codes.isDisjoint(with: ["ambiguous_definition", "ambiguous_load"]) { return "Functions are excluded because definitions or load relationships are ambiguous." }
         return "Functions are excluded because this Shell configuration could not be safely qualified."
     }
-    func coverageMessage(aliasCount: Int, saved: Bool = false) -> String? {
+    func coverageMessage(aliasCount: Int, saved: Bool = false, includeRuntimeLimit: Bool = true) -> String? {
         if status == .observed && !codes.isEmpty {
             let scope = codes.isDisjoint(with: ["ambiguous_function", "ambiguous_alias", "ambiguous_source_command"])
                 ? "Startup initialization and unsupported source relationships are outside the saved scope."
                 : "Ambiguous definitions and unsupported source relationships are excluded."
             return (saved ? "Selected definitions were saved. " : "Listed definitions are eligible to save. ") + scope
-                + " Tools, environment and runtime behavior are not verified."
+                + (includeRuntimeLimit ? " Tools, environment and runtime behavior are not verified." : "")
         }
         guard let notice else { return nil }
         let aliases = "\(aliasCount) \(aliasCount == 1 ? "Alias" : "Aliases")"
@@ -269,6 +274,7 @@ struct CoreCapturePreparation: Decodable {
                   let environmentID = CoreCaptureInventoryRow.Item.isEnvironmentID(item.itemID)
                   guard let detail = item.environment else { return !environmentID && !CoreCaptureInventoryRow.Item.isSettingID(item.itemID) }
                   return environmentID && row.domain == "shell-zsh" && shellEnvironment?.available == true
+                      && (detail.homebrewEnvironment == nil || detail.homebrewEnvironment == true && item.itemID.hasPrefix("shell-initializer:"))
                       && safeText(item.label, 160) && detail.valid
                       && (detail.settingGroup != nil) == CoreCaptureInventoryRow.Item.isSettingID(item.itemID)
               } }) else { throw CoreRuntimeError.malformedEvent }
@@ -338,7 +344,7 @@ struct CoreCapturePublication: Decodable {
         var shellScriptCandidates: [CoreShellScript]? = nil
         var shellFunctionalCounts: [String: Int]? = nil
         var restoreSupported: Bool? = nil
-        var typedShell: Bool { [1, 2, 3].contains(requiredFeatures?["shell-state"] ?? 0) }
+        var typedShell: Bool { [1, 2, 3, 4].contains(requiredFeatures?["shell-state"] ?? 0) }
         enum CodingKeys: String, CodingKey {
             case formatVersion = "format_version", selectedCategories = "selected_categories"
             case selectedItemCounts = "selected_item_counts", secureComponent = "secure_component"
@@ -376,10 +382,16 @@ struct CoreCapturePublication: Decodable {
         let settings = (shellCounts["settings"] ?? 0) > 0
         let selectedEnvironment = settings || (shellCounts["variables_path"] ?? 0) > 0
         let selectedIDs = Set(preparation.publicationSelection?.items["shell-zsh"] ?? [])
+        let completion = preparation.inventory.flatMap(\.items).contains { selectedIDs.contains($0.itemID) && $0.environment?.settingGroup == .completion }
+        let homebrew = preparation.inventory.flatMap(\.items).contains {
+            selectedIDs.contains($0.itemID) && $0.environment?.homebrewEnvironment == true
+        }
         let captureOnly = preparation.inventory.flatMap(\.items).contains { selectedIDs.contains($0.itemID) && $0.environment?.captureOnly == true }
         guard CoreRestoreInspection.supportsBundleFeatures(bundle.requiredFeatures),
-              settings == (bundle.requiredFeatures?["shell-state"] == 3),
-              selectedEnvironment == ([2, 3].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
+              homebrew == (bundle.requiredFeatures?["homebrew-environment"] == 1),
+              completion == (bundle.requiredFeatures?["shell-state"] == 4),
+              settings == [3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
+              selectedEnvironment == ([2, 3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
               bundle.shellFunctionalCounts == (selectedEnvironment ? shellCounts : nil),
               !selectedEnvironment || bundle.restoreSupported == !captureOnly else { throw CoreRuntimeError.malformedEvent }
         guard bundle.requiredFeatures?["shell-state"] == nil || bundle.typedShell,

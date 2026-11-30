@@ -125,6 +125,14 @@ struct CaptureCategory: Identifiable {
         return [DisplayItem(id: "category-warning:" + id, title: "Needs Attention", status: .attention,
                             action: id == "shell-zsh" && reason == "source_partial" ? shellCoverageMessage : "Some supported state may be unavailable in this category.", reason: reason)]
     }
+    func partialCoverageIsInformational(for selected: [String]) -> Bool {
+        guard id == "shell-zsh", row.reason == "source_partial" else { return false }
+        return informationalShellCoverage || (shellObservation?.onlyDefinitionLimitations == true &&
+            !selected.isEmpty && selected.allSatisfy(CoreCaptureInventoryRow.Item.isEnvironmentID))
+    }
+    func confirmationNotices(_ selected: [String]) -> [DisplayItem] {
+        partialCoverageIsInformational(for: selected) ? [] : notices
+    }
     var excludedAliases: [DisplayItem] {
         guard id == "shell-zsh", let reasons = shellObservation?.excludedAliases else { return [] }
         let available = Set(row.items.map(\.itemID))
@@ -141,21 +149,34 @@ struct CaptureCategory: Identifiable {
             domain: id, id: { $0.id }, name: { $0.title })
     }
     var selectionNotices: [DisplayItem] {
-        guard id == "shell-zsh", let observation = shellObservation else { return notices }
+        guard id == "shell-zsh", let observation = shellObservation, row.reason == nil || row.reason == "source_partial" else { return notices }
         guard let issue = observation.selectionIssue else { return [] }
         return [DisplayItem(id: "category-warning:" + id, title: "Needs Attention", status: .attention, action: issue)]
     }
-    var selectionNeedsAttention: Bool { !selectionNotices.isEmpty || !excludedAliases.isEmpty }
+    func reviewNeedsAttention(_ selection: CoreCaptureSelection?) -> Bool {
+        if scanNeedsAttention { return true }
+        guard !selectionNotices.isEmpty else { return false }
+        let scope = id == "shell-zsh" && shellObservation?.onlyDefinitionLimitations == true ? customCommands : self
+        guard scope.selectable else { return false }
+        guard let selection else { return true }
+        if selection.categories.contains(id) { return true }
+        let chosen = Set(selection.items[id] ?? [])
+        return scope.row.items.contains { chosen.contains($0.itemID) }
+    }
     var scanNeedsAttention: Bool {
-        row.status == "observation_error" || (id == "shell-zsh" && (shellObservation?.hasIncompleteScan == true || !excludedAliases.isEmpty))
+        if row.status == "observation_error" { return true }
+        guard id == "shell-zsh", let observation = shellObservation else { return false }
+        return observation.hasIncompleteScan || !excludedAliases.isEmpty ||
+            (observation.selectionIssue != nil && !observation.onlyDefinitionLimitations)
     }
     var informationalShellCoverage: Bool {
         id == "shell-zsh" && itemSelectable && row.reason == "source_partial"
             && shellObservation?.qualifiedScopeLimitation == true
     }
-    var shellCoverageMessage: String {
+    var shellCoverageMessage: String { coverageMessage(includeRuntimeLimit: true) }
+    func coverageMessage(includeRuntimeLimit: Bool) -> String {
         let aliases = row.items.filter { $0.itemID.hasPrefix("shell-alias:") }.count
-        return (itemSelectable ? shellObservation?.coverageMessage(aliasCount: aliases) : nil)
+        return (itemSelectable ? shellObservation?.coverageMessage(aliasCount: aliases, includeRuntimeLimit: includeRuntimeLimit) : nil)
             ?? "Some Shell settings or dependencies are outside this capture."
     }
 }
@@ -420,8 +441,19 @@ enum CaptureSelectionScope: CaseIterable {
     init(runtime: CoreRuntime, location: CoreLocation? = nil) { self.runtime = runtime; self.location = location }
     var busy: Bool { addingIdentity || inspectingShellScripts || [.scanning, .preparing, .saving].contains(state) }
     var categories: [CaptureCategory] {
-        inventory.filter { $0.domain != "shell-zsh" || supportsManualScripts || !environmentNotes.isEmpty || ["present", "observation_error"].contains($0.status) }
-            .map { CaptureCategory(row: $0, shellObservation: shellObservation) }
+        inventory.map { CaptureCategory(row: $0, shellObservation: shellObservation) }
+            .filter { $0.id != "shell-zsh" || supportsManualScripts || !environmentNotes.isEmpty || environmentInspectionFailed || $0.selectable || $0.scanNeedsAttention }
+    }
+    var reviewCategories: [CaptureCategory] {
+        categories.filter { $0.selectable || $0.scanNeedsAttention ||
+            ($0.id == "shell-zsh" && (showsCustomCommands || environmentInspectionFailed)) }
+    }
+    var showsCustomCommands: Bool {
+        supportsManualScripts || !shellScriptCandidates.isEmpty || scriptsNeedAttention ||
+            categories.contains { $0.id == "shell-zsh" && ($0.customCommands.itemSelectable || $0.scanNeedsAttention) }
+    }
+    var secureReviewIssue: String? {
+        identityError ?? (secureInventory.status == "observation_error" ? "SSH identity candidates could not be read." : nil)
     }
     var macOSSettings: CaptureMacOSSettingsGroup { CaptureMacOSSettingsGroup(categories: categories, selected: selectedCategories) }
     func selectMacOSSettings(included: Bool) {
@@ -457,6 +489,7 @@ enum CaptureSelectionScope: CaseIterable {
         selectedItems["shell-zsh"] = updated.isEmpty ? nil : updated
         preparation = nil
     }
+    @Published private(set) var environmentInspectionFailed = false
     @Published private(set) var environmentNotes: [String] = []
     private var selectedEnvironmentIDs: [String]? {
         guard runtime.environmentCaptureSupported == true else { return nil }
@@ -492,10 +525,15 @@ enum CaptureSelectionScope: CaseIterable {
     }
     var manualIdentityIDs: Set<String> { Set(externalSources.keys) }
     private var selectedExternalPaths: [String] { selectedSecureIdentities.sorted().compactMap { externalSources[$0] } }
-    static func confirmationPrivacyMessage(includesSSHIdentities: Bool) -> String? {
-        includesSSHIdentities
-            ? "SSH identities are encrypted separately. Other saved settings are not encrypted. Keep the Bundle passphrase safe."
-            : nil
+    static func confirmationPrivacyMessage(includesSSHIdentities: Bool, declarations: [CoreCaptureInventoryRow.Item] = []) -> String? {
+        var lines: [String] = []
+        if includesSSHIdentities {
+            lines.append("SSH identities are encrypted separately. Other saved settings are not encrypted. Keep the Bundle passphrase safe.")
+        } else if !declarations.isEmpty {
+            lines.append("Saved as plaintext.")
+        }
+        if declarations.contains(where: { $0.environment?.captureOnly == true }) { lines.append(ShellDeclarationHelp.captureOnly) }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
     func addSSHIdentity(_ url: URL) {
         guard state == .review, !busy, !runtime.isActive else { return }
@@ -567,7 +605,7 @@ enum CaptureSelectionScope: CaseIterable {
                 let definitionCounts = "\(aliases) \(aliases == 1 ? "Alias" : "Aliases") · \(functions) \(functions == 1 ? "Function" : "Functions")"
                 rows.append(CaptureConfirmationArea(id: category.id, title: ids.contains(where: CoreCaptureInventoryRow.Item.isEnvironmentID) ? "Shell" : category.title,
                     content: category.id == "shell-zsh" && functions > 0 && !ids.contains(where: CoreCaptureInventoryRow.Item.isEnvironmentID) ? definitionCounts : category.itemSelectable ? "\(count)" : "Included",
-                    requiresAttention: !category.notices.isEmpty))
+                    requiresAttention: !category.confirmationNotices(ids).isEmpty))
             }
         }
         return rows
@@ -575,7 +613,9 @@ enum CaptureSelectionScope: CaseIterable {
     var confirmationWarnings: [CaptureCategory] {
         guard let prepared = preparation, let selection = prepared.publicationSelection else { return [] }
         let selected = Set(selection.categories).union(selection.items.keys)
-        return prepared.inventory.filter { selected.contains($0.domain) }.map { CaptureCategory(row: $0, shellObservation: prepared.shellFunctions) }.filter { !$0.notices.isEmpty }
+        return prepared.inventory.filter { selected.contains($0.domain) }.map { CaptureCategory(row: $0, shellObservation: prepared.shellFunctions) }.filter {
+            !$0.confirmationNotices(selection.items[$0.id] ?? $0.row.items.map(\.itemID)).isEmpty
+        }
     }
     var confirmationSummary: String {
         guard let summary = preparation?.summary else { return "" }
@@ -643,11 +683,11 @@ enum CaptureSelectionScope: CaseIterable {
         shellScriptCandidates = []; authorizedShellScripts = []; shellParentConsent = nil
         manualShellScriptPaths = [:]
         shellScriptInspections = [:]; shellInspectionError = nil; pendingShellScripts = []; shellScriptPolicy = nil
-        inventory = []; shellObservation = nil; environmentNotes = []; selectedCategories = []; selectedItems = [:]; preparation = nil; destination = nil
+        inventory = []; shellObservation = nil; environmentNotes = []; environmentInspectionFailed = false; selectedCategories = []; selectedItems = [:]; preparation = nil; destination = nil
         secureInventory = .unavailable; selectedSecureIdentities = []
         externalSources = [:]; externalCandidates = [:]; identityError = nil
         replacementSHA256 = nil; publication = nil; resultNotices = []; publicationEvidence = .notOccurred; publicationMayHaveStarted = false; failure = nil
-        run(CoreRequest(.capturePrepare(selection: nil), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported), state: .scanning, expected: nil)
+        run(CoreRequest(.capturePrepare(selection: nil), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported), state: .scanning, expected: nil)
     }
     func prepare(destination: URL, replacementConfirmed: Bool = false) {
         guard canCreate else { return }
@@ -670,7 +710,7 @@ enum CaptureSelectionScope: CaseIterable {
         pruneShellScripts()
         run(CoreRequest(.capturePrepare(selection: expected), externalIdentityPaths: selectedExternalPaths,
             shellScriptSelection: shellScriptSelection, shellScriptPolicy: shellScriptPolicy,
-            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported), state: .preparing, expected: expected)
+            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported), state: .preparing, expected: expected)
     }
     func editSelection() {
         guard state == .confirmation || canReviewSelection, !runtime.isActive else { return }
@@ -687,7 +727,7 @@ enum CaptureSelectionScope: CaseIterable {
         }
         publicationEvidence = .unknown; publicationMayHaveStarted = false; failure = nil; publication = nil
         run(CoreRequest(.captureExecute(selection: selection, destination: destination.path, preparedID: preparation.preparedCaptureID, replacementSHA256: replacementSHA256), externalIdentityPaths: selectedExternalPaths, shellScriptIDs: authorizedShellScripts.sorted(), shellScriptSelection: shellScriptSelection, shellScriptPolicy: shellScriptPolicy,
-            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported), state: .saving, expected: selection)
+            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported), state: .saving, expected: selection)
     }
     private func run(_ request: CoreRequest, state next: CaptureFlowState, expected: CoreCaptureSelection?) {
         savingAttempted = next == .saving
@@ -714,10 +754,13 @@ enum CaptureSelectionScope: CaseIterable {
                     } else {
                         let prepared = try result.decodeData(CoreCapturePreparation.self)
                         try prepared.validate(expected: expected, expectedScripts: next == .scanning ? nil : shellScriptSelection)
-                        guard request.shellSettings || !prepared.inventory.flatMap(\.items).contains(where: { $0.environment?.settingGroup != nil }) else {
+                        guard request.homebrewEnvironment || !prepared.inventory.flatMap(\.items).contains(where: { $0.environment?.homebrewEnvironment != nil }),
+                              request.shellCompletion || !prepared.inventory.flatMap(\.items).contains(where: { $0.environment?.settingGroup == .completion }),
+                              request.shellSettings || !prepared.inventory.flatMap(\.items).contains(where: { $0.environment?.settingGroup != nil }) else {
                             throw CaptureFailure.invalidEvidence
                         }
                         inventory = prepared.inventory
+                        environmentInspectionFailed = prepared.shellEnvironment?.available == false
                         environmentNotes = prepared.shellEnvironment?.explanations ?? []
                         shellObservation = prepared.shellFunctions
                         let remaining = externalCandidates.values.filter { candidate in !prepared.secureIdentities.items.contains { $0.id == candidate.id } }
@@ -758,25 +801,23 @@ enum CaptureSelectionScope: CaseIterable {
     }
     var resultPresentation: CaptureResultPresentation? {
         guard state == .result, publicationEvidence == .occurred, let publication, publication.publicationOccurred else { return nil }
-        var result = CaptureResultPresentation(publication: publication, notices: resultNotices,
-                                         secureIdentityCount: preparation?.summary.secureIdentityCount ?? 0,
-                                         shellObservation: preparation?.shellFunctions,
-                                         savedAliasCount: preparation?.publicationSelection?.items["shell-zsh"]?.filter { $0.hasPrefix("shell-alias:") }.count ?? 0)
-        if let prepared = preparation, let selection = prepared.publicationSelection {
-            result.savedDomains = CaptureTaskPresentation(categories: prepared.inventory.map { CaptureCategory(row: $0, shellObservation: prepared.shellFunctions) },
-                selection: selection, phase: .result, publication: publication, notices: resultNotices,
-                standaloneScripts: selectedShellScripts).domains.filter { $0.id == "shell-zsh" }
-            result.savedScripts = selectedShellScripts
-        }
-        return result
+        let selection = preparation?.publicationSelection
+        let shellItems = selection?.items["shell-zsh"] ?? (selection?.categories.contains("shell-zsh") == true
+            ? preparation?.inventory.first { $0.domain == "shell-zsh" }?.items.map(\.itemID) ?? [] : [])
+        return CaptureResultPresentation(publication: publication, notices: resultNotices,
+            secureIdentityCount: preparation?.summary.secureIdentityCount ?? 0,
+            shellObservation: preparation?.shellFunctions,
+            savedAliasCount: shellItems.filter { $0.hasPrefix("shell-alias:") }.count)
     }
     private func captureNotices() -> [DisplayCategory] {
         // Only Core's selected-category event facts contribute result warnings.
-        let chosen = Set(preparation?.publicationSelection?.categories ?? []).union(preparation?.publicationSelection?.items.keys.map { $0 } ?? [])
+        guard let selection = preparation?.publicationSelection else { return [] }
+        let chosen = Set(selection.categories).union(selection.items.keys)
         var notices: [DisplayCategory] = runtime.events.compactMap { event in
             guard event.type == "capture_category", let domain = event.data?["domain"]?.string, chosen.contains(domain),
                   let reason = event.data?["reason"]?.string, let category = categories.first(where: { $0.id == domain }) else { return nil }
-            if reason == "source_partial" && category.informationalShellCoverage { return nil }
+            if reason == "source_partial", event.data?["status"]?.string == "present",
+               category.partialCoverageIsInformational(for: selection.items[domain] ?? category.row.items.map(\.itemID)) { return nil }
             return DisplayCategory(id: domain, title: category.title, symbol: category.symbol,
                                    items: [DisplayItem(id: domain, title: "Needs Attention", status: .attention,
                                                        action: "Some supported state may be unavailable in this captured category.", reason: reason)])

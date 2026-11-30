@@ -3947,7 +3947,51 @@ import CryptoKit
         print("PASS: Rebuild developer siblings, aggregate states, explicit whole-package opt-in, unlock without consent, protected subset/custom destination preservation and unavailable categories")
     }
 
+    static func completionContracts() throws {
+        func inspection(_ version: Int, _ group: ShellSettingGroup?, marker: Bool? = nil, feature: Int? = nil,
+                        captureOnly: Bool = false) -> CoreRestoreInspection {
+            let id = (group == nil ? "shell-initializer:" : "shell-setting:") + String(repeating: "a", count: 64)
+            let item = CoreRestoreInspection.Item(itemID: id, label: "Saved setting", environment:
+                .init(explanation: "Saved declaration", context: "Interactive", origin: ".zshrc", homebrewEnvironment: marker,
+                      settingGroup: group, captureOnly: captureOnly))
+            let area = CoreRestoreInspection.Area(domain: "shell-zsh", label: "Shell", selectionMode: "items",
+                availability: "available", reason: nil, items: [item])
+            var required = ["shell-state": version]
+            required["homebrew-environment"] = feature
+            return CoreRestoreInspection(requiredFeatures: required,
+                shellFunctionalCounts: CoreCaptureCounts.shell(items: [id], scripts: []), restoreSupported: true,
+                formatVersion: 1, selectedCategories: [], selectedItemCounts: ["shell-zsh": 1], secureComponent: false,
+                restoreSelection: .init(groups: [.init(id: "Shell", domains: ["shell-zsh"])], inventory: [area]))
+        }
+        try inspection(4, .completion).validate()
+        try inspection(3, .options).validate()
+        let declarative = inspection(2, nil, marker: true, feature: 1)
+        try declarative.validate()
+        try inspection(2, nil).validate()
+        for invalid in [inspection(3, .completion), inspection(4, .options), inspection(99, .completion),
+                        inspection(2, nil, feature: 1), inspection(2, nil, marker: true),
+                        inspection(2, nil, marker: false), inspection(2, nil, marker: true, feature: 99),
+                        inspection(4, .completion, marker: true, feature: 1),
+                        inspection(2, nil, marker: true, feature: 1, captureOnly: true)] {
+            do { try invalid.validate(); preconditionFailure("Unbound Shell feature admitted") }
+            catch CoreRuntimeError.malformedEvent {}
+        }
+        let oldFeatures: [String: CoreJSON] = [
+            "shell_environment_capture": .object(["version": .integer(2), "restore_supported": .bool(true), "explicit_plaintext": .bool(true)]),
+            "shell_settings": .object(["version": .integer(1), "restore_supported": .bool(true), "required_feature": .object(["shell-state": .integer(3)])])]
+        let legacy = CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: oldFeatures)
+        precondition(inspection(3, .options).canRestore(using: legacy))
+        precondition(!inspection(4, .completion).canRestore(using: legacy))
+        precondition(!declarative.canRestore(using: legacy))
+        var supported = oldFeatures
+        supported["homebrew_environment"] = .object(["version": .integer(1), "restore_supported": .bool(true),
+            "required_feature": .object(["homebrew-environment": .integer(1)])])
+        precondition(declarative.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: supported)))
+        print("PASS: Native Shell feature negotiation and inventory version binding")
+    }
     @MainActor static func main() async throws {
+        try completionContracts()
+        if CommandLine.arguments.contains("--completion-contracts-only") { return }
         if CommandLine.arguments.contains("--shell-recovery-core-only") || CommandLine.arguments.contains("--shell-closure-review-only") {
             try await shellRecoveryCoreChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }

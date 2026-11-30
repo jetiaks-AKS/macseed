@@ -146,18 +146,65 @@ import Vision
             try render(model, model.runtime, state: "environment-alignment",
                 tree: tree.union(CaptureHierarchy.disclosureIDs([vscode], scope: .ordinary)))
         }
-        try JSONSerialization.data(withJSONObject: [row("shell-zsh", mode: "items", status: "unsupported")]).write(to: inventory)
         try write("environment_excluded", mode)
+        try JSONSerialization.data(withJSONObject: rows).write(to: inventory)
+        model.scan(); await model.waitForCompletion()
+        precondition(model.environmentItems.map(\.label) == [label] && !model.environmentNotes.isEmpty)
+        if renders { try await environmentInfo(model, tree: tree, label: label) }
+        let shell = model.categories.first { $0.id == "shell-zsh" }!
+        model.selectEnvironmentItems(included: true)
+        precondition(!shell.reviewNeedsAttention(model.selection) && !shell.customCommands.reviewNeedsAttention(model.selection))
+        model.selectItem("shell-zsh", item: alias, included: true)
+        precondition(shell.reviewNeedsAttention(model.selection) && shell.customCommands.reviewNeedsAttention(model.selection))
+        model.selectItem("shell-zsh", item: alias, included: false)
+        precondition(!shell.reviewNeedsAttention(model.selection) && model.selectedItems["shell-zsh"] == [id])
+        model.prepare(destination: root.appendingPathComponent("coverage.mbt")); await model.waitForCompletion()
+        let note = "Unsupported Shell initializers are outside the saved scope."
+        precondition(model.state == .confirmation && model.selection.items["shell-zsh"] == [id])
+        precondition(model.environmentNotes == [note] && model.confirmationWarnings.isEmpty)
+        let partial = CoreCaptureInventoryRow(domain: "shell-zsh", status: "present", reason: "source_partial",
+            selectionMode: "items", items: model.environmentItems, includedSettings: nil)
+        for code in ["unsupported_context", "unsafe_source"] {
+            let observation = try JSONDecoder().decode(CoreCaptureShellObservation.self, from:
+                JSONSerialization.data(withJSONObject: ["status": "unsupported", "codes": [code]]))
+            let category = CaptureCategory(row: partial, shellObservation: observation)
+            let tasks = CaptureTaskPresentation(categories: [category], selection: model.selection, phase: .confirmation)
+            let contents = CaptureConfirmationContents(tasks.domains[0].items)
+            precondition(contents.ordinary.count == 1 && contents.ordinary[0].state == .planned)
+            precondition(contents.categoryProblems.count == (code == "unsafe_source" ? 1 : 0))
+            if code == "unsafe_source" {
+                precondition(contents.categoryProblems[0].item.action.contains("failed safety checks"))
+            }
+        }
+        if renders { try render(model, model.runtime, state: "environment-confirmation", tree: tree) }
+        model.editSelection()
+        model.selectEnvironmentItems(included: false)
+        model.selectItem("shell-zsh", item: alias, included: true)
+        model.prepare(destination: root.appendingPathComponent("coverage-alias.mbt")); await model.waitForCompletion()
+        precondition(model.state == .confirmation && model.environmentNotes == [note])
+        try JSONSerialization.data(withJSONObject: [row("shell-zsh", mode: "items", status: "unsupported")]).write(to: inventory)
         model.scan(); await model.waitForCompletion()
         precondition(model.environmentItems.isEmpty && !model.environmentNotes.isEmpty && model.categories.contains { $0.id == "shell-zsh" })
-        precondition(!model.canCreate)
+        precondition(!model.canCreate && model.reviewCategories.isEmpty)
+        // An available manual picker keeps Scripts reachable and carries the remaining coverage Info.
+        try JSONSerialization.data(withJSONObject: []).write(to: scripts)
+        model.scan(); await model.waitForCompletion()
+        precondition(model.showsCustomCommands && model.reviewCategories.map(\.id) == ["shell-zsh"])
         if renders {
             try render(model, model.runtime, state: "environment-exclusions", tree: tree)
-            try await environmentInfo(model, tree: tree, label: "Excluded declarations", excluded: true)
+            try await environmentInfo(model, tree: tree, label: "Scripts")
         }
+        let workspace = row("vscode-workspaces", mode: "items", status: "observation_error", reason: "inventory_invalid")
+        try JSONSerialization.data(withJSONObject: rows + [workspace]).write(to: inventory)
+        model.scan(); await model.waitForCompletion()
+        let failed = model.reviewCategories.filter { $0.id == "vscode-workspaces" }
+        precondition(failed.count == 1 && failed[0].scanNeedsAttention && !failed[0].selectable)
+        precondition(CaptureReviewPresentation.attention(failed, model: model) == "Scan Incomplete")
+        precondition(CaptureSummaryPresentation.review(categories: model.reviewCategories, domainCount: 0,
+            itemCount: 0, selection: model.selection).attentionCount == 1)
     }
 
-    @MainActor static func environmentInfo(_ model: CaptureModel, tree: Set<String>, label: String, excluded: Bool = false) async throws {
+    @MainActor static func environmentInfo(_ model: CaptureModel, tree: Set<String>, label: String) async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
@@ -184,19 +231,29 @@ import Vision
         try await Task.sleep(for: .milliseconds(180))
         host.layoutSubtreeIfNeeded()
         let before = model.selection
-        func checkbox(_ view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.accessibilityLabel() == label,
+        func checkbox(_ view: NSView, named name: String) -> NSButton? {
+            if let button = view as? NSButton, button.accessibilityLabel() == name,
                button.target is NativeSelectionCheckbox.Coordinator { return button }
-            return view.subviews.lazy.compactMap(checkbox).first
+            return view.subviews.lazy.compactMap { checkbox($0, named: name) }.first
         }
         let operation = model.runtime.operationID
-        for expected in excluded ? [] : [false, true] {
-            guard let button = checkbox(host) else { preconditionFailure("Missing declaration checkbox") }
+        precondition(!nodes(host).contains { $0.accessibilityLabel?() == "About Shell coverage" })
+        let hasDeclaration = !model.environmentItems.isEmpty
+        for expected in hasDeclaration ? [false, true] : [] {
+            guard let button = checkbox(host, named: label) else { preconditionFailure("Missing declaration checkbox") }
             button.performClick(nil)
             try await Task.sleep(for: .milliseconds(80))
             host.layoutSubtreeIfNeeded()
             precondition((model.selection == before) == expected && model.state == .review)
             precondition(model.shellParentConsent == nil && model.runtime.secureChallenge == nil && model.runtime.operationID == operation)
+        }
+        if hasDeclaration {
+            precondition(!nodes(host).contains { $0.accessibilityLabel?() == "About " + label })
+            let group = checkbox(host, named: "Select Variables & PATH")
+            precondition(group?.toolTip?.contains(ShellDeclarationHelp.plaintext) == true)
+            precondition(model.environmentNotes.allSatisfy { group?.accessibilityHelp()?.contains($0) == true })
+            precondition(checkbox(host, named: label)?.accessibilityHelp()?.contains(".zshrc") == true)
+            return
         }
         guard let info = nodes(host).first(where: { $0.accessibilityLabel?() == "About " + label }) else {
             preconditionFailure("Missing Variables & PATH Info control")
@@ -213,14 +270,14 @@ import Vision
                 return text
             }.joined(separator: " ")
         }
-        let expected = excluded ? model.environmentNotes : ["Sets the preferred editor.", "Interactive shells", ".zshrc"]
+        let expected = model.environmentNotes
         guard let popup = popups.first(where: { window in
             let description = text(in: window)
             return expected.allSatisfy { description.contains($0) }
         }) else { preconditionFailure("Missing accessible Info content for " + label) }
         let anchor = info.accessibilityFrame?() ?? .zero
-        precondition(!anchor.isEmpty && popup.frame.minY >= anchor.minY - 2, "Info overlaps the footer below its anchor: \(popup.frame), \(anchor)")
-        print("PASS: accessible Info above footer for " + label)
+        precondition(!anchor.isEmpty && (!hasDeclaration || popup.frame.minY >= anchor.minY - 2), "Info overlaps the footer below its anchor: \(popup.frame), \(anchor)")
+        print("PASS: accessible Info for " + label)
         popup.cancelOperation(nil)
         precondition(model.selection == before && model.state == .review)
     }
@@ -459,6 +516,93 @@ import Vision
         precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("shell-confirmation.mbt").path))
         print("PASS: native Shell Prepare → Confirmation: 16 domains/109 items/2 identities, whole/subset selection, default-off consent and strict negative validation")
     }
+    @MainActor static func completionReview(_ model: CaptureModel, tree: Set<String>, ids: Set<String>) async throws {
+        let shell = model.categories.first { $0.id == "shell-zsh" }!
+        precondition(model.runtime.latestResult?.data?["shell_functions"]?.object?["codes"] == .array([.string("unsupported_context")]) && shell.shellObservation?.status == .unsupported)
+        precondition(model.supportsManualScripts && model.shellScriptCandidates.isEmpty && model.showsCustomCommands)
+        precondition(model.environmentItems.isEmpty && !model.reviewCategories.contains { $0.id == "vscode-workspaces" })
+        let operation = model.runtime.operationID
+        for selected in [true, false, true] {
+            clickShellCheckbox("Select Completion", state: selected ? .off : .on, model: model, runtime: model.runtime, tree: tree)
+            precondition(Set(model.selection.items["shell-zsh"] ?? []) == (selected ? ids : []))
+            precondition(model.selectedDomainCount == (selected ? 1 : 0) && model.selectedItemCount == (selected ? 2 : 0))
+            precondition(!model.scriptsNeedAttention && model.authorizedShellScripts.isEmpty && model.shellParentConsent == nil &&
+                model.runtime.operationID == operation && model.shellScriptInspections.isEmpty)
+            precondition(CaptureReviewPresentation.attention([shell], model: model) == nil)
+            precondition(CaptureSummaryPresentation.review(categories: [shell], domainCount: model.selectedDomainCount,
+                itemCount: model.selectedItemCount, selection: model.selection).attentionCount == 0)
+        }
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        for expanded in [false, true] {
+            let disclosure = expanded ? tree.union([ShellCommandPresentation.commandsID, ShellCommandPresentation.scriptsID]) : tree
+            let host = NSHostingView(rootView: CaptureView(model: model, runtime: model.runtime, showsActions: false,
+                categoryTreeExpansion: .constant(disclosure), experiencedVisibility: .constant(true)))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 985, height: 1400),
+                styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            window.makeKeyAndOrderFront(nil)
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            func labels(_ node: AnyObject, depth: Int = 0) -> [String] {
+                guard depth < 40 else { return [] }
+                return [node.accessibilityLabel?()].compactMap { $0 } +
+                    (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject, depth: depth + 1) }
+            }
+            func checkboxes(_ view: NSView) -> [String] {
+                let label = (view as? NSButton).flatMap { $0.target is NativeSelectionCheckbox.Coordinator ? $0.accessibilityLabel() : nil }
+                return [label].compactMap { $0 } + view.subviews.flatMap(checkboxes)
+            }
+            let boxes = checkboxes(host)
+            let text = labels(host)
+            precondition(boxes.contains("Select Custom Commands") && boxes.contains("Select Completion"), "Checkboxes: \(boxes)")
+            precondition(!boxes.contains("Select Variables & PATH") && !boxes.contains("Select VS Code Workspace"))
+            precondition(text.contains("Add Script…") == expanded && text.contains("About Scripts") == expanded, "Expanded=\(expanded), accessible rows: \(text)")
+            precondition(!text.contains("About Aliases & Functions") && !text.contains("Script files are saved unencrypted."))
+            precondition(!text.contains { $0.contains("Custom Commands") && ($0.contains("Needs Attention") || $0.contains("Unavailable")) })
+            precondition(model.selectedItemCount == 2 && model.selectedDomainCount == 1)
+        }
+    }
+    @MainActor static func savedCompletion(_ capture: CaptureModel, mixed: Bool = false) async throws {
+        let result = capture.resultPresentation!
+        let labels = ["Completion — Initialize with search directory", "Completion — menu select"]
+        precondition(result.scope == (mixed ? "3 domains · 5 items saved" : "1 domain · 2 items saved"))
+        precondition(result.attention.isEmpty && result.resultHierarchy.roots.isEmpty && result.resultHierarchy.children.isEmpty)
+        precondition(capture.publication?.bundle.shellFunctionalCounts?["settings"] == (mixed ? 3 : 2))
+        let stages: [Set<String>] = [[], [DeveloperSelectionGroup.shell.id, DeveloperSelectionGroup.settingsID,
+            ShellSettingGroup.completion.disclosureID, ShellCommandPresentation.commandsID, "shell-zsh"]]
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func text(_ node: AnyObject, depth: Int = 0) -> [String] {
+            guard depth < 40 else { return [] }
+            var values = [node.accessibilityLabel?()].compactMap { $0 }
+            let selector = NSSelectorFromString("accessibilityValue")
+            if let object = node as? NSObject, object.responds(to: selector),
+               let value = object.perform(selector)?.takeUnretainedValue() as? String { values.append(value) }
+            return values + (node.accessibilityChildren?() ?? []).flatMap { text($0 as AnyObject, depth: depth + 1) }
+        }
+        for ids in stages {
+            let host = NSHostingView(rootView: CaptureResultContent(result: result, expansion: .constant(ids)).frame(width: 985))
+            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 1100),
+                styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
+            defer { window.contentView = nil; window.close() }
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            let shown = text(host).joined(separator: "\n")
+            precondition(shown.contains("Save Complete") && shown.contains(result.scope) &&
+                shown.contains(result.destination.lastPathComponent) && shown.contains("Reveal in Finder"), shown)
+            for hidden in labels + ["Saved Shell contents", "Shell Settings", "Aliases & Functions", "Variables & PATH",
+                "Shell Options", "Standard Setup", "For Experienced Users", "Expand All", "Collapse All", "Needs Attention",
+                "Functions are excluded", "0 items included"] { precondition(!shown.contains(hidden), shown) }
+        }
+    }
+
     @MainActor static func clickShellCheckbox(_ label: String, state: NSControl.StateValue, model: CaptureModel, runtime: CoreRuntime, tree: Set<String>) {
         let host = NSHostingView(rootView: CaptureView(model: model, runtime: runtime, showsActions: false,
             categoryTreeExpansion: .constant(tree), experiencedVisibility: .constant(true)))
@@ -789,6 +933,10 @@ import Vision
         guard !CommandLine.arguments.contains("--no-renders") else { return }
         _ = NSApplication.shared
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        if state == "environment-confirmation" { NSApp.accessibilitySetValue(true, forAttribute: enhanced) }
+        defer { if state == "environment-confirmation" { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) } }
         for (width, viewportHeight) in (state.hasPrefix("shell-custom") || state.hasPrefix("consistency") || state.hasPrefix("environment-") ? [(580, 900), (985, 900)] : [(785, 660), (985, 760), (1385, 1010)]) {
             let height = state == "environment-alignment" ? 1250 : settingsOnly ? 1120 : viewportHeight
             let content = VStack(spacing: 0) {
@@ -816,6 +964,7 @@ import Vision
             window.isReleasedWhenClosed = false
             window.contentView = host
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            if state == "environment-confirmation" { window.makeKeyAndOrderFront(nil) }
             host.layoutSubtreeIfNeeded()
             func checkboxes(_ view: NSView) -> [NSButton] {
                 if let button = view as? NSButton, button.target is NativeSelectionCheckbox.Coordinator { return [button] }
@@ -839,8 +988,14 @@ import Vision
                 precondition(model.selection == previous && model.shellParentConsent == nil)
             }
             if state == "environment-exclusions" {
-                let master = checkboxes(host).first { $0.accessibilityLabel() == "Select Variables & PATH" }
-                precondition(master?.state == .off && master?.isEnabled == false)
+                let boxes = checkboxes(host)
+                precondition(!boxes.contains { $0.accessibilityLabel() == "Select Variables & PATH" })
+                for title in ["Select Custom Commands", "Select Scripts"] {
+                    guard let master = boxes.first(where: { $0.accessibilityLabel() == title }) else {
+                        preconditionFailure("Missing manual-add hierarchy: " + title)
+                    }
+                    precondition(!master.isEnabled && master.state == .off && !master.visibleRect.isEmpty)
+                }
             }
             if state == "shell-custom-selection", width == 580, !dark {
                 for label in ["Select Shell", "Select Custom Commands", "Select Scripts"] {
@@ -916,19 +1071,59 @@ import Vision
                     "environment-mixed": ["Custom Commands", "Variables & PATH", "1 of 1 selected", "Preferred text editor"],
                     "environment-long-list": ["PROJECT_BUILD_DIRECTORY_40", "Custom shell variable"],
                     "environment-alignment": ["Ready to Save", "Variables & PATH", "Extensions", "1 item included"],
-                    "environment-confirmation": ["Variables & PATH will be saved as plaintext"],
+                    "environment-confirmation": ["Save this environment?"],
                     "environment-result": ["Save Complete"],
-                    "environment-exclusions": ["Variables & PATH", "Unavailable", "Excluded declarations"]
+                    "environment-exclusions": ["Shell", "Custom Commands"]
                 ]
                 let recognition = VNRecognizeTextRequest(); recognition.recognitionLevel = .accurate
                 try VNImageRequestHandler(cgImage: bitmap.cgImage!, options: [:]).perform([recognition])
                 let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
                 precondition(expected[state]!.allSatisfy { text.localizedCaseInsensitiveContains($0) }, "\(state) at \(width): \(text)")
+                if state == "environment-confirmation" {
+                    // Confirmation shows prepared requirements and their privacy disclosure.
+                    // Inventory-wide coverage belongs in selection help.
+                    func checkConfirmation(_ node: AnyObject, depth: Int = 0) {
+                        guard depth < 40 else { return }
+                        var labels = [node.accessibilityLabel?()].compactMap { $0 }
+                        if let view = node as? NSObject, view.responds(to: #selector(NSAccessibilityProtocol.accessibilityValue)),
+                           let value = view.perform(#selector(NSAccessibilityProtocol.accessibilityValue))?.takeUnretainedValue() as? String { labels.append(value) }
+                        for label in labels {
+                            precondition(!label.contains("Some Shell configuration could not be captured.")
+                                && !model.environmentNotes.contains(where: { label.contains($0) }))
+                        }
+                        for child in node.accessibilityChildren?() ?? [] { checkConfirmation(child as AnyObject, depth: depth + 1) }
+                    }
+                    checkConfirmation(host)
+                    precondition(text.contains("Ready to Save") && !text.contains("Needs Attention") && text.localizedCaseInsensitiveContains("plaintext"))
+                }
+                if state == "environment-exclusions" { precondition(!text.contains("Variables & PATH")) }
+                if state == "environment-mixed" || state == "environment-exclusions" {
+                    precondition(!text.localizedCaseInsensitiveContains("plaintext") && !text.contains("Excluded declarations")
+                                 && !text.contains("Limited coverage") && !text.contains("Shell Settings") && !text.contains("Completion"))
+                }
                 precondition(!text.contains("2 of 1 selected") && !text.localizedCaseInsensitiveContains("Rebuild and Check are unavailable"))
                 if state == "environment-alignment" {
-                    let counts = (recognition.results ?? []).filter { $0.topCandidates(1).first?.string == "1 item included" }
-                    precondition(counts.count == 2 && abs(counts[0].boundingBox.minX - counts[1].boundingBox.minX) * CGFloat(width) < 2,
-                                 "Variables & PATH and Extensions count alignment at \(width): \(text)")
+                    // Vision identifies the two captions, but its inferred word
+                    // boxes can extend several points past identical glyphs.
+                    // Compare the first rendered digit in each caption.
+                    let counts = try (recognition.results ?? []).compactMap { observation -> CGFloat? in
+                        guard let line = observation.topCandidates(1).first,
+                              let range = line.string.range(of: "1 item included"),
+                              let box = try line.boundingBox(for: range)?.boundingBox else { return nil }
+                        let scale = CGFloat(bitmap.pixelsWide) / CGFloat(width)
+                        let left = box.minX * CGFloat(bitmap.pixelsWide)
+                        let top = Int((1 - box.maxY) * CGFloat(bitmap.pixelsHigh))
+                        let bottom = Int((1 - box.minY) * CGFloat(bitmap.pixelsHigh))
+                        let digit = (Int(left - 6 * scale)...Int(left + 8 * scale)).first { x in
+                            (top...bottom).contains { y in
+                                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                                return pixel.alphaComponent > 0.9 && pixel.brightnessComponent < 0.65
+                            }
+                        }
+                        return digit.map { CGFloat($0) / scale }
+                    }
+                    precondition(counts.count == 2 && abs(counts[0] - counts[1]) < 2,
+                                 "Variables & PATH and Extensions count alignment at \(width): \(counts), \(text)")
                 }
             }
             if state == "b4-confirmation", width == 985 {
@@ -952,7 +1147,7 @@ import Vision
                 if state == "shell-custom-collapsed" {
                     precondition(!text.contains(warning) && !text.contains("platform-info"), "Collapsed Scripts shows only its category row")
                 } else {
-                    precondition(text.contains(warning) && text.contains("platform-info"), "Expanded Scripts and Confirmation retain the executable disclosure")
+                    precondition(text.contains(warning) == (model.state == .confirmation) && text.contains("platform-info"), "Confirmation discloses unencrypted saving; Selection keeps the disclosure in Scripts Info")
                 }
             }
             if state == "consistency-result" {
@@ -1066,7 +1261,7 @@ import Vision
         // Foundation resolves /private/var to /var, while Core requires Python's
         // canonical parent spelling. Use an explicit canonical fixture root.
         let scratch = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
-        let lifecycle = CommandLine.arguments.contains("--settings-colors-only") || CommandLine.arguments.contains("--settings-scan-only") || CommandLine.arguments.contains("--settings-only") || CommandLine.arguments.contains("--environment-lifecycle-only") || CommandLine.arguments.contains("--environment-function-preview-only")
+        let lifecycle = CommandLine.arguments.contains("--completion-only") || CommandLine.arguments.contains("--settings-colors-only") || CommandLine.arguments.contains("--settings-scan-only") || CommandLine.arguments.contains("--settings-only") || CommandLine.arguments.contains("--environment-lifecycle-only") || CommandLine.arguments.contains("--environment-function-preview-only")
         let lifecycleRoot = URL(fileURLWithPath: scratch.path.hasPrefix("/var/") ? "/private" + scratch.path : scratch.path)
         let root = (lifecycle ? lifecycleRoot : !Set(["--shell-ui-only", "--confirmation-ui-only", "--ssh-confirmation-only", "--environment-only"]).isDisjoint(with: CommandLine.arguments) ? scratch : URL(fileURLWithPath: "/private/tmp"))
             .appendingPathComponent("macseed-desktop-capture-tests-" + UUID().uuidString)
@@ -1175,7 +1370,8 @@ import Vision
                 assert set(params['shell_plaintext_ids']) == selected & env
                 if selected & env and selected - env: summary['selected_domains'] += 1
             if mode == 'environment_excluded':
-                result['shell_environment'] = dict(available=True, explanations=['Declarations containing possible secrets were excluded.'])
+                result['shell_functions'] = dict(status='unsupported', codes=['unsupported_context'])
+                result['shell_environment'] = dict(available=True, explanations=['Unsupported Shell initializers are outside the saved scope.'])
             scripts = pathlib.Path('shell-scripts.json')
             if scripts.exists():
                 aliases = next(row['items'] for row in rows if row['domain']=='shell-zsh')
@@ -1807,7 +2003,7 @@ import Vision
         model.scan(); await model.waitForCompletion()
         check(.none, "Off")
         let summary = CaptureSummaryPresentation.review(categories: model.categories, domainCount: model.selectedDomainCount,
-            itemCount: model.selectedItemCount, selectedDomains: Set(model.selection.categories), secureIdentityCount: model.selectedSecureIdentities.count)
+            itemCount: model.selectedItemCount, selection: model.selection, secureIdentityCount: model.selectedSecureIdentities.count)
         precondition(summary.attentionCount == 0, "Unselected identities must not fabricate attention")
         print("PASS: Secure master OFF-PARTIAL-ALL, independent Advanced/SSH Configuration/disclosure, secure-only preparation, fresh Scan reset and ordinary counts")
     }
@@ -2022,10 +2218,8 @@ import Vision
         let declarations = items.compactMap { item -> String? in
             let detail = item.environment!
             let row = settings.row(for: item, detail: detail)
-            precondition(row.title == titles[item.itemID] && row.helpButton?.id == item.itemID)
-            precondition(row.helpButton?.description == detail.explanation &&
-                row.helpButton?.information?.hasSuffix("\n" + detail.context + " · " + detail.origin) == true)
-            return row.helpButton?.information?.components(separatedBy: "\n").first
+            precondition(row.title == titles[item.itemID] && row.provenance?.hasSuffix(detail.provenance) == true)
+            return row.provenance?.components(separatedBy: "\n").first
         }
         precondition(Set(declarations) == ["setopt AUTO_CD", "unsetopt BEEP", "HISTSIZE=1000000", "SAVEHIST=1000000", "bindkey -e"])
         let captureRows = capture.categories.first { $0.id == "shell-zsh" }!.display.items.filter { titles[$0.id] != nil }
@@ -2079,13 +2273,64 @@ import Vision
 
     @MainActor static func settingsPresentationChecks() async throws {
         let labels: [(String, ShellSettingGroup)] = [("AUTO_CD — Enabled", .options), ("BEEP — Disabled", .options),
-            ("HISTSIZE — 1000000", .history), ("SAVEHIST — 1000000", .history), ("Keymap — Emacs", .keymaps)]
+            ("HISTSIZE — 1000000", .history), ("SAVEHIST — 1000000", .history), ("Keymap — Emacs", .keymaps),
+            ("Completion — Initialize", .completion)]
         let items = labels.enumerated().map { index, pair in
             CoreCaptureInventoryRow.Item(itemID: "shell-setting:" + String(repeating: String(index), count: 64),
                 label: pair.0, environment: .init(explanation: "Saved setting", context: "Interactive shells",
                     origin: ".zshrc", settingGroup: pair.1, captureOnly: false))
         }
         let variable = CoreCaptureInventoryRow.Item(itemID: "shell-variable:" + String(repeating: "0", count: 64), label: "EDITOR")
+        let note = "Unsupported Shell initializers are outside the saved scope."
+        let captureSelection = ShellSettingsSelection(items: items, selected: [], select: { _, _ in }, captureCoverage: [note])
+        let rebuildSelection = ShellSettingsSelection(items: items, selected: [], select: { _, _ in })
+        for item in items {
+            let capture = captureSelection.row(for: item, detail: item.environment!)
+            let rebuild = rebuildSelection.row(for: item, detail: item.environment!)
+            precondition(capture.provenance == rebuild.provenance && capture.provenance?.hasSuffix("Interactive shells · .zshrc") == true)
+            precondition(capture.provenance?.contains(note) == false)
+        }
+        _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let originalAX = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(originalAX, forAttribute: enhanced) }
+        for selection in [captureSelection, rebuildSelection] {
+            let rows = selection.rows(expanded: .constant(Set(selection.disclosureIDs)))!
+            let host = NSHostingView(rootView: rows.frame(width: 780))
+            let window = NSWindow(contentRect: .init(x: 80, y: 80, width: 780, height: 800),
+                styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.contentView = nil; window.close() }
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            func labels(_ node: AnyObject, depth: Int = 0) -> [String] {
+                guard depth < 40 else { return [] }
+                return [node.accessibilityLabel?()].compactMap { $0 } +
+                    (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject, depth: depth + 1) }
+            }
+            func buttonLabels(_ view: NSView) -> [String] {
+                [(view as? NSButton)?.accessibilityLabel()].compactMap { $0 } + view.subviews.flatMap(buttonLabels)
+            }
+            let displayed = labels(host) + buttonLabels(host)
+            for item in items {
+                let title = selection.row(for: item, detail: item.environment!).title
+                precondition(displayed.contains(title) && !displayed.contains("About " + title), displayed.joined(separator: " · "))
+            }
+        }
+        let ordinaryHelp = ShellDeclarationHelp.group(items, capture: true, coverage: [note])
+        precondition(ordinaryHelp == ShellDeclarationHelp.plaintext + "\n" + note)
+        let captureOnly = CoreCaptureInventoryRow.Item(itemID: variable.itemID, label: "Example", environment: .init(
+            explanation: "This setting has shell-owned behavior.", context: "Interactive shells", origin: ".zshrc", captureOnly: true))
+        precondition(ShellDeclarationHelp.group([captureOnly], capture: true)?.contains("Example — This setting has shell-owned behavior.") == true)
+        precondition(CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: false, declarations: [captureOnly]) ==
+            "Saved as plaintext. Rebuild and Check are unavailable for this bundle.")
+        let typed = SelectionCategoryTitle(id: "shell-zsh", title: "Aliases & Functions", symbol: "terminal", flow: .rebuild)
+        var legacy = typed
+        legacy.wholeFileShell = true
+        precondition(typed.helpDescription?.contains("Historical") == false && legacy.helpDescription?.contains("whole-file") == true)
         let checked = try settingsComparison(items + [variable])
         let section = EnvironmentComparisonView.visibleSections(checked).first!
         let shell = section.entries.first!
@@ -2094,10 +2339,10 @@ import Vision
         let groups = EnvironmentComparisonDomain.shellChildren(settings)
         precondition(groups.map(\.id) == ShellSettingGroup.allCases.map(\.disclosureID))
         precondition(groups.map { $0.items.map(\.title) } == [["Automatic directory change — On", "Terminal bell — Off"],
-            ["History in memory — 1,000,000", "Saved history limit — 1,000,000"], ["Editing mode — Emacs"]])
-        precondition(groups.map { checked.categoryCount(.match, category: $0) } == [2, 2, 1])
+            ["History in memory — 1,000,000", "Saved history limit — 1,000,000"], ["Editing mode — Emacs"], ["Completion — Initialize"]])
+        precondition(groups.map { checked.categoryCount(.match, category: $0) } == [2, 2, 1, 1])
         precondition(Set(groups.flatMap(\.items).map(\.id)) == Set(items.map { "shell-zsh:" + $0.itemID }))
-        precondition(checked.categoryCount(.match, category: settings) == 5 && checked.counts["matching"] == 6)
+        precondition(checked.categoryCount(.match, category: settings) == 6 && checked.counts["matching"] == 7)
         let onlySettings = try settingsComparison(items)
         precondition(EnvironmentComparisonDomain.shellChildren(onlySettings.sections.first!.entries.first!.children.first!).map(\.id) == groups.map(\.id))
 
@@ -2129,12 +2374,16 @@ import Vision
         }
         let publication = CoreCapturePublication(publicationOccurred: true, destination: "/fixture.mbt",
             preparedCaptureID: String(repeating: "a", count: 64), bundle: .init(formatVersion: 1, selectedCategories: [],
-                selectedItemCounts: ["shell-zsh": items.count], secureComponent: false, requiredFeatures: ["shell-state": 3]))
+                selectedItemCounts: ["shell-zsh": items.count], secureComponent: false, requiredFeatures: ["shell-state": 4]))
         let selection = CoreCaptureSelection(categories: [], items: ["shell-zsh": items.map(\.itemID)], secureIdentities: [])
         let savedTasks = CaptureTaskPresentation(categories: [category], selection: selection, phase: .result, publication: publication)
         let savedContents = TaskDomainList(domains: savedTasks.domains, stateTitles: [.completed: "Saved"], compactReadyItems: true,
             captureResultLayout: true, captureHierarchy: true, expansion: .constant(confirmationIDs))
         let (settingsPreview, settingsPlan) = try Self.settingsPlan(items)
+        var warningPlan = settingsPlan
+        warningPlan.scopeWarnings = ["vscode-extensions"]
+        precondition(RestoreTaskPresentation.scopeWarningMessages(warningPlan) == ["Preview reported a category-level warning for VS Code Extensions."])
+        precondition(settingsPreview.needsAttention(warningPlan))
         let (partialPreview, partialPlan) = try Self.settingsPlan(items, matching: Set(items[2...3].map(\.itemID)))
         let planned = RestoreTaskPresentation(preview: settingsPreview, plan: settingsPlan).automaticDomains
         let mixed = RestoreTaskPresentation(preview: partialPreview, plan: partialPlan).automaticDomains
@@ -2174,12 +2423,12 @@ import Vision
         let settingsResult = try result(settingsPreview, settingsPlan)
         let mixedResult = try result(shellPreview, shellPlan)
         let settingsBranch = settingsResult.rebuildResultChildren
-        precondition(settingsBranch.map(\.title) == ["Shell Settings"] && settingsBranch[0].rebuildResultChildren.map(\.items.count) == [2, 2, 1])
-        precondition(RestoreFinalDomain.counts(settingsResult).map(\.1) == [5] && settingsResult.items.allSatisfy(RestoreResultDetails.verified))
+        precondition(settingsBranch.map(\.title) == ["Shell Settings"] && settingsBranch[0].rebuildResultChildren.map(\.items.count) == [2, 2, 1, 1])
+        precondition(RestoreFinalDomain.counts(settingsResult).map(\.1) == [6] && settingsResult.items.allSatisfy(RestoreResultDetails.verified))
         let branches = mixedResult.rebuildResultChildren
         precondition(branches.map(\.title) == ["Custom Commands", "Variables & PATH", "Shell Settings"])
         precondition(branches[0].rebuildResultChildren.map(\.title) == ["Aliases & Functions", "Scripts"])
-        precondition(RestoreFinalDomain.counts(mixedResult).map(\.1) == [6, 1, 1])
+        precondition(RestoreFinalDomain.counts(mixedResult).map(\.1) == [7, 1, 1])
         let resultLeaves = branches.flatMap { $0.rebuildResultChildren.isEmpty ? $0.items : $0.rebuildResultChildren.flatMap(\.items) }
         precondition(resultLeaves.compactMap(\.sourceItemID).sorted() == shellPlan.plan.map(\.itemID).sorted())
         func expandedResult(_ domain: TaskDomainPresentation) -> RestoreFinalDomain {
@@ -2191,10 +2440,10 @@ import Vision
         let mixedIDs = RestorePreviewHierarchy.disclosureIDs(mixed, settings: [])
         let historyID = ShellSettingGroup.history.disclosureID
         let leaves = planned.flatMap(\.items)
-        precondition(leaves.count == 5 && Set(leaves.compactMap(\.sourceItemID)) == Set(items.map(\.itemID)))
-        precondition(RestorePreviewMetrics.counts(planned).changes == 5 && RestorePreviewMetrics.counts(mixed).matching == 2)
+        precondition(leaves.count == 6 && Set(leaves.compactMap(\.sourceItemID)) == Set(items.map(\.itemID)))
+        precondition(RestorePreviewMetrics.counts(planned).changes == 6 && RestorePreviewMetrics.counts(mixed).matching == 2)
         let subgroups = ShellSettingGroup.sections(leaves, by: \.item.shellSettingGroup)
-        precondition(subgroups.map { $0.items.count } == [2, 2, 1])
+        precondition(subgroups.map { $0.items.count } == [2, 2, 1, 1])
         precondition(previewIDs == Set(groups.map(\.id) + [DeveloperSelectionGroup.shell.id, DeveloperSelectionGroup.settingsID]))
         precondition(mixedIDs == previewIDs.subtracting([historyID]))
         func preview(_ domains: [TaskDomainPresentation], _ ids: Set<String>) -> TaskDomainList {
@@ -2203,16 +2452,27 @@ import Vision
         _ = NSApplication.shared
         let appearance = NSApp.appearance
         defer { NSApp.appearance = appearance }
+        func pixels(_ image: CGImage) -> Data {
+            // Normalize both representations to the same packed pixels, excluding
+            // encoder metadata and uninitialized bitmap row padding.
+            let stride = image.width * 4
+            let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: stride, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return Data(bytes: context.data!, count: stride * image.height)
+        }
         for dark in [false, true] {
             NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             func icon(_ id: String?, symbol: String) -> Data {
                 let image = WorkspaceCategoryIcon(symbol: symbol, domainID: id).padding(8)
                     .background(Color.white).environment(\.colorScheme, dark ? .dark : .light)
-                return NSBitmapImageRep(cgImage: ImageRenderer(content: image).cgImage!).representation(using: .png, properties: [:])!
+                return pixels(ImageRenderer(content: image).cgImage!)
             }
             for group in groups {
-                let pixels = icon(group.id, symbol: group.symbol)
-                precondition(pixels == icon(settings.id, symbol: group.symbol) && pixels != icon(nil, symbol: group.symbol))
+                let rendered = icon(group.id, symbol: group.symbol)
+                precondition(rendered == icon(settings.id, symbol: group.symbol) && rendered != icon(nil, symbol: group.symbol),
+                             "Unexpected \(group.id) subgroup icon in \(dark ? "Dark" : "Light")")
             }
             for width in [580, 985] {
                 func text<V: View>(_ view: V, snapshot: String? = nil) throws -> String {
@@ -2220,9 +2480,19 @@ import Vision
                 }
                 let captured = try text(savedContents)
                 precondition(captured.contains("Shell Settings") && captured.contains("Terminal bell") && captured.contains("Saved"), captured)
+                if width == 985 && !dark {
+                    let warning = RestorePreviewContent(title: "Needs Attention", state: .attention, domains: [],
+                        scopeWarnings: RestoreTaskPresentation.scopeWarningMessages(warningPlan), alreadyMatches: true,
+                        previewEvaluated: true, prerequisites: .init(conditions: [], ready: true), areas: [], showsActions: false,
+                        back: {}, refresh: {}, rebuild: {})
+                    precondition(warning.allMatchCount == nil)
+                    let rendered = try text(warning)
+                    precondition(rendered.contains("category-level warning") && rendered.contains("VS Code Extensions") &&
+                        !rendered.contains("Review its details") && !rendered.contains("Everything Already Matches"), rendered)
+                }
                 let singleResult = try text(expandedResult(settingsResult), snapshot: "result-settings")
                 let allResult = try text(expandedResult(mixedResult), snapshot: "result-mixed")
-                for title in ["Shell Settings", "Shell Options", "History", "Key Bindings", "Verified", "Saved history limit", "Terminal bell", "Editing mode"] {
+                for title in ["Shell Settings", "Shell Options", "History", "Key Bindings", "Completion", "Initialize", "Verified", "Saved history limit", "Terminal bell", "Editing mode"] {
                     precondition(singleResult.contains(title) && allResult.contains(title), singleResult + " · " + allResult)
                 }
                 precondition(!singleResult.contains("Custom Commands") && !singleResult.contains("Variables & PATH"))
@@ -2233,10 +2503,10 @@ import Vision
                 precondition(mixedProgressText.contains("Shell") && !mixedProgressText.contains("Shell Settings"), mixedProgressText)
                 let check = try text(EnvironmentComparisonView(result: checked, categoryExpansion: .constant(all)))
                 let saved = try text(confirmation(items, expansion: .constant(confirmationIDs)), snapshot: "confirmation")
-                precondition(saved.contains("Shell Settings") && check.contains("Shell Settings") && !saved.contains("5 items included"), saved)
+                precondition(saved.contains("Shell Settings") && check.contains("Shell Settings") && !saved.contains("6 items included") && saved.contains("Initialize") && check.contains("Initialize"), saved)
                 let expandedPreview = try text(preview(planned, previewIDs), snapshot: "preview")
                 for title in ["Shell Settings", "Shell Options", "History in memory", "Saved history limit", "Key Bindings", "Editing mode", "Terminal bell",
-                              "Automatic directory change", "Missing declaration", "Collapse All"] {
+                              "Automatic directory change", "Initialize", "Missing declaration", "Collapse All"] {
                     precondition(expandedPreview.localizedCaseInsensitiveContains(title), expandedPreview)
                 }
                 let hidden = try text(preview(planned, previewIDs.subtracting([historyID])))
@@ -2253,8 +2523,7 @@ import Vision
                 func headerImage(_ header: CaptureGroupHeader) -> Data {
                     let renderer = ImageRenderer(content: header.frame(width: CGFloat(width))
                         .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, dark ? .dark : .light))
-                    let bitmap = NSBitmapImageRep(cgImage: renderer.cgImage!)
-                    return Data(bytes: bitmap.bitmapData!, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+                    return pixels(renderer.cgImage!)
                 }
                 for (selected, summary) in [([], "Not Selected"), ([items[0].itemID], "Partially Selected"), (items.map(\.itemID), "All Selected")] {
                     let status = ShellSettingsSelection(items: items, selected: Set(selected), select: { _, _ in }).parentStatus
@@ -2273,7 +2542,7 @@ import Vision
         let collapsed = try lifecycleText(EnvironmentComparisonView(result: checked), width: 985)
         precondition(manualText.contains("History") && !manualText.contains("Saved history limit") && manualText.contains("Editing mode"))
         precondition(collapsed.contains("Expand All") && !collapsed.contains("Key Bindings"))
-        print("PASS: Settings identities, badges 2/2/1, shared selection status, default/manual/all disclosures")
+        print("PASS: Settings identities, badges 2/2/1/1, shared selection status, default/manual/all disclosures")
     }
 
     @MainActor static func settingsDisclosureChecks<V: View>(_ list: V, nested: Bool = false) async throws {
@@ -2310,8 +2579,8 @@ import Vision
                 return (object.perform(selector)?.takeUnretainedValue() as? String)?.contains(text) == true
             }
         }
-        let rows = ["Shell Options", "History", "Key Bindings"]
-        let chips = [["Automatic directory change", "Terminal bell"], ["History in memory", "Saved history limit"], ["Editing mode"]]
+        let rows = ["Shell Options", "History", "Key Bindings", "Completion"]
+        let chips = [["Automatic directory change", "Terminal bell"], ["History in memory", "Saved history limit"], ["Editing mode"], ["Initialize"]]
         try await Task.sleep(for: .milliseconds(100))
         if nested {
             try await press("Expand All")
@@ -2375,7 +2644,8 @@ import Vision
         let variable = "export MACSEED_B5_GUI_ROOT=\"$HOME/work\"\n"
         let path = "path=(\"$MACSEED_B5_GUI_ROOT/bin\" $path)\n"
         let alias = "alias listing='ls -la'\n"
-        let provider = "eval \"$(/unqualified/bin/brew shellenv zsh)\"\n"
+        // Other provider recipes still support capture with unresolved target prerequisites.
+        let provider = "eval \"$(/unqualified/bin/pyenv init --path)\"\n"
         let startup = source.home.appendingPathComponent(".zshrc")
         try write(variable + path + alias, startup)
         try write(provider, source.home.appendingPathComponent(".zprofile"))
@@ -2389,6 +2659,100 @@ import Vision
         }
         try fm.createSymbolicLink(at: tools.appendingPathComponent("bs"), withDestinationURL: source.root.appendingPathComponent("bin/bs"))
         try write("#!/bin/sh\nexit 0\n", tools.appendingPathComponent("sudo"), executable: true)
+        if CommandLine.arguments.contains("--completion-only") || CommandLine.arguments.contains("--environment-lifecycle-only") ||
+                !CommandLine.arguments.contains(where: { $0.hasSuffix("-only") }) {
+            let profile = source.home.appendingPathComponent(".zprofile")
+            try write("eval \"$(/unqualified/bin/brew shellenv zsh)\"\n", profile)
+            let declarations = "autoload -Uz compinit\ncompinit -D\nzstyle ':completion:*' menu select\n"
+            let reviewOnly = CommandLine.arguments.contains("--review-through-confirmation")
+            let resultOnly = CommandLine.arguments.contains("--save-complete-only")
+            try write(declarations, startup)
+            let runtime = CoreRuntime(operationLogs: nil)
+            runtime.start(CoreRequest(.capabilities), location: source); await runtime.waitForCompletion()
+            precondition(runtime.shellCompletionSupported && runtime.homebrewEnvironmentSupported)
+            let capture = CaptureModel(runtime: runtime, location: source)
+            capture.scan(); await capture.waitForCompletion()
+            precondition(capture.state == .review && capture.environmentItems.isEmpty && capture.settingItems.isEmpty)
+            try write("# disposable login profile\n", profile)
+            if reviewOnly || resultOnly {
+                let isolated = source.home.appendingPathComponent("qa/startup")
+                let functions = source.home.appendingPathComponent(".zsh/completions")
+                for path in [isolated, functions] { try fm.createDirectory(at: path, withIntermediateDirectories: true) }
+                try write("#compdef fixture\n_arguments '1:value:(one two)'\n", functions.appendingPathComponent("_fixture"))
+                try write("fpath=(\"$HOME/.zsh/completions\" $fpath)\n" + declarations, isolated.appendingPathComponent(".zshrc"))
+                try write("ZDOTDIR=\"$HOME/qa/startup\"\n", source.home.appendingPathComponent(".zshenv"))
+            }
+            capture.scan(); await capture.waitForCompletion()
+            if runtime.latestResult?.data?["shell_functions"]?.object?["codes"] == .array([.string("functions_unavailable")]) {
+                print("NOT RUN: Native Completion needs an enforcing parser platform")
+            } else {
+                let ids = Set(capture.settingItems.map(\.itemID))
+                precondition(ids.count == 2 && capture.settingItems.allSatisfy { $0.environment?.settingGroup == .completion },
+                    "Completion Scan: \(capture.state) \(String(describing: capture.failure)), \(capture.environmentNotes), \(capture.settingItems.map(\.label)), \(String(describing: runtime.latestResult?.data?["shell_functions"]?.object?["codes"]))")
+                for category in capture.categories where category.selectable { capture.selectCategory(category.id, included: false) }
+                let tree = DeveloperSelectionGroup.disclosureIDs(["shell-zsh", DeveloperSelectionGroup.settingsID])
+                if reviewOnly { try await completionReview(capture, tree: tree, ids: ids) }
+                else { clickShellCheckbox("Select Completion", state: .off, model: capture, runtime: runtime, tree: tree) }
+                precondition(capture.selectedItems["shell-zsh"] == ids && capture.selectedItemCount == 2)
+                if resultOnly {
+                    let settings = CaptureView(model: capture, runtime: runtime).shellSettings
+                    precondition(capture.shellObservation?.notice?.contains("Functions are excluded") == true)
+                    for item in settings.items {
+                        let detail = item.environment!
+                        let row = settings.row(for: item, detail: detail)
+                        precondition(row.provenance?.contains(detail.provenance) == true && row.provenance?.contains("Functions are excluded") == false)
+                    }
+                }
+                let archive = root.appendingPathComponent("completion.mbt")
+                capture.prepare(destination: archive); await capture.waitForCompletion()
+                precondition(capture.state == .confirmation && capture.confirmationWarnings.isEmpty &&
+                    capture.preparation?.summary.selectedItems == 2 && capture.preparation?.summary.selectedDomains == 1)
+                if reviewOnly {
+                    print("PASS: Completion-only Review, disclosure, consent isolation, exact counts and Confirmation")
+                    return
+                }
+                capture.create(); await capture.waitForCompletion()
+                precondition(capture.state == .result && capture.publication?.bundle.requiredFeatures?["shell-state"] == 4)
+                if resultOnly {
+                    try await savedCompletion(capture)
+                    let isolated = source.home.appendingPathComponent("qa/startup/.zshrc")
+                    let previous = try String(contentsOf: isolated, encoding: .utf8)
+                    try write("alias listing='ls -la'\nexport EDITOR=vi\nsetopt AUTO_CD\n" + previous, isolated)
+                    capture.scan(); await capture.waitForCompletion()
+                    for category in capture.categories where category.selectable { capture.selectCategory(category.id, included: false) }
+                    capture.selectDeveloperGroup(.shell, included: true)
+                    precondition(capture.selectedItemCount == 5 && capture.selectedDomainCount == 3 &&
+                        capture.shellParentConsent == nil, "Mixed selected requirements: \(capture.selectedItems)")
+                    capture.prepare(destination: root.appendingPathComponent("mixed.mbt")); await capture.waitForCompletion()
+                    precondition(capture.state == .confirmation)
+                    capture.create(); await capture.waitForCompletion()
+                    try await savedCompletion(capture, mixed: true)
+                    print("PASS: clean Completion and mixed publications show exact counts and Bundle controls without category details")
+                    return
+                }
+                precondition(capture.resultPresentation?.scope == "1 domain · 2 items saved" && capture.resultPresentation?.resultHierarchy.roots.isEmpty == true)
+                let target = root.appendingPathComponent("completion-home")
+                try fm.createDirectory(at: target, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let location = CoreLocation(root: source.root, python: source.python, home: target, temporaryBase: root,
+                    toolDirectories: [tools], applicationBundle: source.applicationBundle)
+                let restore = RestoreModel(runtime: runtime, location: location)
+                restore.choose(archive); await restore.waitForCompletion()
+                precondition(restore.state == .review && Set(restore.shellSettingItems.map(\.itemID)) == ids)
+                restore.selectShellItems(ids, included: true)
+                restore.refreshPreview(); await restore.waitForCompletion()
+                precondition(restore.canRebuild)
+                restore.requestRebuild(); restore.confirmRebuild(); await restore.waitForCompletion()
+                let restored = try String(contentsOf: target.appendingPathComponent(".zshrc"), encoding: .utf8)
+                precondition(restore.state == .result && restored == declarations)
+                let check = EnvironmentStatusModel(runtime: runtime, location: location)
+                check.selectBundle(archive); check.compare(); await check.waitForCompletion()
+                precondition(check.state == .result && check.presentation?.counts["matching"] == 2)
+                print("PASS: Native Completion selection, v4 Save, Rebuild and independent Check")
+            }
+            try write(variable + path + alias, startup)
+            try write(provider, profile)
+            if CommandLine.arguments.contains("--completion-only") { return }
+        }
         let colorsOnly = CommandLine.arguments.contains("--settings-colors-only")
         let scanOnly = CommandLine.arguments.contains("--settings-scan-only")
         var scanLocation = source
@@ -2451,8 +2815,7 @@ import Vision
                     if scanOnly {
                         let history = capture.settingItems.first { $0.label == "HISTSIZE — 1000000" }!
                         let row = settingsSelection().row(for: history, detail: history.environment!)
-                        precondition(row.helpButton?.id == history.itemID &&
-                            row.helpButton?.information == "HISTSIZE=1000000\nInteractive shells · .zshrc")
+                        precondition(row.provenance == "HISTSIZE=1000000\nInteractive shells · .zshrc")
                         clickShellCheckbox(row.title, state: .off, model: capture, runtime: runtime, tree: tree)
                         precondition(capture.selectedItems["shell-zsh"]?.contains(history.itemID) == true)
                         clickShellCheckbox(row.title, state: .on, model: capture, runtime: runtime, tree: tree)
@@ -2462,7 +2825,7 @@ import Vision
                 capture.selectDeclarations(Set(capture.settingItems.map(\.itemID)), included: true)
                 let all = settingsSelection()
                 precondition(all.parentStatus.summary == "All Selected")
-                precondition(ShellSettingGroup.allCases.map { group in
+                precondition([ShellSettingGroup.options, .history, .keymaps].map { group in
                     all.groupStatus(capture.settingItems.filter { $0.environment?.settingGroup == group }).title
                 } == ["2 of 2 selected", "2 of 2 selected", "1 of 1 selected"])
             } else if !partial {
@@ -2706,7 +3069,7 @@ import Vision
             let labels = (recognition.results ?? []).compactMap { $0.topCandidates(1).first }
             let accent = NSColor(DeveloperSelectionGroup.accent(scheme)).usingColorSpace(.sRGB)!
             let scale = CGFloat(image.width) / host.bounds.width
-            for group in ShellSettingGroup.allCases {
+            for group in [ShellSettingGroup.options, .history, .keymaps] {
                 let boxes = labels.compactMap { label -> CGRect? in
                     guard let range = label.string.range(of: group.title, options: [.caseInsensitive, .anchored, .backwards]) else { return nil }
                     return try? label.boundingBox(for: range)?.boundingBox
@@ -2849,7 +3212,7 @@ import Vision
             precondition(model.state == .result, "Real mixed receipt must reach Save Complete: \(String(describing: model.failure))")
             precondition(model.publication?.bundle.typedShell == true && model.publication?.bundle.requiredFeatures?["workspace-topology"] == 1)
             precondition(model.publication?.bundle.selectedItemCounts["shell-zsh"] == 16)
-            precondition(model.resultPresentation?.savedDomains.first { $0.id == "shell-zsh" }?.items.count == 16)
+            precondition(model.resultPresentation?.resultHierarchy.roots.contains { $0.id == DeveloperSelectionGroup.shell.id } == false)
             let terminal = runtime.events.filter { $0.type == "result" || $0.type == "completed" || $0.type == "failed"
                 || ($0.type == "phase_completed" && $0.data?["phase"]?.string == "bundle_creation") }
             precondition(terminal.map(\.type) == ["phase_completed", "result", "completed"])
@@ -3208,8 +3571,8 @@ import Vision
         func status(_ title: String, attention: Bool) {
             let label = header(title).accessibilityLabel?() ?? ""
             let warningLabels = label.components(separatedBy: "Needs Attention").count - 1
-            let countBadge = model.state == .result && title == "Homebrew Packages" ? 1 : 0
-            precondition(warningLabels == countBadge + (attention ? 1 : 0), "Unexpected warning placement: " + label)
+            let countBadge = model.state == .result ? 1 : 0
+            precondition(warningLabels == countBadge + (attention ? 1 : 0), "Unexpected warning placement for \(model.state), expected status \(attention): \(visibleText())")
             // Result count badges keep their accessible label; only the repeated status is hidden.
             precondition(!label.contains("Selected · Needs Attention") && !label.contains("Ready to Save · Needs Attention"))
             if attention { precondition(!label.contains("Ready to Save") && !label.contains("All Selected") && !label.contains("Partially Selected")) }
@@ -3222,22 +3585,22 @@ import Vision
         try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded()
         let selection = model.selection, itemCount = model.selectedItemCount
         status("Shell", attention: true); status("Applications & Tools", attention: true)
-        try await click("Shell"); status("Shell", attention: false); status("Custom Commands", attention: true)
-        try await click("Custom Commands"); status("Custom Commands", attention: false)
+        try await click("Shell"); status("Shell", attention: true); status("Custom Commands", attention: true)
+        try await click("Custom Commands"); status("Custom Commands", attention: true)
         _ = header("Aliases & Functions")
         let categoryWarnings = visibleText().filter { $0 == "Needs Attention" }.count
         precondition(categoryWarnings > 0)
         try await click("Aliases & Functions")
         precondition(visibleText().filter { $0 == "Needs Attention" }.count == categoryWarnings,
             "Plain explanatory text keeps the deepest category warning")
-        status("Shell", attention: false)
+        status("Shell", attention: true)
         try await click("Applications & Tools")
         _ = header("Homebrew Packages"); status("Homebrew Applications", attention: false)
         precondition(visibleText().filter { $0 == "Needs Attention" }.count == categoryWarnings + 1,
             "Only the affected Homebrew category adds a warning; the clean sibling does not")
         try await click("Homebrew Packages")
         precondition(visibleText().filter { $0 == "Needs Attention" }.count == categoryWarnings + 1)
-        status("Applications & Tools", attention: false)
+        status("Applications & Tools", attention: true)
         precondition(visibleText().contains { $0.contains("1 of 1 selected") })
         precondition(model.selection == selection && model.selectedItemCount == itemCount)
         try await click("Homebrew Packages"); try await click("Applications & Tools")
@@ -3247,16 +3610,11 @@ import Vision
         model.create(); await model.waitForCompletion()
         precondition(model.state == .result && model.publicationEvidence == .occurred)
         let result = model.resultPresentation!, hierarchy = result.resultHierarchy
-        let savedShell = result.savedDomains.first { $0.id == "shell-zsh" }!
         func resultCounters(_ categories: [(String, Bool)]) {
             for (title, showsWarning) in categories {
-                if title == "Homebrew Packages" {
-                    let domain = hierarchy.roots.first { $0.title == title }!
-                    precondition(RestoreFinalDomain.counts(domain).map(\.1) == [1])
-                } else {
-                    precondition(savedShell.items.filter { $0.state == .completed }.count == 1
-                                 && savedShell.items.filter { $0.state == .attention }.count == 1)
-                }
+                let domain = (hierarchy.roots + hierarchy.children.values.flatMap { $0 }).first { $0.title == title }!
+                precondition(RestoreFinalDomain.counts(domain).map(\.1) == [1])
+                precondition(domain.items.allSatisfy { $0.state == .attention })
                 // The native header combines the badge's label separately from
                 // the disclosure-aware status; both must remain independently correct.
                 status(title, attention: showsWarning)
@@ -3265,9 +3623,8 @@ import Vision
                 "Hierarchical counters never duplicate underlying issues or summary totals")
         }
         precondition(result.affectedCount == 2 && result.attention.flatMap(\.items).count == 2)
-        precondition(hierarchy.roots.map(\.id) == ["homebrew-packages"])
-        precondition(result.savedDomains.map(\.id) == ["shell-zsh"] && savedShell.state == .attention)
-        precondition(hierarchy.explanations.count == 1, "Saved Shell details carry their own single coverage diagnostic")
+        precondition(hierarchy.roots.map(\.id) == ["homebrew-packages", DeveloperSelectionGroup.shell.id])
+        precondition(hierarchy.explanations.count == 2)
         try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded()
         status("Shell", attention: true)
         resultCounters([("Homebrew Packages", true), ("Shell", true)])
@@ -3277,7 +3634,8 @@ import Vision
         try await click("Aliases & Functions"); status("Aliases & Functions", attention: true)
         status("Shell", attention: false)
         resultCounters([("Homebrew Packages", true), ("Shell", false), ("Custom Commands", false), ("Aliases & Functions", true)])
-        let explanation = savedShell.items.first { $0.captureRole == .categoryWarning }!.item.action
+        let shellIssue = hierarchy.roots.first { $0.id == DeveloperSelectionGroup.shell.id }!.items.first!
+        let explanation = hierarchy.explanations[shellIssue.id]!
         precondition(!explanation.isEmpty)
         let visibleLabels = visibleText()
         precondition(visibleLabels.filter { $0.contains(explanation) }.count == 1, "Capture Result explanation must appear once: \(visibleLabels)")
@@ -3581,7 +3939,7 @@ import Vision
         precondition(CaptureReviewPresentation.attention(model.categories(in: .ordinary), model: model) == "Scan Incomplete",
             "Real observation errors remain visible even when unselectable")
         let ordinarySummary = CaptureSummaryPresentation.review(categories: model.categories, domainCount: model.selectedDomainCount,
-            itemCount: model.selectedItemCount, selectedDomains: Set(model.selection.categories).union(model.selection.items.keys))
+            itemCount: model.selectedItemCount, selection: model.selection)
         precondition(ordinarySummary.attentionCount == 1 && ordinarySummary.unsupportedCount == 2)
         print("PASS: Capture ordinary/Advanced defaults, independent bulk scopes, exact subsets/compact requests, independent VS Code, expansion, Review/failure preservation, Capture Again and Advanced-only capture")
     }
@@ -3633,7 +3991,7 @@ import Vision
         precondition(CaptureReviewRow.project(model.categories).contains(where: { $0.id == "workspace-folders" }))
         precondition(CaptureReviewPresentation.attention(model.categories(in: .advanced), model: model) == nil)
         precondition(CaptureSummaryPresentation.review(categories: model.categories, domainCount: model.selectedDomainCount,
-            itemCount: model.selectedItemCount, selectedDomains: Set(model.selection.categories)).attentionCount == 0)
+            itemCount: model.selectedItemCount, selection: model.selection).attentionCount == 0)
         for dark in [false, true] {
             try render(model, runtime, state: "2d-default", tree: top, dark: dark)
             try render(model, runtime, state: "2d-expanded", tree: all, dark: dark)

@@ -221,6 +221,10 @@ only with the dependency evidence from a fresh Capture.
 
 ### Native Zsh Completion (B6B.1)
 
+B6B.1 is functionally accepted for the declarations and installed dependencies
+described below. The [November 30 qualification record](../qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
+distinguishes the mixed Native run from the subsequent disposable accounting replay.
+
 Completion uses the B6A Settings item identity, explicit plaintext selection,
 startup routes, candidate reparse and protected publication. A selected Completion
 item requires typed Shell state v4. Selection containing only earlier item kinds

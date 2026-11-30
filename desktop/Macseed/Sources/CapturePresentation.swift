@@ -10,7 +10,7 @@ enum ShellCommandPresentation {
     static let scriptsID = "presentation.shell.scripts"
     static let captureConsent = "Script files are saved unencrypted."
     static let restoreConsent = "Restore trusted scripts only. They may run later."
-    static let captureHelp = "Selecting a file explicitly authorizes Macseed to read and check that file before including it. Files are saved unencrypted. Checks can flag suspected sensitive content but cannot prove that a file contains no secrets. Macseed preserves qualified file bytes without executing or interpreting program behavior. Dependencies may remain unknown, and restored code may run later. Capture and Restore require separate consent."
+    static let captureHelp = "Selecting a script authorizes inspection and unencrypted saving. Secret checks are not exhaustive. Scripts are copied without execution; dependencies may be unknown, and restored code may run later. Restore requires separate consent."
     static let restoreHelp = "Restoring executable code requires explicit authorization for each file. Capture consent does not grant Restore consent. File conformity does not prove safe or successful execution; script dependencies may remain unknown. Existing files are protected against unsafe replacement. Macseed does not execute scripts during Restore or Verification. Restored Shell configuration may execute them in a later interactive session."
     static let coverageTitle = "Shell coverage"
     static let coverageSummary = "Some Shell settings or dependencies are outside the saved scope."
@@ -220,7 +220,7 @@ enum SelectionCategoryHelp {
             : "Explicitly selected SSH identities are imported only after authentication and confirmation. Existing keys won't be overwritten. Customize supports individual keys and safe destination folders.") + " Key availability does not confirm remote authentication."
         case "workspace-folders": return (capture ? "Saves folder structure only." : "Recreates folder structure only.") + " Files and folder contents are not transferred."
         case "vscode-workspaces": return (capture ? "Saves supported VS Code workspace references." : "Recreates supported VS Code workspace references when their selected folders and repositories are available.") + " Project files are not transferred."
-        case "shell-zsh": return (capture ? "Saves selected Alias and Function definitions from qualified Shell sources." : ShellCommandPresentation.definitionRestoreNotice) + " Definition Match does not prove runtime activation or execution. Other Shell configuration may remain outside the saved scope. Historical whole-file snapshots retain their original restoration limits."
+        case "shell-zsh": return capture ? "Saves selected Alias and Function definitions from qualified Shell sources. Definition Match does not prove runtime activation or execution." : ShellCommandPresentation.definitionRestoreNotice
         case "app-store": return (capture ? "Saves selected App Store application requirements." : "Guides you through installing selected apps in the App Store, then checking them.") + " Apps, account credentials and application data are not copied."
         default: return nil
         }
@@ -295,15 +295,20 @@ struct SelectionCategoryTitle: View {
     var toggle: (() -> Void)? = nil
     var information: String? = nil
     var helpPresentation: Binding<Bool>? = nil
+    var wholeFileShell = false
+    var helpDescription: String? {
+        if wholeFileShell { return flow == .rebuild ? "Historical whole-file snapshots retain their original restoration limits." : information }
+        return SelectionCategoryHelp.text(id, flow: flow)
+    }
     private var helpTitle: String { DeveloperSelectionGroup.label(id, fallback: title) }
     var body: some View {
         HStack(spacing: 8) {
             if let toggle {
                 Button(action: toggle) { WorkspaceCategoryTitle(id: id, title: title, fallbackSymbol: symbol, developerGroup: DeveloperSelectionGroup.group(for: id)) }.buttonStyle(.plain)
             } else { WorkspaceCategoryTitle(id: id, title: title, fallbackSymbol: symbol, developerGroup: DeveloperSelectionGroup.group(for: id)) }
-            if let description = SelectionCategoryHelp.text(id, flow: flow) {
+            if let description = helpDescription {
                 ContextualHelpButton(id: "selection.help." + id, title: helpTitle, description: description,
-                    information: information, helpPresentation: helpPresentation,
+                    information: wholeFileShell && flow == .capture ? nil : information, helpPresentation: helpPresentation,
                     hint: "Shows information without changing selection.")
             }
         }
@@ -319,7 +324,6 @@ struct ContextualHelpButton: View {
     var information: String? = nil
     var helpPresentation: Binding<Bool>? = nil
     let hint: String
-    var aboveFooter = false
     @Environment(\.selectionHelpID) private var activeHelpID
     @CapturePresentationState private var showingHelp = false
     private var help: Binding<Bool> {
@@ -341,14 +345,7 @@ struct ContextualHelpButton: View {
         .background {
             if help.wrappedValue { SelectionHelpVisibility { help.wrappedValue = false }.accessibilityHidden(true) }
         }
-        .popover(isPresented: help, arrowEdge: aboveFooter ? .top : .bottom) {
-            if aboveFooter {
-                ViewThatFits(in: .vertical) {
-                    helpContents
-                    ScrollView { helpContents }
-                }.frame(width: 340).frame(maxHeight: 300)
-            } else { helpContents }
-        }
+        .popover(isPresented: help, arrowEdge: .bottom) { helpContents }
         .onDisappear { help.wrappedValue = false }
     }
     private var helpContents: some View {
@@ -473,7 +470,7 @@ enum CaptureHierarchy {
     static func attention(_ categories: [CaptureCategory], model: CaptureModel) -> String? {
         if categories.contains(where: { $0.row.status == "observation_error" }) { return "Scan Incomplete" }
         if model.scriptsNeedAttention && categories.contains(where: { $0.id == "shell-zsh" }) { return "Script inspection needs attention" }
-        if categories.contains(where: { $0.scanNeedsAttention || (model.selectionState($0) != .none && $0.selectionNeedsAttention) }) { return "Selected Requirements Need Attention" }
+        if categories.contains(where: { $0.reviewNeedsAttention(model.selection) }) { return "Selected Requirements Need Attention" }
         return nil
     }
     static func summary(_ categories: [CaptureCategory], model: CaptureModel) -> String {
@@ -587,10 +584,45 @@ struct CaptureAccordionStyle: DisclosureGroupStyle {
     }
 }
 
+extension CoreCaptureInventoryRow.Item.EnvironmentDetail {
+    var provenance: String { context + " · " + origin }
+}
+
+// Existing selection controls own scope help. Keep row-specific consequences
+// attached to the name of the requirement they qualify.
+enum ShellDeclarationHelp {
+    static let plaintext = "Select these declarations for plaintext capture."
+    static let captureOnly = "Rebuild and Check are unavailable for this bundle."
+
+    static func group(_ items: [CoreCaptureInventoryRow.Item], capture: Bool, coverage: [String] = [], includeEffects: Bool = true) -> String? {
+        guard !items.isEmpty else { return nil }
+        var lines = capture ? [plaintext] : []
+        for item in items {
+            guard includeEffects, let detail = item.environment else { continue }
+            // Use the existing sanitized Core guidance for effects a display name
+            // cannot convey, including unset and qualifier-only declarations.
+            let variableEffect = item.itemID.hasPrefix("shell-variable:") && [
+                "Removes this variable", "This setting has shell-owned behavior", "Declares this variable",
+                "Makes this variable available", "Saves all variables in this declaration"
+            ].contains(where: detail.explanation.hasPrefix)
+            if detail.captureOnly || variableEffect || item.itemID.hasPrefix("shell-initializer:") ||
+                item.label.contains("Replace command search path") || item.label.contains("Initialize with search directory") ||
+                detail.explanation.contains("first occurrence") {
+                var line = item.label + " — " + detail.explanation
+                if detail.captureOnly { line += " " + captureOnly }
+                lines.append(line)
+            }
+        }
+        lines += coverage
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+}
+
 @MainActor struct ShellSettingsSelection {
     let items: [CoreCaptureInventoryRow.Item]
     let selected: Set<String>
     let select: (Set<String>, Bool) -> Void
+    var captureCoverage: [String]? = nil
     var disclosureIDs: [String] {
         items.isEmpty ? [] : [DeveloperSelectionGroup.settingsID] + groups.map(\.disclosureID)
     }
@@ -601,7 +633,10 @@ struct CaptureAccordionStyle: DisclosureGroupStyle {
         SelectionState.summarize(selected: selected, children: items.map(\.itemID))
     }
     func checkbox(_ items: [CoreCaptureInventoryRow.Item], title: String) -> AnyView {
-        AnyView(NativeSelectionCheckbox("", state: state(for: items), accessibilityTitle: "Select " + title) {
+        let parent = title == DeveloperSelectionGroup.settingsTitle
+        let help = ShellDeclarationHelp.group(items, capture: captureCoverage != nil,
+            coverage: parent ? captureCoverage ?? [] : [], includeEffects: !parent)
+        return AnyView(NativeSelectionCheckbox("", state: state(for: items), accessibilityTitle: "Select " + title, helpText: help) {
             select(Set(items.map(\.itemID)), $0)
         })
     }
@@ -615,11 +650,9 @@ struct CaptureAccordionStyle: DisclosureGroupStyle {
     func row(for item: CoreCaptureInventoryRow.Item, detail: CoreCaptureInventoryRow.Item.EnvironmentDetail) -> CaptureItemSelectionRow {
         let setting = ShellSettingPresentation(id: item.itemID, label: item.label)
         let title = setting?.title ?? item.label
-        let information = [setting?.declaration, detail.context + " · " + detail.origin].compactMap { $0 }.joined(separator: "\n")
+        let provenance = [setting?.declaration, detail.provenance].compactMap { $0 }.joined(separator: "\n")
         return CaptureItemSelectionRow(title: title, included: Binding(
-            get: { selected.contains(item.itemID) }, set: { select([item.itemID], $0) }),
-            helpButton: ContextualHelpButton(id: item.itemID, title: title, description: detail.explanation,
-                information: information, hint: "Show setting details", aboveFooter: true))
+            get: { selected.contains(item.itemID) }, set: { select([item.itemID], $0) }), provenance: provenance)
     }
     func rows(expanded: Binding<Set<String>>) -> AnyView? {
         guard !items.isEmpty else { return nil }
@@ -651,6 +684,7 @@ struct CaptureGroupHeader: View {
     var tint: Color = .blue
     var titleTint: Color = .primary
     var attention: String? = nil
+    var showsExpandedAttention = false
     var nested = false
     var selection: AnyView? = nil
     var reservesSelectionColumn = false
@@ -668,7 +702,7 @@ struct CaptureGroupHeader: View {
             CaptureRowColumns(title: titleLabel, status: Group {
                 if let statusContent { statusContent }
                 else if let summary {
-                    let hide = expanded?.wrappedValue == true && attention != nil
+                    let hide = !showsExpandedAttention && expanded?.wrappedValue == true && attention != nil
                     CaptureGroupStatus(summary: hide ? "" : summary, attention: hide ? nil : attention)
                 }
             }).padding(.trailing, 26)
@@ -686,7 +720,8 @@ struct CaptureGroupHeader: View {
                     .accessibilityIdentifier("capture.disclosure." + title)
             } else {
                 HStack(spacing: 12) {
-                    Color.clear.frame(width: 12).accessibilityHidden(true)
+                    Color.clear.frame(width: 12).padding(.trailing, nested && hasSelectionColumn ? CaptureReviewPresentation.hierarchyStep : 0)
+                        .accessibilityHidden(true)
                     if let selection { selection.frame(width: 28, height: 28) }
                     else if reservesSelectionColumn { Color.clear.frame(width: 28, height: 28).accessibilityHidden(true) }
                     label
@@ -715,6 +750,10 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
     var developerSummary: ((DeveloperSelectionGroup) -> String)? = nil
     var shellCustomCommands = false
     var shellCommandsSummary: String? = nil
+    var shellCommandsAttention: (([Row]) -> String?)?
+    var reviewSelection = false
+    var secureIssue: String?
+    var environmentIssue: String?
     var environmentStatus: AnyView? = nil
     var environmentSelection: AnyView? = nil
     var environmentItems: AnyView? = nil
@@ -793,11 +832,11 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
             CaptureGroupHeader(title: CaptureHierarchy.sectionTitle(group), summary: summary(rows),
                 symbol: CaptureHierarchy.symbol(group), tint: group == .advanced ? advancedTint : .blue,
                 titleTint: group == .advanced ? advancedTint : .primary,
-                attention: attention(rows), selection: rows.isEmpty ? nil : selection?(group, rows),
+                attention: attention(rows), showsExpandedAttention: reviewSelection, selection: rows.isEmpty ? nil : selection?(group, rows),
                 expanded: WorkflowExpansion.binding(CaptureHierarchy.sectionID(group), in: $expanded))
             if expanded.contains(CaptureHierarchy.sectionID(group)) {
                 if group == .vscode {
-                    CaptureGroupHeader(title: "VS Code", summary: summary(rows), symbol: "curlybraces", attention: attention(rows), nested: true,
+                    CaptureGroupHeader(title: "VS Code", summary: summary(rows), symbol: "curlybraces", attention: attention(rows), showsExpandedAttention: reviewSelection, nested: true,
                         selection: vscodeSelection,
                         expanded: WorkflowExpansion.binding(group.id, in: $expanded))
                     if expanded.contains(group.id) { members(rows) }
@@ -809,22 +848,29 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
     }
     private func developer(_ group: DeveloperSelectionGroup) -> some View {
         let children = group.domains.compactMap { id in rows.first { $0.id == id } }
+        let issue = group == .shell ? environmentIssue : group == .ssh ? secureIssue : nil
         return VStack(alignment: .leading, spacing: 0) {
             CaptureGroupHeader(title: group.title, summary: developerSummary?(group) ?? summary(children), symbol: group.symbol,
-                tint: advancedTint, titleTint: advancedTint, attention: attention(children),
+                tint: advancedTint, titleTint: advancedTint, attention: issue ?? attention(children), showsExpandedAttention: reviewSelection,
                 selection: developerSelection?(group), expanded: WorkflowExpansion.binding(group.id, in: $expanded))
             if expanded.contains(group.id) {
                 if group == .shell && shellCustomCommands {
                     shellCategory(id: ShellCommandPresentation.commandsID, title: "Custom Commands", symbol: "terminal",
                         summary: shellCommandsSummary ?? developerSummary?(group) ?? summary(children),
-                        attention: attention(children), selection: shellCommandsSelection) {
+                        attention: (shellCommandsAttention ?? attention)(children), selection: shellCommandsSelection) {
                         members(children)
                         if let shellScripts { shellScripts }
                     }
                 } else { members(children) }
-                if group == .shell, let environmentItems, let environmentStatus {
+                if group == .shell, let environmentStatus, environmentItems != nil || environmentIssue != nil {
                     shellCategory(id: DeveloperSelectionGroup.environmentID, title: "Variables & PATH", symbol: "list.bullet.rectangle",
-                        statusContent: environmentStatus, selection: environmentSelection) { environmentItems }
+                        statusContent: environmentStatus, selection: environmentSelection) {
+                        if let environmentIssue {
+                            CaptureNoticeDetails(items: [DisplayItem(id: DeveloperSelectionGroup.environmentID, title: "Needs Attention",
+                                status: .attention, action: environmentIssue)])
+                        }
+                        environmentItems
+                    }
                 }
                 if group == .shell, let settingsItems {
                     shellCategory(id: DeveloperSelectionGroup.settingsID, title: DeveloperSelectionGroup.settingsTitle, symbol: "slider.horizontal.3",
@@ -841,7 +887,7 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
         summary: String? = nil, statusContent: AnyView? = nil, attention: String? = nil, selection: AnyView?,
         @ViewBuilder content: () -> Content) -> some View {
         CaptureGroupHeader(title: title, summary: summary, statusContent: statusContent, symbol: symbol, tint: advancedTint,
-            attention: attention, nested: true, selection: selection, expanded: WorkflowExpansion.binding(id, in: $expanded))
+            attention: attention, showsExpandedAttention: reviewSelection, nested: true, selection: selection, expanded: WorkflowExpansion.binding(id, in: $expanded))
         if expanded.contains(id) { content() }
     }
     private func members(_ rows: [Row]) -> some View {
@@ -870,6 +916,7 @@ struct ShellScriptSelectionView: View {
     var inspectionError: String? = nil
     var collapsedSelection: ((Bool) -> Void)? = nil
     var addScript: (() -> Void)? = nil
+    var coverageInformation: String?
     private var hasInspectionIssue: Bool {
         flow == .capture && (inspectionError != nil || inspections?.values.contains { $0.status != "qualified" } == true)
     }
@@ -894,7 +941,7 @@ struct ShellScriptSelectionView: View {
                     // its label would give the Info button a disclosure AX role.
                     SelectionCategoryDisclosureStyle.header(expanded: expanded, toggle: { expanded.toggle() }) {
                         CaptureRowColumns(title: SelectionCategoryTitle(id: ShellCommandPresentation.scriptsID,
-                            title: "Scripts", symbol: "applescript", flow: flow, toggle: { expanded.toggle() }),
+                            title: "Scripts", symbol: "applescript", flow: flow, toggle: { expanded.toggle() }, information: coverageInformation),
                             status: VStack(alignment: .leading, spacing: 3) {
                                 if hasInspectionIssue { CaptureStatusText(title: "Needs Attention", state: .attention) }
                                 CaptureStatusText(title: selectionStatus, secondary: inspecting || available.isEmpty)
@@ -906,9 +953,11 @@ struct ShellScriptSelectionView: View {
                         Text(inspectionError).font(.callout).foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true).padding(.leading, 64).padding(.vertical, 6)
                     }
-                    Text(flow == .capture ? ShellCommandPresentation.captureConsent : ShellCommandPresentation.restoreConsent)
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 64).padding(.vertical, 6)
+                    if flow == .rebuild {
+                        Text(ShellCommandPresentation.restoreConsent)
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 64).padding(.vertical, 6)
+                    }
                     if let addScript {
                         Button("Add Script…", action: addScript).disabled(!editable)
                             .controlSize(.small).accessibilityIdentifier("capture.addScript")
@@ -971,7 +1020,7 @@ struct CaptureTaskPresentation {
                             : role == .wholeCategory ? (phase == .result ? "The whole supported configuration was saved." : "The whole supported configuration will be included in this saved environment.")
                             : phase == .progress ? "Waiting for the saved environment to be created."
                             : phase == .result ? "Included in the published saved environment." : item.action,
-                        shellSettingGroup: phase == .confirmation ? item.shellSettingGroup : nil), state: state,
+                        shellSettingGroup: item.shellSettingGroup), state: state,
                     captureRole: role)
             }
             if category.id == "shell-zsh" {
@@ -991,10 +1040,11 @@ struct CaptureTaskPresentation {
             // has no selected alias/startup requirement; keep every other warning.
             let fileOnlyShell = category.id == "shell-zsh" && chosen.isEmpty && !standaloneScripts.isEmpty
             let warnings = phase == .result ? notices.filter { $0.id == category.id }.flatMap(\.items)
-                : phase == .confirmation ? category.notices.filter { !fileOnlyShell || $0.reason != "source_partial" } : []
+                : phase == .confirmation ? category.confirmationNotices(Array(chosen)).filter { !fileOnlyShell || $0.reason != "source_partial" } : []
             items += warnings.map { item in
+                let inspectionIssue = phase == .confirmation ? category.shellObservation?.selectionIssue : nil
                 let action = category.id == "shell-zsh" && item.reason == "source_partial"
-                    ? category.shellObservation?.coverageMessage(aliasCount: chosen.filter { $0.hasPrefix("shell-alias:") }.count, saved: phase == .result) ?? item.action
+                    ? inspectionIssue ?? category.shellObservation?.coverageMessage(aliasCount: chosen.filter { $0.hasPrefix("shell-alias:") }.count, saved: phase == .result) ?? item.action
                     : item.action
                 return TaskItemPresentation(id: category.id + ":" + item.id + ":notice",
                     item: DisplayItem(id: item.id, title: item.title, status: item.status, action: action, reason: item.reason), state: .attention,
@@ -1007,7 +1057,7 @@ struct CaptureTaskPresentation {
                 output.append(TaskDomainPresentation(id: domainID, title: isMacOS ? "macOS Settings" : category.title,
                     symbol: isMacOS ? "slider.horizontal.3" : category.symbol, items: items, activityState: phase == .result ? (!warnings.isEmpty ? .attention : state) : nil))
             }
-            if category.informationalShellCoverage && !chosen.isEmpty, let index = output.firstIndex(where: { $0.id == domainID }) {
+            if category.informationalShellCoverage && chosen.contains(where: { !CoreCaptureInventoryRow.Item.isEnvironmentID($0) }), let index = output.firstIndex(where: { $0.id == domainID }) {
                 output[index].scopeInformation = category.shellObservation?.coverageMessage(
                     aliasCount: chosen.filter { $0.hasPrefix("shell-alias:") }.count, saved: phase == .result)
             }
@@ -1039,10 +1089,11 @@ struct CaptureSummaryPresentation {
         return values
     }
     var scope: String { "\(domainCount) domains · \(itemCount) items " + (captured ? "captured" : "selected") }
-    static func review(categories: [CaptureCategory], domainCount: Int, itemCount: Int, selectedDomains: Set<String>? = nil,
-                       secureIdentityCount: Int = 0, scriptsNeedAttention: Bool = false) -> Self {
+    static func review(categories: [CaptureCategory], domainCount: Int, itemCount: Int, selection: CoreCaptureSelection? = nil,
+                       secureIdentityCount: Int = 0, scriptsNeedAttention: Bool = false, environmentInspectionFailed: Bool = false, secureInspectionFailed: Bool = false) -> Self {
         Self(domainCount: domainCount, itemCount: itemCount,
-             attentionCount: categories.filter { $0.scanNeedsAttention || ($0.selectionNeedsAttention && (selectedDomains?.contains($0.id) ?? true)) }.count + (scriptsNeedAttention ? 1 : 0),
+             attentionCount: categories.filter { $0.reviewNeedsAttention(selection) || ($0.id == "shell-zsh" && environmentInspectionFailed) }.count
+                + (scriptsNeedAttention ? 1 : 0) + (secureInspectionFailed ? 1 : 0),
              unsupportedCount: categories.filter { $0.row.status == "unsupported" || !["category", "items"].contains($0.row.selectionMode) }.count,
              secureIdentityCount: secureIdentityCount)
     }
@@ -1078,7 +1129,7 @@ struct CaptureCategorySelectionView: View {
                 } else { header.padding(.trailing, 26).frame(minHeight: 48) }
             }
             if Self.hasDisclosure(category) && (expansion?.wrappedValue ?? expanded) {
-                CaptureNoticeDetails(items: category.selectionNotices)
+                CaptureNoticeDetails(items: category.reviewNeedsAttention(model.selection) ? category.selectionNotices : [])
                     .padding(.leading, hierarchyIndent)
                 ForEach(category.selectionItems) { item in
                     if item.status == .attention {
@@ -1105,23 +1156,28 @@ struct CaptureCategorySelectionView: View {
         }.padding(.leading, 16 + leadingInset).padding(.trailing, 16)
     }
     private var title: some View {
-        SelectionCategoryTitle(id: category.id, title: displayTitle ?? category.title, symbol: category.symbol, flow: .capture,
+        let definitionCoverage = category.shellObservation?.onlyDefinitionLimitations == true && !category.reviewNeedsAttention(model.selection)
+        var notes = category.informationalShellCoverage || (category.id == "shell-zsh" && definitionCoverage) ? [category.coverageMessage(includeRuntimeLimit: false)] : []
+        if category.id == "shell-zsh", model.declarationItems.isEmpty {
+            notes += model.environmentNotes
+        }
+        return SelectionCategoryTitle(id: category.id, title: displayTitle ?? category.title, symbol: category.symbol, flow: .capture,
             toggle: Self.hasDisclosure(category) ? { (expansion ?? $expanded).wrappedValue.toggle() } : nil,
-            information: category.informationalShellCoverage ? category.shellCoverageMessage : nil)
+            information: notes.isEmpty ? nil : notes.joined(separator: "\n"), wholeFileShell: category.id == "shell-zsh" && category.row.selectionMode == "category")
     }
     private var status: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if category.id == "shell-zsh", category.itemSelectable, model.shellObservation?.notice != nil && !category.selectionNotices.isEmpty {
+            if category.id == "shell-zsh", category.itemSelectable, model.shellObservation?.notice != nil && category.reviewNeedsAttention(model.selection) {
                 CaptureStatusText(title: model.shellObservation?.title ?? "Functions excluded", state: .attention)
             } else if category.scanNeedsAttention {
                 CaptureStatusText(title: "Needs Attention", state: .attention)
             } else if !category.selectable {
                 CaptureStatusText(title: category.headerSummary, state: category.row.status == "observation_error" ? .attention : .skipped)
-            } else if model.selectionState(category) != .none && category.selectionNeedsAttention { CaptureStatusText(title: "Needs Attention", state: .attention) }
+            } else if model.selectionState(category) != .none && category.reviewNeedsAttention(model.selection) { CaptureStatusText(title: "Needs Attention", state: .attention) }
             else if category.itemSelectable && model.selectionState(category) != .none {
                 CaptureStatusText(title: CaptureReviewPresentation.selectionLabel(category, model: model))
             } else { Color.clear.frame(height: 1).accessibilityHidden(true) }
-            if category.itemSelectable && model.selectionState(category) != .none && category.selectionNeedsAttention {
+            if category.itemSelectable && model.selectionState(category) != .none && category.reviewNeedsAttention(model.selection) {
                 Text(CaptureReviewPresentation.selectionLabel(category, model: model))
                     .font(.caption).foregroundStyle(.secondary).padding(.leading, CaptureStatusText.textInset)
             }
@@ -1133,14 +1189,13 @@ struct CaptureCategorySelectionView: View {
 struct CaptureItemSelectionRow: View {
     let title: String
     @Binding var included: Bool
-    var helpButton: ContextualHelpButton? = nil
+    var provenance: String? = nil
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            NativeSelectionCheckbox("", isOn: $included, accessibilityTitle: title).frame(width: 20, height: 28)
+            NativeSelectionCheckbox("", isOn: $included, accessibilityTitle: title, helpText: provenance).frame(width: 20, height: 28)
             Text(title).font(.body).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: helpButton == nil ? .infinity : nil, minHeight: 28, alignment: .leading)
-                .contentShape(Rectangle()).onTapGesture { included.toggle() }.accessibilityHidden(true)
-            if let helpButton { helpButton }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle()).onTapGesture { included.toggle() }.distinctHelp(provenance, label: title).accessibilityHidden(true)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
     }
 }
@@ -1191,8 +1246,8 @@ struct CaptureSecureTransferView: View {
         selectedCount == 0 ? .none : selectedCount == inventory.items.count ? .all : .mixed
     }
     var selectionStatus: String {
-        if inventory.status == "observation_error" { return "Needs Attention" }
-        if inventory.items.isEmpty { return "Unavailable" }
+        if inventory.status == "observation_error" || identityError != nil { return "Needs Attention" }
+        if inventory.items.isEmpty { return addIdentity == nil ? "Unavailable" : "" }
         switch selectionState {
         case .none: return "Off"
         case .mixed: return "\(selectedCount) of \(inventory.items.count) selected"
@@ -1404,7 +1459,7 @@ private struct ScriptPathHelp: ViewModifier {
     let label: String
     @StateObject private var hover = ScriptPathHover()
     func body(content: Content) -> some View {
-        if let path {
+        if let path, !path.isEmpty, path != label {
             content.accessibilityHint(path)
                 .onHover(perform: hover.setHovered)
                 .onDisappear { hover.setHovered(false) }
@@ -1419,7 +1474,7 @@ private struct ScriptPathHelp: ViewModifier {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }.zIndex(hover.visible ? 1 : 0)
-        } else { content.help(label).accessibilityHint(label) }
+        } else { content }
     }
 }
 
@@ -1470,10 +1525,10 @@ struct CaptureResultPresentation {
     let destination: URL
     let scope: String
     let attention: [DisplayCategory]
-    var savedDomains: [TaskDomainPresentation] = []
-    var savedScripts: [CoreShellScript] = []
     private let shellObservation: CoreCaptureShellObservation?
     private let savedAliasCount: Int
+    private let savedDefinitionCount: Int
+    private let definitionCoverage: Bool
     var affectedCount: Int { attention.count }
     var attentionSummary: String { "\(affectedCount) affected \(affectedCount == 1 ? "category" : "categories")" }
     var resultHierarchy: (roots: [TaskDomainPresentation], children: [String: [TaskDomainPresentation]], explanations: [String: String]) {
@@ -1482,7 +1537,7 @@ struct CaptureResultPresentation {
         func domain(_ category: DisplayCategory) -> TaskDomainPresentation {
             let items = category.items.map { item in
                 let id = category.id + ":" + item.id + ":" + item.status.rawValue + ":" + (item.reason ?? "")
-                explanations[id] = category.id == "shell-zsh" && item.reason == "source_partial" && item.status != .unverified
+                explanations[id] = category.id == "shell-zsh" && savedDefinitionCount > 0 && item.reason == "source_partial" && item.status != .unverified
                     ? shellObservation?.coverageMessage(aliasCount: savedAliasCount, saved: true) ?? Self.explanation(item, domain: category.id)
                     : Self.explanation(item, domain: category.id)
                 let title: String
@@ -1503,8 +1558,14 @@ struct CaptureResultPresentation {
             children[id] = rows
             return TaskDomainPresentation(id: id, title: title, symbol: symbol, items: rows.flatMap(\.items))
         }
-        let roots = EnvironmentStatusSection.project(attention.filter { category in !savedDomains.contains { $0.id == category.id } }).flatMap(\.entries).map { entry in
+        let roots = EnvironmentStatusSection.project(attention).flatMap(\.entries).map { entry in
             guard !entry.children.isEmpty else { return domain(entry.category) }
+            // Broad Shell evidence belongs at the Shell header unless the warning concerns saved definitions.
+            if entry.id == DeveloperSelectionGroup.shell.id, let shell = entry.children.first,
+               !definitionCoverage || !shell.items.allSatisfy({ $0.reason == "source_partial" }) {
+                return TaskDomainPresentation(id: entry.id, title: entry.category.title, symbol: entry.category.symbol,
+                    items: domain(shell).items)
+            }
             let rows = entry.children.map { category -> TaskDomainPresentation in
                 let leaf = domain(category)
                 guard category.id == "shell-zsh" else { return leaf }
@@ -1518,6 +1579,10 @@ struct CaptureResultPresentation {
          shellObservation: CoreCaptureShellObservation? = nil, savedAliasCount: Int = 0) {
         self.shellObservation = shellObservation
         self.savedAliasCount = savedAliasCount
+        let groups = publication.bundle.shellFunctionalCounts
+        savedDefinitionCount = groups?["aliases_functions"] ?? savedAliasCount
+        definitionCoverage = savedDefinitionCount > 0 && (shellObservation?.onlyDefinitionLimitations == true ||
+            savedDefinitionCount == publication.bundle.selectedItemCounts["shell-zsh"])
         destination = URL(fileURLWithPath: publication.destination)
         let domains = publication.bundle.functionalDomainCount
         let items = publication.bundle.capturedItemCount
@@ -1599,12 +1664,6 @@ struct CaptureResultContent: View {
             CaptureBundleLocationView(destination: result.destination, showsReveal: true)
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-            if !result.savedDomains.isEmpty && result.attention.contains(where: { $0.id == "shell-zsh" }) {
-                TaskDomainList(domains: result.savedDomains, stateTitles: [.completed: "Saved"], compactReadyItems: true,
-                    title: "Saved Shell contents", captureResultLayout: true, captureHierarchy: true,
-                    settingsCategories: CaptureSettingsPresentation.children(result.savedDomains), expansion: treeExpansion,
-                    captureShellScripts: result.savedScripts.isEmpty ? nil : result.savedScripts)
-            }
             if !hierarchy.roots.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(hierarchy.roots) { domain in

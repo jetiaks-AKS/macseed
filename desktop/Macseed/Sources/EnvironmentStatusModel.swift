@@ -122,20 +122,30 @@ struct EnvironmentStatusPresentation {
             secureCoverage = secureCheck.map { "\($0.items.count) of \($0.context.mapping.items.count) SSH keys checked. Remote SSH authentication was not tested." }
                 ?? "SSH keys have not been checked. Retry inside SSH Keys."
         } else { secureCoverage = nil }
-        technicalFacts = Dictionary(grouping: result.comparisonRecords.filter { ["git-repositories", "vscode-workspaces"].contains($0.domain) }, by: { $0.domain + ":" + $0.itemID }).mapValues { rows in
+        let verificationOwners = Dictionary(grouping: result.records.verificationRecords, by: \.recordID)
+        let nonVerificationIDs = Set(result.records.operationRecords.map(\.recordID) + coverageRecords.map(\.recordID))
+        let diagnosticsByID = Dictionary(grouping: diagnostics, by: \.recordID)
+        let factsByItem = Dictionary(grouping: result.comparisonRecords.filter { ["git-repositories", "vscode-workspaces", "vscode-extensions"].contains($0.domain) }, by: { $0.domain + ":" + $0.itemID }).mapValues { rows in
             rows.map { row in
-                let owners = result.records.verificationRecords.filter { $0.recordID == row.recordID }
+                let owners = verificationOwners[row.recordID] ?? []
                 let owner = owners.count == 1 && owners[0].domain == row.domain && owners[0].itemID == row.itemID ? owners[0] : nil
                 return ComparisonTechnicalFact(recordID: row.recordID,
-                    predicate: owner?.predicate,
+                    predicate: row.domain == "vscode-extensions" && nonVerificationIDs.contains(row.recordID) ? nil : owner?.predicate,
                     result: row.comparisonKind, reason: row.reason, phase: row.phase, support: row.support,
-                    diagnostics: diagnostics.filter { $0.recordID == row.recordID })
+                    diagnostics: diagnosticsByID[row.recordID] ?? [])
             }.sorted {
                 let order = ["topology", "folder_relationships", "worktree", "origin", "branch"]
                 return (order.firstIndex(of: $0.predicate ?? "") ?? order.count, $0.recordID)
                     < (order.firstIndex(of: $1.predicate ?? "") ?? order.count, $1.recordID)
             }
         }
+        let cliFailures = Set(result.comparisonRecords.compactMap { row -> String? in
+            let id = row.domain + ":" + row.itemID
+            guard row.domain == "vscode-extensions", let facts = factsByItem[id], facts.count == 1,
+                  facts[0].vscodeCLIUnavailable else { return nil }
+            return id
+        })
+        technicalFacts = factsByItem
         var grouped: [String: [DisplayItem]] = [:]
         var order: [String] = []
         func add(_ domain: String, _ item: DisplayItem) {
@@ -241,15 +251,17 @@ struct EnvironmentStatusPresentation {
                 } else {
                     action = row.domain == "app-store"
                         ? "The App Store requirement was not found. A Homebrew installation does not confirm the App Store version."
-                        : "Reference requirement was not found on this Mac."
+                        : ""
                 }
             case "differing":
                 status = .different
                 action = row.domain == "shell-zsh" && owner?.predicate == "script_file"
-                    ? "File contents or permissions differ from the saved script." : "Current state differs from the selected reference."
+                    ? "File contents or permissions differ from the saved script." : ""
             default:
                 status = row.support == "unsupported" ? .unsupported : .unverified
                 switch row.reason {
+                case _ where cliFailures.contains(logicalID(row.domain, row.itemID)):
+                    action = cliFailures.count > 1 ? "" : ComparisonTechnicalFact.vscodeCLIMessage
                 case _ where row.domain == "shell-zsh" && owner?.predicate == "script_file" && row.support == "supported":
                     action = "Couldn’t inspect the script safely. Check its path, ownership, permissions and metadata."
                 case _ where row.domain == "shell-zsh" && ShellCommandPresentation.dependencyExplanation(row.reason) != nil:
@@ -316,7 +328,9 @@ struct EnvironmentStatusPresentation {
             let attention = ["warning", "error"].contains(diagnostic.severity)
             let fact = result.comparisonRecords.first { $0.recordID == diagnostic.recordID }
             let expectedDiagnostic = fact.map { row in
-                (diagnostic.code == "confirmed_mismatch" && ["missing", "differing"].contains(row.comparisonKind))
+                (domain == "vscode-extensions" && diagnostic.code == "dependency_unavailable" && diagnostic.phase == "observation"
+                    && diagnostic.severity == "warning" && cliFailures.contains(logicalID(domain, identity)))
+                    || (diagnostic.code == "confirmed_mismatch" && ["missing", "differing"].contains(row.comparisonKind))
                     || (["observation_failed", "prerequisite_unmet", "unsupported_predicate"].contains(diagnostic.code) && row.comparisonKind == "unverified")
                     || (row.domain == "shell-zsh" && row.comparisonKind == "unverified" && diagnostic.code == row.reason
                         && ShellCommandPresentation.dependencyExplanation(row.reason) != nil)
@@ -468,9 +482,7 @@ struct EnvironmentStatusPresentation {
                 let status: DisplayStatus = host.state == "matching" ? .matching : host.state == "missing" ? .missing
                     : host.state == "differing" ? .different : host.state == "unsupported" ? .unsupported : .unverified
                 return DisplayItem(id: logicalID(aggregate.domain, aggregate.itemID) + ":" + host.itemID, title: host.label, status: status,
-                    action: host.state == "missing" ? "This saved Host was not found on this Mac."
-                        : host.state == "differing" ? "This Host differs from the saved configuration."
-                        : host.state == "unsupported" ? "The target configuration cannot be safely compared."
+                    action: host.state == "unsupported" ? "The target configuration cannot be safely compared."
                         : host.state == "unverified" ? "Current SSH configuration could not be safely inspected. Check Again after resolving the inspection issue." : "",
                     reason: host.reason)
             }
@@ -563,8 +575,15 @@ struct EnvironmentStatusPresentation {
         attentionBreakdown = attentionCount != nil && !breakdown.isEmpty ? breakdown.joined(separator: " · ") : nil
         if needsAttention {
             headline = uncheckedScope ? "Check Incomplete" : "Needs Attention"
+            let partialIDs = Set(coverageRecords.filter { $0.sourceStatus == "partial" }.map(\.recordID))
+            let coverageOnly = !partialIDs.isEmpty && !incompleteRepositoryEvidence
+                && (!coverageIDs.isEmpty || !independentDiagnostics.isEmpty)
+                && coverageIDs.isSubset(of: partialIDs)
+                && counts["unverified", default: 0] == 0 && counts["missing", default: 0] == 0 && counts["differing", default: 0] == 0
+                && independentDiagnostics.allSatisfy { partialIDs.contains($0.recordID) && $0.phase == "scope"
+                    && $0.severity == "warning" && ["partial_source_coverage", "dependency_unavailable"].contains($0.code) }
             message = uncheckedScope ? "Saved SSH keys remain unchecked. Ordinary results and verified matches are retained."
-                : "Some requirements could not be verified. Review the affected categories."
+                : coverageOnly ? "" : "Some requirements could not be verified. Review the affected categories."
         } else if counts["missing", default: 0] + counts["differing", default: 0] > 0 {
             headline = "Differences Found"
             message = "Differences were found in the selected scope."
@@ -594,6 +613,12 @@ struct ComparisonTechnicalFact: Identifiable {
     let support: String
     let diagnostics: [CoreComparisonResult.Diagnostic]
     var id: String { recordID }
+    static let vscodeCLIMessage = "The Visual Studio Code command-line tool is unavailable."
+    var vscodeCLIUnavailable: Bool {
+        predicate == "installed" && result == "unverified" && support == "supported"
+            && reason == "dependency_unavailable" && phase == "observation"
+            && diagnostics.contains { $0.code == reason && $0.phase == phase && $0.severity == "warning" }
+    }
     var predicateTitle: String {
         if predicate == "folder_relationships" { return "Folder relationships" }
         return predicate.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "Requirement"

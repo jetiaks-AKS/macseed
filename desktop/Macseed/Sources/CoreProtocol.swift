@@ -56,12 +56,13 @@ struct CoreRestoreSelection: Codable, Equatable, Sendable {
 
 // The discriminator comes from Core inventory, never inferred from a sample category.
 enum ShellSettingGroup: String, Decodable, CaseIterable, Sendable {
-    case options, history, keymaps
+    case options, history, keymaps, completion
     var title: String {
         switch self {
         case .options: "Shell Options"
         case .history: "History"
         case .keymaps: "Key Bindings"
+        case .completion: "Completion"
         }
     }
     var disclosureID: String { "shell-settings-" + rawValue }
@@ -87,13 +88,14 @@ struct CoreCaptureInventoryRow: Decodable, Sendable {
             let context: String
             let origin: String
             var valid: Bool {
-                (settingGroup == nil || !captureOnly) && [(explanation, 240), (context, 48), (origin, 64)].allSatisfy { text, limit in
+                (!captureOnly || settingGroup == nil && homebrewEnvironment == nil) && [(explanation, 240), (context, 48), (origin, 64)].allSatisfy { text, limit in
                     !text.isEmpty && text.utf8.count <= limit && !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
                 }
             }
+            var homebrewEnvironment: Bool? = nil
             var settingGroup: ShellSettingGroup? = nil
             let captureOnly: Bool
-            enum CodingKeys: String, CodingKey { case explanation, context, origin, settingGroup = "setting_group", captureOnly = "capture_only" }
+            enum CodingKeys: String, CodingKey { case explanation, context, origin, homebrewEnvironment = "homebrew_environment", settingGroup = "setting_group", captureOnly = "capture_only" }
         }
         static func environmentPredicate(_ id: String) -> String? {
             guard isEnvironmentID(id) else { return nil }
@@ -287,9 +289,11 @@ struct CoreRequest: Sendable {
     let shellScriptSelection: [String]?
     let shellScriptPolicy: String?
     let shellScriptPaths: [String]
+    let homebrewEnvironment: Bool
+    let shellCompletion: Bool
     let shellSettings: Bool
     let shellPlaintextIDs: [String]?
-    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false) {
+    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false, shellCompletion: Bool = false, homebrewEnvironment: Bool = false) {
         self.command = command
         self.operationID = operationID
         self.externalIdentityPaths = externalIdentityPaths
@@ -299,6 +303,8 @@ struct CoreRequest: Sendable {
         self.shellScriptSelection = shellScriptSelection
         self.shellScriptPolicy = shellScriptPolicy
         self.shellSettings = shellSettings
+        self.homebrewEnvironment = homebrewEnvironment
+        self.shellCompletion = shellCompletion
         self.shellPlaintextIDs = shellPlaintextIDs
         self.shellScriptPaths = shellScriptPaths
     }
@@ -313,6 +319,11 @@ struct CoreRequest: Sendable {
         if let shellPlaintextIDs {
             guard [.capturePrepare, .captureExecute].contains(command.operation),
                   var parameters = fields["parameters"]?.object else { throw CoreRuntimeError.invalidRequest }
+            if homebrewEnvironment { parameters["homebrew_environment"] = .bool(true) }
+            if shellCompletion {
+                guard shellSettings else { throw CoreRuntimeError.invalidRequest }
+                parameters["shell_completion"] = .bool(true)
+            }
             if shellSettings { parameters["shell_settings"] = .bool(true) }
             parameters["shell_environment"] = .bool(true)
             parameters["shell_plaintext_ids"] = .array(shellPlaintextIDs.sorted().map(CoreJSON.string))
@@ -465,6 +476,16 @@ struct CoreCapabilities: Decodable, Sendable {
         let settings = features?["shell_settings"]?.object
         return supportsEnvironmentRecovery && settings?["version"]?.integer == 1 && settings?["restore_supported"]?.boolean == true
             && settings?["required_feature"]?.object?["shell-state"]?.integer == 3
+    }
+    var supportsHomebrewEnvironment: Bool {
+        let feature = features?["homebrew_environment"]?.object
+        return supportsEnvironmentRecovery && feature?["version"]?.integer == 1 && feature?["restore_supported"]?.boolean == true
+            && feature?["required_feature"]?.object?["homebrew-environment"]?.integer == 1
+    }
+    var supportsShellCompletion: Bool {
+        let feature = features?["shell_completion"]?.object
+        return supportsShellSettings && feature?["version"]?.integer == 1 && feature?["restore_supported"]?.boolean == true
+            && feature?["required_feature"]?.object?["shell-state"]?.integer == 4
     }
     var supportsEnvironmentRecovery: Bool {
         supportsEnvironmentCapture && features?["shell_environment_capture"]?.object?["restore_supported"]?.boolean == true

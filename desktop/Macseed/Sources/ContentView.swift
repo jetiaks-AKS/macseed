@@ -411,18 +411,20 @@ struct NativeSelectionCheckbox: NSViewRepresentable {
     let title: String
     let state: SelectionState
     let accessibilityTitle: String
+    let helpText: String?
     let mixedSelectsAll: Bool
     let setIncluded: (Bool) -> Void
 
-    init(_ title: String, state: SelectionState, accessibilityTitle: String? = nil, mixedSelectsAll: Bool = true, setIncluded: @escaping (Bool) -> Void) {
+    init(_ title: String, state: SelectionState, accessibilityTitle: String? = nil, helpText: String? = nil, mixedSelectsAll: Bool = true, setIncluded: @escaping (Bool) -> Void) {
         self.title = title
         self.state = state
         self.accessibilityTitle = accessibilityTitle ?? title
+        self.helpText = helpText
         self.mixedSelectsAll = mixedSelectsAll
         self.setIncluded = setIncluded
     }
-    init(_ title: String, isOn: Binding<Bool>, accessibilityTitle: String? = nil) {
-        self.init(title, state: isOn.wrappedValue ? .all : .none, accessibilityTitle: accessibilityTitle,
+    init(_ title: String, isOn: Binding<Bool>, accessibilityTitle: String? = nil, helpText: String? = nil) {
+        self.init(title, state: isOn.wrappedValue ? .all : .none, accessibilityTitle: accessibilityTitle, helpText: helpText,
                   setIncluded: { isOn.wrappedValue = $0 })
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -435,6 +437,8 @@ struct NativeSelectionCheckbox: NSViewRepresentable {
         button.allowsMixedState = true
         button.state = state == .mixed ? .mixed : (state == .all ? .on : .off)
         button.setAccessibilityLabel(accessibilityTitle)
+        button.toolTip = helpText
+        button.setAccessibilityHelp(helpText)
         button.alignment = .left
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return button
@@ -444,6 +448,8 @@ struct NativeSelectionCheckbox: NSViewRepresentable {
         button.title = title
         button.state = state == .mixed ? .mixed : (state == .all ? .on : .off)
         button.setAccessibilityLabel(accessibilityTitle)
+        button.toolTip = helpText
+        button.setAccessibilityHelp(helpText)
     }
     final class Coordinator: NSObject {
         var control: NativeSelectionCheckbox
@@ -804,7 +810,7 @@ struct StatusDemoView: View {
             } else {
                 Text("Needs Attention").font(.title2)
                 Text("1 matching · 1 different · 1 unverified")
-                Text("The unverified item is not supported. Nothing will be removed or changed.")
+                Text("The unverified item is not supported.")
                     .foregroundStyle(.secondary)
                 ForEach(session.statusCategories) { category in CategoryRow(category: category) }
                 Button("Check Again") { session.compare() }

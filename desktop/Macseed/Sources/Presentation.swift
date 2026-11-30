@@ -113,6 +113,7 @@ extension ShellSettingGroup {
         case "AUTO_CD", "BEEP", "HIST_IGNORE_DUPS", "HIST_IGNORE_SPACE", "HIST_REDUCE_BLANKS": self = .options
         case "HISTSIZE", "SAVEHIST", "HISTFILE": self = .history
         case "Keymap": self = .keymaps
+        case "Completion": self = .completion
         default: return nil
         }
     }

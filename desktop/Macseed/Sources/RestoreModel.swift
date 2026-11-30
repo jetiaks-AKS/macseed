@@ -137,6 +137,8 @@ struct RestorePreviewPresentation {
             if let detail {
                 switch (row.disposition, row.reason) {
                 case ("planned", _): declarationAction = "Missing declaration. Will restore in " + detail.origin + "."
+                case ("conflict", "target_conflict") where detail.homebrewEnvironment == true:
+                    declarationAction = "Review the existing Homebrew declaration in " + detail.origin + ". Rebuild will preserve it."
                 case ("conflict", "target_conflict"): declarationAction = "The existing declaration differs and will be preserved."
                 case ("blocked", "target_conflict"): declarationAction = "The declaration cannot be added safely at its saved location."
                 default: declarationAction = ShellCommandPresentation.dependencyExplanation(row.reason,
@@ -753,7 +755,7 @@ struct RestoreProgressRow {
         CoreRestoreSelection(categories: selectedCategories.sorted(), items: requirementItems.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
     }
     var selectedAreaCount: Int {
-        guard [2, 3].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
+        guard [2, 3, 4].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
             return selectedCategories.count + requirementItems.filter { !$0.value.isEmpty }.count
         }
         return CoreCaptureCounts.domains(categories: selectedCategories, items: selectedItems, scripts: authorizedShellScripts)
@@ -990,8 +992,7 @@ struct RestoreProgressRow {
             guard runtime.capabilities?.supportsRestoreSelection == true else {
                 fail("Rebuild selection is unavailable in this build. Use a compatible Macseed version.", code: nil); return
             }
-            let settingsRecovery = runtime.capabilities?.supportsShellSettings == true
-            let environmentRecovery = runtime.capabilities?.supportsEnvironmentRecovery == true
+            let capabilities = runtime.capabilities
             sshResolutionSupported = runtime.capabilities?.supportsSSHResolution == true
             secureDestinationsSupported = runtime.capabilities?.supportsSecureRestoreDestinations == true
             secureIdentitySelectionSupported = runtime.capabilities?.supportsSecureRestoreSelection == true
@@ -999,10 +1000,7 @@ struct RestoreProgressRow {
             do {
                 guard let result = runtime.latestResult else { throw CoreRuntimeError.malformedEvent }
                 let data = try result.decodeData(CoreRestoreInspection.self)
-                let version = data.requiredFeatures?["shell-state"]
-                if data.restoreSupported == false ||
-                    (version == 3 && !(data.restoreSupported == true && settingsRecovery)) ||
-                    (version == 2 && !(data.restoreSupported == true && environmentRecovery)) {
+                if !data.canRestore(using: capabilities) {
                     fail("This version of Macseed cannot rebuild the requirements in this saved environment.", code: "unsupported_bundle")
                     return
                 }

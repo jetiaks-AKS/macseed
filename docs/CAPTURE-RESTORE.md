@@ -108,8 +108,13 @@ restored all eight selected requirements, verified the commands and Script files
 and converged on a no-op Rebuild. Automated Check leaves runtime activation unverified.
 [Variables & PATH](qualification/SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance)
 passed controlled mixed real-Mac acceptance. [Shell Settings](qualification/SHELL-SETTINGS-B6A-2026-11-25.md)
-passed controlled real-Mac Capture, Restore, Verify and Check. Further bounded
-integrations are [planned under B6B](PRODUCT-DIRECTION.md#shell-scope-for-10).
+passed controlled real-Mac Capture, Restore, Verify and Check. [Native Zsh
+completion](toolkit/CONFIGURATION.md#native-zsh-completion-b6b1) extends Settings with
+bounded initialization and style declarations. The controlled mixed Native run
+verified both restored declarations and ended with 65 Match and a no-op Preview.
+The completion function was already installed throughout the run. Automatic
+file transfer is deferred pending external user feedback.
+[November 30 qualification](qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
 Apart from the Scripts entry needed to add files, no empty
 future categories, source browser or background monitoring is introduced. The
 [Shell contract](toolkit/CONFIGURATION.md#shell--zsh-configuration) owns exact safety

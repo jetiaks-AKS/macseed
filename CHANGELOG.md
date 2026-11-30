@@ -235,6 +235,11 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Changed
 
+* Capture Confirmation hides empty Scripts, and Save Complete shows category
+  detail only for affected selections. Check groups shared inspection failures
+  while retaining individual diagnostics. Shell selection keeps decision-relevant
+  help and consent without adding Info to ordinary requirements.
+
 * Workspace Git inspection combines index and HEAD/object-format reads and shares
   successful branch syntax checks within each independent pass. Supervised Git
   completion avoids redundant scans after confirmed cleanup or already available

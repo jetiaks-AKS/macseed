@@ -74,7 +74,7 @@ struct FoundationToolsSettings: View {
                         Button("Check Again") { Task { await age.check() } }
                             .disabled(age.checking).accessibilityIdentifier("age.checkAgain")
                     }
-                    Text("Used to encrypt and decrypt SSH identities. Included with Macseed. No separate installation is required.")
+                    Text("Used to encrypt and decrypt SSH identities.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let explanation = age.explanation {
                         Text(explanation).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
