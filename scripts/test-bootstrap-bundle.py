@@ -57,6 +57,36 @@ class BundleTests(unittest.TestCase):
     def pack(self):
         bundle.pack(self.stage, self.bundle, "/Users/source")
 
+    def test_completion_v4_digest_cannot_own_a_file_payload(self):
+        state = bundle.shell_state_contract()
+        raw = b'fpath=(~/.zsh/completions $fpath)\nautoload -Uz compinit\ncompinit -D'
+        body = b'#compdef fixture\nreturn 0\n'
+        names = {'_fixture': state.digest(body)}
+        source = state.source_record('.zshrc', raw)
+        load = dict(source=source['id'], parent=None, order=0, context='interactive',
+                    entry='zshrc', condition='unconditional', site=None)
+        load['id'] = state.load_identity(load)
+        kind, key, intent = state.environment.classify(raw.decode(), settings=True, completion=True)
+        row = dict(kind=kind, key=key, source=source['id'], loads=[load['id']], details=dict(
+            span=[0, len(raw)], ordinal=0, intent=intent,
+            completion_files=state.digest(json.dumps(names, sort_keys=True).encode())))
+        row['id'] = state.item_identity(row)
+        snapshot, payloads = state.encode(state.assemble([source], [load], [row], [], {row['id']: raw}))
+        selection = self.stage / 'blueprint.conf'
+        selection.write_bytes(selection.read_bytes().replace(b'shell-zsh="false"', b'shell-zsh="true"'))
+        bundle.write_file(self.stage / state.SNAPSHOT, snapshot)
+        bundle.write_file(self.stage / state.DEFINITIONS, payloads[state.DEFINITIONS])
+        self.pack()
+        inspection = bundle.inspect_bundle(self.bundle, '/Users/unused')
+        self.assertEqual(inspection['required_features']['shell-state'], 4)
+        self.assertEqual(inspection['selected_item_counts']['shell-zsh'], 1)
+        files = bundle.validate_archive(self.bundle)
+        self.assertEqual(bundle.typed_shell(files)._payloads, {state.DEFINITIONS: raw})
+        recovery = state.legacy()
+        member = recovery.MEMBER_PREFIX + recovery.script_id('.zsh/completions/_fixture') + '.data'
+        with self.assertRaisesRegex(bundle.Invalid, 'invalid typed Shell snapshot'):
+            bundle.validate_shell({**files, member: body})
+
     def test_typed_shell_capture_inspection_integrity_and_runtime_boundary(self):
         state = bundle.shell_state_contract()
         raw = b'fixture() { :; }'
@@ -91,7 +121,7 @@ class BundleTests(unittest.TestCase):
         with tarfile.open(self.bundle) as archive:
             original = {m.name: archive.extractfile(m).read() for m in archive.getmembers()}
 
-        def reject(feature=state.FEATURE, replace=None, remove=None, error=bundle.Invalid, integrity=True, feature_wire=None):
+        def reject(feature=state.FEATURE, replace=None, remove=None, error=None, integrity=True, feature_wire=None):
             files = dict(original); manifest = json.loads(files['manifest.json'])
             manifest['required_features'] = feature
             if replace:
@@ -109,15 +139,17 @@ class BundleTests(unittest.TestCase):
                 for name, raw in files.items():
                     info = tarfile.TarInfo(name); info.size, info.mode = len(raw), 0o600
                     archive.addfile(info, io.BytesIO(raw))
-            with self.assertRaises(error):
+            with self.assertRaises(error or bundle.Invalid) as caught:
                 bundle.validate_archive(corrupt)
+            if error is not None:
+                self.assertIs(type(caught.exception), error)
             with self.assertRaises(bundle.Invalid):
                 bundle.inspect_bundle(corrupt, '/Users/unused')
 
-        for feature in ({'shell-state': 4}, {'shell-state': True}, {'future-feature': 1}):
+        for feature in ({'shell-state': 99}, {'shell-state': True}, {'future-feature': 1}):
             reject(feature, error=bundle.Unsupported)
-        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
-            reject(feature)
+        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-state': 4}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
+            reject(feature, error=bundle.Invalid)
         reject(feature_wire=b'{"shell-state": 2, "shell-state": 1}')
         reject(remove=state.DEFINITIONS)
         reject(replace={state.DEFINITIONS: raw.replace(b':', b'x')}, integrity=False)

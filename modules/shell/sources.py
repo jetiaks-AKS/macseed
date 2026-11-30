@@ -52,7 +52,7 @@ def reference(word, home):
 
 @contextmanager
 def parent(home, path, *, read_only=False):
-    if not portable(path) or history_path(path):
+    if not portable(path) or history_path(path) or completion_cache(path):
         raise base.Invalid('unsafe_source_path')
     with base.home_directory(home) as (root, home_check):
         fd, opened, links = root, [], []
@@ -101,6 +101,75 @@ def parent(home, path, *, read_only=False):
 
 def history_path(path):
     return Path(path).name.casefold() in {'.zsh_history', '.zhistory'}
+
+
+def completion_cache(path):
+    return Path(path).name.casefold().startswith('.zcompdump')
+
+
+def default_dump_absent(home, roots):
+    """A newly introduced compinit may source or regenerate a pre-existing dump."""
+    rc = next((p for p in roots if Path(p).name == '.zshrc'), None)
+    if rc is None:
+        return False
+    with parent(home, rc, read_only=True) as (directory, _, check):
+        for name in ('.zcompdump', '.zcompdump.zwc'):
+            try:
+                os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            return False
+        check()
+        return True
+
+
+def completion_inventory(home, directory):
+    """Bind an explicitly referenced function directory. Never install or evaluate its files."""
+    if directory.startswith('~/'):
+        root, path = home, directory[2:]
+    elif directory in ('/opt/homebrew/share/zsh/site-functions', '/usr/local/share/zsh/site-functions'):
+        root, path = directory.split('/share/', 1)[0], 'share/zsh/site-functions'
+    else:
+        raise base.Invalid('unsafe_source_path')
+    contents, evidence, total = {}, {}, 0
+    with parent(root, path + '/entry', read_only=True) as (folder, _, stable):
+        initial = base.stamp(os.fstat(folder))
+        with parent(root, path, read_only=True) as (outer, name, check):
+            try:
+                os.stat(name + '.zwc', dir_fd=outer, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise base.Invalid('compiled_source')
+            check()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                if len(contents) >= 128 or not re.fullmatch(r'_[a-zA-Z0-9][a-zA-Z0-9_+-]{0,63}', name):
+                    raise base.Invalid('unsafe_source_path')
+                if entry.is_symlink():
+                    if root == home:
+                        raise base.Invalid('unsafe_source_path')
+                    link = os.readlink(name, dir_fd=folder)
+                    # Only a direct link to an installed keg inside this same prefix.
+                    if not re.fullmatch(r'\.\./\.\./\.\./Cellar/[\w@.+-]+/[\w.+-]+/share/zsh/site-functions/' + re.escape(name), link):
+                        raise base.Invalid('unsafe_source_path')
+                    with parent(root, link.removeprefix('../../../'), read_only=True) as (fd, leaf, recheck):
+                        raw = base.read_file(leaf, fd, limit=256 * 1024)
+                        evidence[name] = base.stamp(os.stat(leaf, dir_fd=fd, follow_symlinks=False))
+                        recheck()
+                else:
+                    raw = base.read_file(name, folder, limit=256 * 1024)
+                    evidence[name] = base.stamp(entry.stat(follow_symlinks=False))
+                total += len(raw)
+                if total > 4 * 1024 * 1024 or not re.fullmatch(
+                        rb'#compdef(?:[ \t]+[a-zA-Z0-9][a-zA-Z0-9_.+-]*)+[ \t]*', raw.partition(b'\n')[0]):
+                    raise base.Invalid('unsupported_completion_file')
+                contents[name] = hashlib.sha256(raw).hexdigest()
+        if not contents or base.stamp(os.fstat(folder)) != initial:
+            raise base.Invalid('completion_prerequisite')
+        stable()
+    return hashlib.sha256(json.dumps(contents, sort_keys=True).encode()).hexdigest(), (initial, evidence)
 
 
 def history_destination(home, name):

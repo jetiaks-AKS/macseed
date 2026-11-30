@@ -52,6 +52,29 @@ def launch_enforced(test, client, requirement):
 
 class ShellStateTests(unittest.TestCase):
     """Pure codec tests share the Shell harness; no helper build or HOME access."""
+    def test_completion_grammar(self):
+        env = state.environment
+        for setup in ('autoload -Uz compinit\ncompinit', 'autoload -U compinit; compinit -D',
+                      'autoload -zU compinit && compinit -i'):
+            for path in ('', 'fpath+=(~/.config/zsh/completions)\n',
+                         'fpath=("/opt/homebrew/share/zsh/site-functions" "${fpath[@]}")\n',
+                         'fpath=($fpath /usr/local/share/zsh/site-functions)\n'):
+                with self.subTest(setup=setup, path=path):
+                    self.assertEqual(env.classify(path + setup, settings=True, completion=True)[:2],
+                                     ('setting', 'COMPLETION_INIT'))
+                    with self.assertRaises(env.Excluded):
+                        env.classify(path + setup, settings=True)
+        for form in ('autoload -Uz compinit\ncompinit -u', 'autoload -Uz compinit\ncompinit -C',
+                     'autoload -Uz compinit\ncompinit -d ~/custom', 'fpath=(/tmp)',
+                     'fpath=("$(brew --prefix)/share/zsh/site-functions" $fpath)',
+                     "zstyle -e ':completion:*' menu 'reply=(yes)'", "zstyle ':completion:*' command foo"):
+            with self.subTest(form=form), self.assertRaises(env.Excluded):
+                env.classify(form, settings=True, completion=True)
+        for name, values in env.COMPLETION_STYLES.items():
+            for value in values:
+                self.assertEqual(env.classify(f'zstyle ":completion:*" {name} {value}', settings=True,
+                                              completion=True)[2]['value'], name)
+
     def test_settings_literal_contract_and_legacy_history(self):
         env = state.environment
         for text in ('setopt AUTO_CD BEEP', 'setopt NO_BEEP', 'setopt EXTENDED_GLOB', 'HISTSIZE=0',
@@ -66,6 +89,10 @@ class ShellStateTests(unittest.TestCase):
 
     def test_environment_words_paths_providers_and_privacy(self):
         env = state.environment
+        self.assertEqual(env.scope_explanations([]), [])
+        self.assertEqual(env.scope_explanations(['external_initializer', 'unqualified_source']), [
+            'Unsupported Shell initializers are outside the saved scope.',
+            'Some Shell source relationships could not be inspected safely.'])
         def intent(text):
             return env.classify(text)[2]
         self.assertEqual(intent("export PATH=':/a::/a:'")['path']['components'],
@@ -705,6 +732,220 @@ class ShellStateTests(unittest.TestCase):
 
 
 class ShellParser(unittest.TestCase):
+    def test_completion_dependencies_and_placement(self):
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        source, target = self.observation_home(), self.observation_home()
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        init = b'autoload -Uz compinit\ncompinit -i\n'
+        style = b"zstyle ':completion:*' menu select\n"
+        options = dict(aliases=True, independent=True, environment=True, settings=True, completion=True)
+        def observation(raw):
+            self.source_file(source, '.zshrc', raw)
+            return functions.observe.observe(str(source), helper, **options)
+        observed = observation(init + style)
+        rows = {r['key']: r for r in observed.snapshot._value['items']}
+        self.assertEqual(set(rows), {'COMPLETION_INIT', 'COMPLETION_MENU'})
+        for raw in (style + init, init + init + style, init + b'compinit -C\n' + style,
+                    b'alias compinit="pwd"\n' + init + style, init + b'eval "$(another init)"\n' + style):
+            obs = observation(raw)
+            row = next(r for r in obs.snapshot._value['items'] if r['key'] == 'COMPLETION_MENU')
+            self.assertIsNotNone(functions.observe.setting_issue(row, obs))
+        later = observation(init + style + b'export PATH="$HOME/.local/bin:$PATH"\n')
+        for row in later.snapshot._value['items']:
+            if row['kind'] == 'setting':
+                self.assertIsNone(functions.observe.setting_issue(row, later))
+        earlier = observation(b'export PATH="$HOME/.local/bin:$PATH"\n' + init + style)
+        for row in earlier.snapshot._value['items']:
+            if row['kind'] == 'setting':
+                self.assertIsNotNone(functions.observe.setting_issue(row, earlier))
+        style_only = functions.state.select(observed.snapshot, [rows['COMPLETION_MENU']['id']])
+        plan = lambda value: functions.plan(value, str(target), helper=helper)
+        self.assertEqual(plan(style_only).rows[0][1], 'unverified')
+        self.source_file(target, '.zshrc', init)
+        self.assertEqual(plan(style_only).rows[0][1], 'missing')
+        before = plan(style_only).evidence
+        self.source_file(target, '.zshrc', b'# changed\n' + init)
+        with self.assertRaisesRegex(ValueError, 'target_changed'):
+            functions.publish(style_only, str(target), helper=helper, expected=before)
+        mixed = observation(b"alias listing='ls -la'\n" + init + style)
+        self.source_file(target, '.zshrc', b'')
+        states = {r['key']: status for r, status, _ in plan(mixed.snapshot).rows}
+        self.assertEqual(states['listing'], 'unverified')
+        # Default compinit can source an existing cache on activation. Do not
+        # introduce that activation or overwrite/read the existing dump.
+        default = observation(b'autoload -Uz compinit; compinit\n').snapshot
+        dump = self.source_file(target, '.zcompdump', b'# retained disposable cache\n')
+        self.assertEqual(plan(default).rows[0][1:], ('unverified', 'dependency_prerequisite'))
+        self.assertEqual(dump.read_bytes(), b'# retained disposable cache\n')
+        dump.unlink()
+        self.assertEqual(plan(default).rows[0][1], 'missing')
+
+    def test_homebrew_completion_capability_recovery(self):
+        if not self.enforcing():
+            self.skipTest('Requires enforcing parser')
+        source, target = self.observation_home(), self.observation_home()
+        # Startup payloads cannot contain the high-entropy Darwin TMPDIR name.
+        temporary = tempfile.TemporaryDirectory(prefix='brew-qa-', dir='/private/tmp')
+        self.addCleanup(temporary.cleanup)
+        prefix = Path(temporary.name)
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        site = prefix / 'share/zsh/site-functions'
+        site.mkdir(mode=0o755, parents=True)
+        launcher = self.source_file(prefix, 'bin/brew', b'#!/bin/bash\n# version 1\nexit 99\n')
+        launcher.chmod(0o700)
+        dispatcher = self.source_file(prefix, 'Library/Homebrew/brew.sh', b'# v1\n')
+        own = self.source_file(prefix, 'completions/zsh/_brew', b'#compdef brew\nreturn 0\n')
+        (site / '_brew').symlink_to('../../../completions/zsh/_brew')
+        self.source_file(prefix, 'share/zsh/site-functions/git-prompt.sh', b'# unrelated\n')
+        (site / '_tool').symlink_to('../../../Cellar/tool/1/share/zsh/site-functions/_tool')
+        self.source_file(prefix, 'Cellar/tool/1/share/zsh/site-functions/_tool', b'#compdef tool\n')
+        # Only independent enrollment and ancestors above the disposable prefix
+        # are injected. The filesystem, parser, planner and writer are real.
+        stamp = functions.providers._stamp
+        def enrolled(path, evidence, **options):
+            return path.stat() if path in prefix.parents else stamp(path, evidence, **options)
+        binding = ('export HOMEBREW_PREFIX=' + str(prefix) + '\n').encode()
+        setup = b'fpath=("$HOMEBREW_PREFIX/share/zsh/site-functions" $fpath)\nautoload -Uz compinit\ncompinit -D\n'
+        style = b"zstyle ':completion:*' menu select\n"
+        with patch.object(functions.providers, '_prefixes', return_value=[prefix]), patch.object(functions.providers, '_stamp', enrolled):
+            self.source_file(source, '.zshrc', binding + setup + style)
+            observed = functions.observe.observe(str(source), helper, aliases=True, independent=True, environment=True, settings=True, completion=True)
+            selected = [r for r in observed.snapshot._value['items'] if r['kind'] == 'setting']
+            self.assertEqual(len(selected), 2, observed.codes)
+            for row in selected:
+                self.assertIsNone(functions.observe.setting_issue(row, observed))
+            state = functions.state
+            saved = state.select(observed.snapshot, [r['id'] for r in selected])
+            self.assertIn('homebrew-completion', saved._value['required_contracts'])
+            def plan():
+                return functions.plan(saved, str(target), helper=helper)
+            self.source_file(target, '.zshrc', binding)
+            dispatcher.write_bytes(b'# future version 99.1, different implementation\n')
+            own.write_bytes(b'#compdef brew\n# upgraded implementation\n')
+            (site / '_tool').unlink()
+            self.source_file(prefix, 'share/zsh/site-functions/_renamed', b'#compdef newtool\n')
+            ready = plan()
+            self.assertEqual({status for _, status, _ in ready.rows}, {'missing'}, ready.rows)
+            own.write_bytes(b'#compdef brew\n# newer still\n')
+            with self.assertRaisesRegex(ValueError, 'target_changed'):
+                functions.publish(saved, str(target), helper=helper, expected=ready.evidence)
+            self.assertEqual((target / '.zshrc').read_bytes(), binding)
+            self.assertTrue(functions.publish(saved, str(target), helper=helper, expected=plan().evidence))
+            self.assertEqual((target / '.zshrc').read_bytes(), binding + setup + style)
+            self.assertEqual({s for _, s, _ in plan().report_rows(compare=True)}, {'matching'})
+            self.assertFalse(functions.publish(saved, str(target), helper=helper))
+            def native_audit():
+                return subprocess.run(['/bin/zsh', '-df', '-c',
+                    'fpath=(/usr/share/zsh/$ZSH_VERSION/functions); autoload -Uz compaudit; compaudit "$1"',
+                    'qa', str(site)], env=dict(HOME=str(target), ZDOTDIR=str(target), PATH='/usr/bin:/bin'),
+                    cwd=target, capture_output=True, timeout=10).returncode
+            self.assertEqual(native_audit(), 0)
+            site.chmod(0o777)
+            self.assertNotEqual(native_audit(), 0)
+            self.assertNotIn('matching', {s for _, s, _ in plan().rows})
+            site.chmod(0o755)
+            real_lstat = Path.lstat
+            def foreign_owner(path):
+                info = real_lstat(path)
+                if path == own:
+                    fields = list(info)
+                    fields[4] = max(1, os.getuid() + 1)
+                    return os.stat_result(fields)
+                return info
+            with patch.object(Path, 'lstat', foreign_owner):
+                with self.assertRaises(functions.providers.Unqualified):
+                    functions.providers.brew_completions(str(site), {})
+            compiled = site.with_suffix('.zwc')
+            compiled.write_bytes(b'compiled directory override')
+            with self.assertRaisesRegex(functions.providers.Unqualified, 'compiled_completion_directory'):
+                functions.providers.brew_completions(str(site), {})
+            compiled.unlink()
+            for name, destination in (('_rogue', '/outside'), ('compaudit', '../../../completions/zsh/_brew')):
+                link = site / name
+                link.symlink_to(destination)
+                with self.assertRaises(ValueError):
+                    functions.providers.brew_completions(str(site), {})
+                link.unlink()
+            # The saved login declaration is unchanged. Qualify its existing
+            # exact-eval contract, bind its potential fpath on the target, then
+            # independently reparse placement with the interactive init removed.
+            shellenv = self.source_file(prefix, 'Library/Homebrew/cmd/shellenv.sh', b'# reviewed fixture\n')
+            release = tuple(hashlib.sha256(f.read_bytes()).hexdigest() for f in (launcher, dispatcher, shellenv))
+            profile = ('eval "$(' + str(launcher) + ' shellenv zsh)"\n').encode()
+            bare = b'autoload -Uz compinit\ncompinit -D\n'
+            self.source_file(source, '.zprofile', profile)
+            self.source_file(source, '.zshrc', bare + style)
+            self.source_file(target, '.zprofile', profile)
+            self.source_file(target, '.zshrc', b'')
+            with patch.object(functions.providers, 'BREW_RELEASES', {release: ((), False)}):
+                recipe = functions.observe.observe(str(source), helper, aliases=True, independent=True,
+                                                   environment=True, settings=True, completion=True)
+                settings = [r for r in recipe.snapshot._value['items'] if r['kind'] == 'setting']
+                self.assertEqual(len(settings), 2)
+                for row in settings:
+                    self.assertIsNone(functions.observe.setting_issue(row, recipe))
+                retained = state.select(recipe.snapshot, [r['id'] for r in settings])
+                planned = functions.plan(retained, str(target), helper=helper)
+                self.assertEqual({s for _, s, _ in planned.rows}, {'missing'}, planned.rows)
+                dispatcher.write_bytes(b'# unreviewed executable path\n')
+                with self.assertRaisesRegex(ValueError, 'target_changed'):
+                    functions.publish(retained, str(target), helper=helper, expected=planned.evidence)
+            self.source_file(target, '.zprofile', b'')
+            self.source_file(target, '.zshrc', binding + setup + style)
+            own.write_bytes(b'not a completion header\n')
+            self.assertNotIn('matching', {s for _, s, _ in plan().rows})
+            (site / '_brew').unlink()
+            self.assertNotIn('matching', {s for _, s, _ in plan().rows})
+
+    def test_completion_directory_prerequisites(self):
+        target = self.observation_home()
+        path = '.zsh/completions'
+        entry = self.source_file(target, path + '/_fixture', b'#compdef fixture\nreturn 0\n')
+        def inventory():
+            return functions.sources.completion_inventory(str(target), '~/' + path)[0]
+        expected = inventory()
+        entry.write_bytes(b'#compdef fixture\nreturn 1\n')
+        self.assertNotEqual(inventory(), expected)
+        for filename in ('compinit', '_fixture.zwc', '.zcompdump'):
+            extra = self.source_file(target, path + '/' + filename, b'#compdef fixture\n')
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                inventory()
+            extra.unlink()
+        compiled = self.source_file(target, path + '.zwc', b'fixture')
+        with self.assertRaises(ValueError):
+            inventory()
+        compiled.unlink()
+        entry.chmod(0o666)
+        with self.assertRaises(ValueError):
+            inventory()
+        entry.unlink()
+        with self.assertRaises(ValueError):
+            inventory()
+        external = self.source_file(target, 'elsewhere', b'#compdef fixture\n')
+        entry.symlink_to(external)
+        with self.assertRaises(ValueError):
+            inventory()
+        # Map just the conventional prefix to a disposable directory. The actual
+        # ownership, no-follow, ACL, content and link checks still use real FDs.
+        prefix = self.observation_home()
+        keg = 'Cellar/tool/1.0/share/zsh/site-functions/_tool'
+        self.source_file(prefix, keg, b'#compdef tool\nreturn 0\n')
+        site = prefix / 'share/zsh/site-functions'
+        site.mkdir(parents=True, mode=0o700)
+        link = site / '_tool'
+        link.symlink_to('../../../' + keg)
+        protected_parent = functions.sources.parent
+        def fixture_parent(root, relative, **kwargs):
+            self.assertEqual(root, '/opt/homebrew')
+            return protected_parent(str(prefix), relative, **kwargs)
+        with patch.object(functions.sources, 'parent', fixture_parent):
+            self.assertTrue(functions.sources.completion_inventory(str(target), '/opt/homebrew/share/zsh/site-functions')[0])
+            link.unlink()
+            link.symlink_to(external)
+            with self.assertRaises(ValueError):
+                functions.sources.completion_inventory(str(target), '/opt/homebrew/share/zsh/site-functions')
+
     def test_pyenv_future_rehash_lookup(self):
         if not self.enforcing():
             self.skipTest('Requires enforced parser launch')
@@ -1483,7 +1724,7 @@ class ShellParser(unittest.TestCase):
         # installation. Keep all file, byte, permission and freshness checks inside it.
         with tempfile.TemporaryDirectory(prefix='b5-brew-', dir='/private/tmp') as directory:
             prefix = Path(directory)
-            files = [self.source_file(prefix, 'bin/brew', b'#!/bin/sh\nexit 99\n'),
+            files = [self.source_file(prefix, 'bin/brew', b'#!/bin/bash\nexit 99\n'),
                      self.source_file(prefix, 'Library/Homebrew/brew.sh', b'# dispatcher\n'),
                      self.source_file(prefix, 'Library/Homebrew/cmd/shellenv.sh', b'# shellenv\n')]
             files[0].chmod(0o700)

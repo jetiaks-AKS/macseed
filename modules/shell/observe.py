@@ -9,6 +9,9 @@ import time
 spec = importlib.util.spec_from_file_location('shell_parser_client', Path(__file__).with_name('parser_client.py'))
 client = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(client)
+spec = importlib.util.spec_from_file_location('shell_providers', Path(__file__).with_name('providers.py'))
+providers = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(providers)
 state = client.state
 sources = state.legacy().sources
 base = sources.base
@@ -31,12 +34,13 @@ class Observation:
     snapshot is B1 evidence, not an eligibility decision. Source outcomes include
     missing/rejected units that cannot belong to a selected B1 snapshot.
     """
-    __slots__ = ('snapshot', '_files', '_inputs', '_issues', '_loads', '_roots', 'uncertainties')
+    __slots__ = ('snapshot', '_files', '_inputs', '_issues', '_loads', '_roots', '_providers', 'uncertainties')
 
-    def __init__(self, snapshot, files, issues, loads=(), roots=(), dependencies=None):
+    def __init__(self, snapshot, files, issues, loads=(), roots=(), dependencies=None, provider_evidence=None):
         self.snapshot, self._files, self._issues = snapshot, files, tuple(issues)
         self._inputs = {**(dependencies or {}), **files}
         self._roots = tuple(roots)
+        self._providers = provider_evidence or {}
         self._loads = tuple(loads)
         self.uncertainties = ('activation_unproven', 'function_calls_unresolved', 'alias_expansion_unresolved',
                               'script_invocation_and_consent_unresolved', 'external_configuration_unobserved')
@@ -261,7 +265,7 @@ def _equivalent(candidates, files, loads, context):
 
 
 def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: False, _ignore_pending=(), aliases=False,
-            independent=False, _additional_sources=(), environment=False, settings=False):
+            independent=False, _additional_sources=(), environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
     """Observe only an explicit HOME and trusted Parser; never ambient ZDOTDIR.
 
     Contexts are hypothetical standard startup sequences. System startup files,
@@ -280,7 +284,7 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         parser.preflight(cancelled=cancelled)
         with base.home_directory(home) as (_, stable):
             result = _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, _additional_sources,
-                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings)
+                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment)
             stable()
             return result
     except (Invalid, client.Invalid):
@@ -289,19 +293,20 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         raise Invalid('source_changed' if str(exc) == 'target_changed' else 'observation_failed') from None
 
 
-def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False):
+def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
     """Reparse proposed original-source appends against the frozen, already observed startup graph."""
     def read(path):
         if path not in observed._inputs:
             raise Invalid('source_changed')
         file = observed._inputs[path]
         return appends.get(path, file['raw']), file['stamp']
-    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings)
+    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment)
 
 
-def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False):
+def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
     contexts = [c for c in CONTEXTS if c in contexts]
     deadline = time.monotonic() + OBSERVATION_SECONDS
+    provider_evidence = {}
     files, issues, loads, occurrences = {}, [], [], []
     dependencies = {}
     source_bytes = definition_count = response_bytes = 0
@@ -362,6 +367,8 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                     report(path, 'environment_spans_unavailable')
                 else:
                     literal_sources = {tuple(site) for command, _, site in commands if command == 'source'}
+                    if completion:
+                        bounds = _completion_spans(raw, bounds)
                     for first, last in bounds:
                         # Require a standalone foreground statement. Background
                         # separators live outside the sublist in the grammar.
@@ -372,13 +379,17 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                                 right and not right.startswith((b'#', b';'))):
                             record['all_outer_known'] = False
                             record['all_outer_bounded'] = False
+                            if completion and re.search(rb'\b(?:compinit|fpath|FPATH|zstyle|compdef)\b', raw[first:last]):
+                                record.setdefault('environment_exclusions', set()).add('unqualified_completion')
                             continue
                         record['boundaries'].add((first, last))
                         text = state.utf8(raw[first:last])
                         try:
-                            kind, key, intent = state.environment.classify(text, settings=settings)
+                            kind, key, intent = state.environment.classify(text, settings=settings, completion=completion, brew_environment=brew_environment)
                         except state.environment.Excluded as exc:
                             record['all_outer_known'] = False
+                            if completion and re.search(r'\b(?:compinit|autoload|fpath|FPATH|zstyle|compdef)\b', text):
+                                record.setdefault('environment_exclusions', set()).add('unqualified_completion')
                             if str(exc) == 'restricted_content':
                                 restricted_names = re.findall(r'(?:^|[ \t])(' + state.environment.NAME + r')\+?=', text)
                                 record.setdefault('private_bindings', set()).update(restricted_names)
@@ -607,6 +618,40 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
             newly_private = readers.get(pending.pop(), set()) - private
             private.update(newly_private)
             pending.extend(newly_private)
+        has_completion = any(kind == 'setting' and intent['group'] == 'completion'
+                             for f in files.values() for kind, _, intent, _ in f.get('environment', ()))
+        if completion and brew_capability and (has_completion or brew_environment):
+            # A retained eval needs a reviewed absolute executable. A declarative
+            # recipe resolves its prefix independently and never calls brew.
+            for file in files.values():
+                for kind, name, intent, bounds in file.get('environment', ()):
+                    if kind != 'initializer' or name != 'Homebrew' or intent['guard']:
+                        continue
+                    token = intent['variant'].split()[0]
+                    if not intent.get('environment_contract') and not token.startswith('/'):
+                        continue
+                    try:
+                        if token not in provider_evidence:
+                            evidence = {}
+                            if intent.get('environment_contract'):
+                                prefix = providers.brew_environment_prefix(evidence, home)
+                                if token not in ('brew', prefix + '/bin/brew'):
+                                    continue
+                            else:
+                                providers.executable(intent, evidence, home)
+                                directory = str(Path(token).parents[1] / 'share/zsh/site-functions')
+                                providers.brew_completions(directory, evidence)
+                            provider_evidence[token] = evidence
+                        if intent.get('environment_contract') and not intent['variant'].endswith(' environment-v1'):
+                            file.setdefault('completion_conversion', set()).add(token)
+                        file.setdefault('completion_shellenv', set()).add(tuple(bounds))
+                    except (ValueError, OSError):
+                        continue
+        provider_completion = brew_capability and any(
+            f.get('completion_shellenv') or any(kind == 'path-operation' or
+                kind == 'setting' and intent.get('directory') and not intent['directory'].startswith('~/')
+                for kind, _, intent, _ in f.get('environment', ())) for f in files.values())
+        completion_inventories = {}
         shadowed = {name for f in files.values() for name in f['names'] + f['alias_names']}
         for path, file in files.items():
             if file['status'] not in ('observed', 'partial') or not file['source']:
@@ -628,6 +673,8 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                     commands_used = set()  # Settings qualify command ownership per active route below.
                 elif kind == 'initializer':
                     commands_used = {'source', '.'} if key in ('nvm', 'asdf', 'Cargo') else {'eval', intent['variant'].split()[0]}
+                    if intent.get('environment_contract') and intent['variant'].endswith(' environment-v1'):
+                        commands_used = {'builtin', 'export', 'if', 'then', 'fi', 'fpath', '[['}
                     if intent['guard'] == 'nonempty-nvm-script':
                         commands_used.add('[')
                 else:
@@ -642,6 +689,25 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                 ordinals[kind, key] = order + 1
                 row = dict(kind=kind, key=key, source=source_id, loads=[load['id'] for load in visits],
                            details=dict(span=bounds, ordinal=order, intent=intent))
+                if provider_completion and kind == 'setting' and intent['group'] == 'completion':
+                    row['details']['completion_policy'] = 'provider-v1'
+                if key == 'COMPLETION_INIT' and kind == 'setting' and intent.get('directory'):
+                    directory = intent['directory']
+                    if directory not in completion_inventories:
+                        try:
+                            if brew_capability and not directory.startswith('~/'):
+                                evidence = {}
+                                evidence['resolved_prefix'] = providers.brew_completions(directory, evidence)
+                                provider_evidence[directory] = evidence
+                                completion_inventories[directory] = 'homebrew-site-functions'
+                            else:
+                                completion_inventories[directory] = sources.completion_inventory(home, directory)[0]
+                        except (OSError, ValueError):
+                            completion_inventories[directory] = None
+                    if completion_inventories[directory] is None:
+                        file.setdefault('environment_exclusions', set()).add('unqualified_completion')
+                        continue
+                    row['details']['completion_files'] = completion_inventories[directory]
                 if kind == 'setting' and file.get('setting_runtime_graph'):
                     row['details']['placement'] = dict(graph=file['setting_runtime_graph'],
                         slot=bisect_left(file['setting_operations'], bounds[0]))
@@ -662,7 +728,24 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
     except state.Invalid as exc:
         raise Invalid('resource_limit' if str(exc) == 'shell_state_resource_limit' else 'observation_failed') from None
     check()
-    return Observation(snapshot, files, issues, loads, root_paths, dependencies)
+    return Observation(snapshot, files, issues, loads, root_paths, dependencies, provider_evidence)
+
+
+def _completion_spans(raw, bounds):
+    """Join only complete foreground statements in the closed initialization grammar."""
+    result = []
+    index = 0
+    while index < len(bounds):
+        first, last = bounds[index]
+        if raw[first:last].startswith((b'fpath', b'autoload')):
+            for end in reversed(range(index + 1, min(index + 3, len(bounds)))):
+                stop = bounds[end][1]
+                if stop - first < 4096 and state.environment.COMPLETION_SETUP.fullmatch(state.utf8(raw[first:stop])):
+                    last, index = stop, end
+                    break
+        result.append((first, last))
+        index += 1
+    return result
 
 
 def _bounded_operations(file):
@@ -817,6 +900,8 @@ def _setting_layouts(files, loads):
 
 
 def _setting_command(intent):
+    if intent['group'] == 'completion':
+        return 'autoload' if intent['value'] == 'init' else 'zstyle'
     if intent['group'] == 'options':
         return 'setopt' if intent['value'] else 'unsetopt'
     if intent['group'] == 'keymaps':
@@ -847,7 +932,8 @@ def _setting_sites(file):
                 commands = {_setting_command(intent)}
                 effect, keys = 'declaration', {name}
             elif kind == 'initializer':
-                commands, effect, keys = set(), 'runtime', set()
+                canonical = intent.get('environment_contract') and intent['variant'].endswith(' environment-v1')
+                commands, effect, keys = set(), 'dependency' if canonical else 'runtime', set()
             else:
                 members = intent.get('members', [dict(declaration=intent)])
                 commands = {m['declaration']['form'] for m in members} - {'assignment'}
@@ -856,7 +942,7 @@ def _setting_sites(file):
         yield site, commands, effect, keys
 
 
-def setting_issue(row, observed, *, adding=False, exact_sources=(), placement_matches=False):
+def setting_issue(row, observed, *, capturing=False, adding=False, exact_sources=(), placement_matches=False):
     """Qualify an explicit declaration on each observed route, without evaluating startup."""
     visits = {v['id']: v for v in observed._loads}
     points = {}
@@ -868,7 +954,7 @@ def setting_issue(row, observed, *, adding=False, exact_sources=(), placement_ma
         points[context] = state.load_position(visits, key, row['details']['span'][0])
     key = row['key']
     group = row['details']['intent']['group']
-    if group == 'keymaps' and not points.keys() <= {'interactive', 'interactive-login'}:
+    if group in ('keymaps', 'completion') and not points.keys() <= {'interactive', 'interactive-login'}:
         return 'source_prerequisite'
     active = {}
     for visit in visits.values():
@@ -891,6 +977,60 @@ def setting_issue(row, observed, *, adding=False, exact_sources=(), placement_ma
     shadowed = {name for f in files for name in f['names'] + f['alias_names']}
     if _setting_command(row['details']['intent']) in shadowed:
         return 'source_prerequisite'
+    if group == 'completion':
+        if shadowed & {'autoload', 'compinit', 'compaudit', 'compdump', 'compinstall', 'compdef', 'zstyle',
+                       'builtin', 'emulate', 'eval', 'typeset', 'unfunction', 'bindkey', 'zmodload'}:
+            return 'source_prerequisite'
+        brew_sites = [site for f in files for site in f.get('completion_shellenv', ())]
+        if not capturing and any(adding or not launcher.startswith('/')
+                                 for f in files for launcher in f.get('completion_conversion', ())):
+            return 'dependency_prerequisite'
+        if len(brew_sites) > 1 or brew_sites and shadowed & {'export', 'fpath', 'brew', 'command'}:
+            return 'source_prerequisite'
+        initializers = [(f, site) for f in files for kind, name, intent, site in f.get('environment', ())
+                        if kind == 'setting' and name == 'COMPLETION_INIT']
+        if len(initializers) != 1:
+            return 'dependency_prerequisite'
+        owner, site = initializers[0]
+        intent = next(ir for kind, name, ir, bounds in owner['environment'] if bounds == site and name == 'COMPLETION_INIT')
+        if intent.get('directory') == state.environment.BREW_PREFIX_COMPLETIONS:
+            prefix = observed._providers.get(intent['directory'], {}).get('resolved_prefix')
+            bindings = [(f, ir, bounds) for f in files for kind, name, ir, bounds in f.get('environment', ())
+                        if 'HOMEBREW_PREFIX' in state.environment.parameter_uses(name, ir)[0]]
+            if len(bindings) != 1 or not prefix:
+                return 'dependency_prerequisite'
+            scope, declaration, bounds = bindings[0]
+            if (declaration.get('form') not in ('assignment', 'export') or declaration.get('operator') != '=' or
+                    declaration.get('guard') or declaration.get('flags') or declaration.get('words') != [[['literal', prefix]]] or
+                    any(f.get('completion_shellenv') for f in files)):
+                return 'dependency_prerequisite'
+            for visit in active[owner['source']['id']]:
+                if not any(v['context'] == visit['context'] and v['condition'] != 'conditional' and
+                           state.load_position(visits, v['id'], bounds[0]) < state.load_position(visits, visit['id'], site[0])
+                           for v in active[scope['source']['id']]):
+                    return 'dependency_prerequisite'
+        if key != 'COMPLETION_INIT' and not all(
+                any(v['context'] == context and state.load_position(visits, v['id'], site[0]) < point
+                    for v in active[owner['source']['id']]) for context, point in points.items()):
+            return 'dependency_prerequisite'
+        for file in files:
+            if _bounded_operations(file) is None or file.get('environment_exclusions', set()) & {'unqualified_completion'}:
+                return 'source_prerequisite'
+            for kind, name, intent, span in file.get('environment', ()):
+                if tuple(span) in file.get('completion_shellenv', ()):
+                    continue
+                writes, _ = state.environment.parameter_uses(name, intent)
+                if brew_sites and any(n.startswith(('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME')) for n in writes):
+                    return 'dependency_prerequisite'
+                if (row['details'].get('completion_policy') and kind == 'path-operation' and
+                        not intent.get('guard') and not intent.get('members') and
+                        all(any(v['context'] == after['context'] and
+                                state.load_position(visits, v['id'], site[0]) < state.load_position(visits, after['id'], span[0])
+                                for v in active[owner['source']['id']]) for after in active[file['source']['id']])):
+                    continue
+                if kind == 'initializer' or any(n.startswith(('_', 'comp', 'ZSH_')) or
+                        n in {'HOME', 'ZDOTDIR', 'FPATH', 'fpath', 'PATH', 'path', 'CDPATH'} for n in writes):
+                    return 'dependency_prerequisite'
     unbound_runtime = any(effect == 'runtime' and site not in f.get('setting_source_edges', ())
                           and site not in f.get('setting_source_bindings', ())
                           for f in files for site, _, effect, _ in f.get('setting_sites', ()))
@@ -912,9 +1052,16 @@ def setting_issue(row, observed, *, adding=False, exact_sources=(), placement_ma
                 if commands & shadowed or (effect == 'runtime' and unbound_runtime):
                     return 'source_prerequisite'
                 continue
+            if group == 'completion' and site in file.get('completion_shellenv', ()):
+                if effect == 'runtime' and adding and not (placement_matches or source in exact_sources and row['source'] in exact_sources):
+                    return 'source_prerequisite'
+                if any(state.load_position(visits, visit['id'], site[0]) >= points[visit['context']]
+                       for visit in active[source]):
+                    return 'source_prerequisite'
+                continue
             if effect in ('declaration', 'dependency'):
                 continue
-            if effect != 'runtime' or key == 'HISTFILE':
+            if effect != 'runtime' or key == 'HISTFILE' or group == 'completion':
                 return 'source_prerequisite'
             text = state.utf8(file['raw'][slice(*site)])
             lookups = state.environment.setting_invocation_commands(text)

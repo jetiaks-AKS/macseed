@@ -52,7 +52,7 @@ zsh_snapshot_validate() {
     total="${total//[[:space:]]/}"
     [[ "$total" =~ ^[0-9]+$ && $total -le 1048576 ]] || return 2
 
-    if [[ "$(head -n 1 "$file")" == MBT-SHELL-STATE-[123] ]]; then
+    if [[ "$(head -n 1 "$file")" == MBT-SHELL-STATE-[1234] ]]; then
         ZSH_SNAPSHOT_FORMAT=functions
         zsh_selected_state validate "$file" || return 2
         ZSH_SNAPSHOT_STATUS=eligible

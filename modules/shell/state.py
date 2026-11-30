@@ -12,7 +12,7 @@ from typing import List, Literal, Optional, TypedDict, Union
 MAGIC = b'MBT-SHELL-STATE-1\n'
 MAGIC2 = b'MBT-SHELL-STATE-2\n'
 MAGIC3 = b'MBT-SHELL-STATE-3\n'
-MAGICS = (MAGIC, MAGIC2, MAGIC3)
+MAGICS = (MAGIC, MAGIC2, MAGIC3, b'MBT-SHELL-STATE-4\n')
 _environment_spec = importlib.util.spec_from_file_location('shell_environment', Path(__file__).with_name('environment.py'))
 environment = importlib.util.module_from_spec(_environment_spec)
 _environment_spec.loader.exec_module(environment)
@@ -183,6 +183,16 @@ def item_identity(row):
     if row['kind'] not in environment.KINDS:
         return identity(row['kind'], row['key'])
     details = row['details']
+    policy = type(details) is dict and 'completion_policy' in details
+    if policy:
+        require(row['kind'] == 'setting' and type(details.get('intent')) is dict and details['intent'].get('group') == 'completion' and
+                details['completion_policy'] == 'provider-v1', 'reference_invalid')
+        details = {k: v for k, v in details.items() if k != 'completion_policy'}
+    if type(details) is dict and 'completion_files' in details:
+        require(row['kind'] == 'setting' and row['key'] == 'COMPLETION_INIT' and
+                type(details['completion_files']) is str and (HEX.fullmatch(details['completion_files']) or
+                policy and details['completion_files'] == 'homebrew-site-functions'), 'reference_invalid')
+        details = {k: v for k, v in details.items() if k != 'completion_files'}
     if row['kind'] == 'setting' and type(details) is dict and 'placement' in details:
         keys(details, 'span ordinal intent placement')
         placement = details['placement']
@@ -320,6 +330,10 @@ def _indexed(rows):
 
 def _contracts(items, dependencies, *, selection_evidence=False):
     kinds = {row['kind'] for row in items} | {row['target']['kind'] for row in dependencies}
+    if any(row['kind'] == 'initializer' and row['details']['intent'].get('environment_contract') for row in items):
+        kinds.add('homebrew-environment')
+    if any('completion_policy' in row['details'] for row in items):
+        kinds.add('homebrew-completion')
     if selection_evidence:
         kinds.add('selection-evidence')
     return {kind: 1 for kind in sorted(kinds)}
@@ -336,11 +350,11 @@ def manifest_keys(value):
 
 def _validate(value, payloads):
     manifest_keys(value)
-    require(type(value['schema']) is int and value['schema'] in (1, 2, 3) and
+    require(type(value['schema']) is int and value['schema'] in (1, 2, 3, 4) and
             value['semantic_profile'] == f"shell-semantics-{value['schema']}" and value['resource_profile'] == RESOURCES,
             'unsupported_contract')
     contracts = value['required_contracts']
-    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence',) if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
+    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence', 'homebrew-completion', 'homebrew-environment') if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
             'unsupported_contract')
     sources = _rows(value, 'sources', MAX_SOURCES + legacy().MAX_FILES)
     loads = _rows(value, 'loads', MAX_LOADS)
@@ -351,8 +365,10 @@ def _validate(value, payloads):
     for row in sources:
         keys(row, 'id path role size sha256')
         require(row['role'] in ('zsh', 'script'), 'unsupported_contract')
-        if value['schema'] == 3:
+        if value['schema'] >= 3:
             require(type(row['path']) is str and not legacy().sources.history_path(row['path']), 'content_invalid')
+        if value['schema'] == 4:
+            require(not legacy().sources.completion_cache(row['path']), 'content_invalid')
         require(row['id'] == source_identity(row['path']), 'identity_invalid')
         require(row['path'].casefold() not in source_paths, 'ambiguous_record')
         source_paths.add(row['path'].casefold())
@@ -471,12 +487,20 @@ def _validate(value, payloads):
                 family = (row['source'], row['kind'], row['key'])
                 environment_order.setdefault(family, []).append((first, details['ordinal']))
                 try:
-                    kind, name, intent = environment.classify(text, settings=value['schema'] == 3)
+                    kind, name, intent = environment.classify(text, settings=value['schema'] >= 3, completion=value['schema'] == 4,
+                        brew_environment='homebrew-environment' in contracts)
                 except environment.Excluded:
                     raise Invalid('content_invalid') from None
                 require(row['kind'] == kind and row['key'] == name and
                         json.dumps(details['intent'], sort_keys=True) == json.dumps(intent, sort_keys=True),
                         'content_invalid')
+                require(('completion_files' in details) == bool(kind == 'setting' and
+                        intent['group'] == 'completion' and intent.get('directory')), 'reference_invalid')
+                if intent.get('directory') == environment.BREW_PREFIX_COMPLETIONS:
+                    require('completion_policy' in details, 'unsupported_contract')
+                if 'completion_policy' in details and 'completion_files' in details:
+                    require((details['completion_files'] == 'homebrew-site-functions') ==
+                            (not intent['directory'].startswith('~/')), 'reference_invalid')
             elif row['kind'] == 'alias':
                 aliases += 1
                 require(details['mode'] == 'ordinary', 'unsupported_contract')
@@ -534,7 +558,7 @@ def _validate(value, payloads):
         for key, receipt in witnesses.items():
             require(re.fullmatch(r'shell-(?:variable|path-operation|initializer|setting|alias|function):[0-9a-f]{64}', key)
                     and key not in item_map, 'reference_invalid')
-            require(value['schema'] == 3 or not key.startswith('shell-setting:'), 'unsupported_contract')
+            require(value['schema'] >= 3 or not key.startswith('shell-setting:'), 'unsupported_contract')
             keys(receipt, 'unit sha256 size offset family ordinal visits')
             visits = _rows(receipt, 'visits', MAX_LOADS)
             require(visits, 'reference_invalid')
@@ -597,6 +621,9 @@ def _validate(value, payloads):
                 require(bounds[0] <= site[0] < site[1] <= bounds[1], 'reference_invalid')
         orders.append(_dependency_order(row))
     require(orders == sorted(set(orders)), 'ambiguous_record')
+    policies = {r['details'].get('completion_policy') for r in items if r['kind'] == 'setting' and
+                r['details']['intent']['group'] == 'completion'}
+    require(len(policies) <= 1, 'unsupported_contract')
     require(value['schema'] == declaration_schema(items), 'unsupported_contract')
     require(contracts == _contracts(items, dependencies, selection_evidence='selection_evidence' in value), 'unsupported_contract')
 
@@ -651,6 +678,8 @@ def with_scripts(value, scripts):
 
 
 def declaration_schema(items):
+    if any(row['kind'] == 'setting' and row['details']['intent']['group'] == 'completion' for row in items):
+        return 4
     if any(row['kind'] == 'setting' for row in items):
         return 3
     return 2 if any(row['kind'] in environment.VARIABLE_KINDS for row in items) else 1
@@ -724,6 +753,8 @@ def declaration_receipt(row, raw, loads):
     routes = [[[visit[k] for k in ('source', 'context', 'entry', 'condition')] for visit in route]
               for route in declaration_routes(row, loads)]
     evidence = [row['kind'], row['key'], row['source'], routes, digest(raw)]
+    if 'completion_files' in row['details']:
+        evidence.append(row['details']['completion_files'])
     return digest(json.dumps(evidence, separators=(',', ':')).encode())
 
 

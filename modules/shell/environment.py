@@ -320,17 +320,90 @@ def classify_setting(text):
     return None
 
 
-def classify(text, *, settings=False):
+COMPLETION_DIR = r'(?:\.zsh/completions|\.config/zsh/completions|\.local/share/zsh/(?:completions|site-functions))'
+BREW_COMPLETIONS = r'/(?:opt/homebrew|usr/local)/share/zsh/site-functions'
+COMPLETION_PATH = (r'(?:~/' + COMPLETION_DIR + r'|"\$(?:HOME|\{HOME\})/' + COMPLETION_DIR +
+                   r'"|\$(?:HOME|\{HOME\})/' + COMPLETION_DIR + r'|' + BREW_COMPLETIONS + r'|"' + BREW_COMPLETIONS + r'")')
+BREW_PREFIX_COMPLETIONS = '$HOMEBREW_PREFIX/share/zsh/site-functions'
+COMPLETION_PATH = (r'(?:' + COMPLETION_PATH + r'|"\$(?:HOMEBREW_PREFIX|\{HOMEBREW_PREFIX\})/share/zsh/site-functions")')
+RETAIN_FPATH = r'(?:\$fpath|"\$\{fpath\[@\]\}")'
+COMPLETION_SETUP = re.compile(
+    r'(?:(?:fpath=\([ \t]*(?P<prepend>' + COMPLETION_PATH + r')[ \t]+' + RETAIN_FPATH + r'[ \t]*\)|'
+    r'fpath\+=\([ \t]*(?P<append>' + COMPLETION_PATH + r')[ \t]*\)|'
+    r'fpath=\([ \t]*' + RETAIN_FPATH + r'[ \t]+(?P<suffix>' + COMPLETION_PATH + r')[ \t]*\))[ \t]*\n[ \t]*)?'
+    r'autoload[ \t]+(?P<flags>-Uz|-zU|-U)[ \t]+compinit(?:[ \t]*\n[ \t]*|[ \t]*;[ \t]*|[ \t]+&&[ \t]+)'
+    r'compinit(?:[ \t]+(?P<option>-D|-i))?')
+COMPLETION_STYLES = {'menu': ('select', 'yes', 'no'),
+                     'group-name': ("''", '""'), 'verbose': ('yes', 'no', 'true', 'false'),
+                     'list-colors': ("''", '""'), 'matcher-list': ("'m:{a-z}={A-Z}'", "'m:{a-zA-Z}={A-Za-z}'")}
+
+
+def classify_completion(text):
+    setup = COMPLETION_SETUP.fullmatch(text)
+    if setup:
+        path = setup['prepend'] or setup['append'] or setup['suffix']
+        if path:
+            path = path.strip('"')
+            if path.startswith(('$HOMEBREW_PREFIX/', '${HOMEBREW_PREFIX}/')):
+                path = BREW_PREFIX_COMPLETIONS
+            elif not path.startswith('/'):
+                path = '~/' + path.split('/', 1)[1]
+        return 'setting', 'COMPLETION_INIT', dict(group='completion', guard=None, value='init',
+            directory=path, position=('prepend' if setup['prepend'] else 'append') if path else None,
+            autoload=setup['flags'], option=setup['option'])
+    style = re.fullmatch(r'''zstyle[ \t]+(?:':completion:\*'|":completion:\*")[ \t]+([a-z-]+)[ \t]+(.+)''', text)
+    if style and style[2] in COMPLETION_STYLES.get(style[1], ()):
+        return 'setting', 'COMPLETION_' + style[1].upper().replace('-', '_'), dict(
+            group='completion', guard=None, value=style[1], argument=style[2].strip('\'"'))
+    return None
+
+
+def brew_environment_block(prefix, guard=None):
+    """Canonical Zsh statements for the target-local environment contract."""
+    if not re.fullmatch(r'/(?:[A-Za-z0-9_+.-]+/){0,8}[A-Za-z0-9_+.-]+', prefix) or any(
+            part in ('.', '..') for part in prefix.split('/')):
+        raise Excluded('unsupported_provider_prefix')
+    if guard not in (None, 'interactive', 'login'):
+        raise Excluded('unsupported_provider_environment')
+    condition = f'[[ -o {guard} ]] && ' if guard else ''
+    repository = prefix + '/Homebrew' if prefix == '/usr/local' else prefix
+    return '\n'.join((
+        f'if {condition}[[ "${{path[1]-}}" != "{prefix}/bin" || "${{path[2]-}}" != "{prefix}/sbin" ]]; then',
+        f'  builtin export HOMEBREW_PREFIX="{prefix}" HOMEBREW_CELLAR="{prefix}/Cellar" HOMEBREW_REPOSITORY="{repository}"',
+        f'  builtin export PATH="{prefix}/bin:{prefix}/sbin${{PATH:+:$PATH}}"',
+        f'  fpath=("{prefix}/share/zsh/site-functions" "${{fpath[@]}}")',
+        '  builtin export FPATH',
+        f'  builtin export MANPATH="{prefix}/share/man:${{MANPATH-}}"',
+        f'  builtin export INFOPATH="{prefix}/share/info:${{INFOPATH-}}"',
+        'fi'))
+
+
+def classify(text, *, settings=False, completion=False, brew_environment=False):
     """Return (kind, binding, intent) for one complete parser-bounded outer sublist."""
     if len(text.encode()) > 4096:
         raise Excluded('resource_limit')
     if PRIVATE.search(text):
         raise Excluded('restricted_content')
+    if brew_environment and text.startswith('if [['):
+        head = re.match(r'if (?:\[\[ -o (interactive|login) \]\] && )?\[\[ "\$\{path\[1\]-\}" != "([^"]+)/bin"', text)
+        if head:
+            if text != brew_environment_block(head[2], head[1]):
+                raise Excluded('unsupported_provider_environment')
+            return 'initializer', 'Homebrew', dict(provider='Homebrew', variant=head[2] + '/bin/brew environment-v1',
+                                                  guard=head[1], environment_contract=1)
     if settings:
+        if completion:
+            unit = classify_completion(text)
+            if unit:
+                return unit
         setting = classify_setting(text)
         if setting:
             return setting
     kind, name, intent = classify_declaration(text)
+    if brew_environment and kind == 'initializer' and name == 'Homebrew':
+        intent['environment_contract'] = 1
+    if completion and kind != 'initializer' and parameter_uses(name, intent)[0] & {'fpath', 'FPATH'}:
+        raise Excluded('unqualified_completion')
     if settings and kind != 'initializer':
         writes, reads = parameter_uses(name, intent)
         if (writes | reads) & HISTORY:
@@ -428,12 +501,22 @@ def classify_declaration(text):
 
 def parameter_uses(name, intent):
     if 'group' in intent:
+        if intent['group'] == 'completion' and name != 'COMPLETION_INIT':
+            return {'setting:' + name}, {'setting:COMPLETION_INIT'}
+        if intent['group'] == 'completion':
+            inputs = {'FPATH'}
+            if intent.get('directory') == BREW_PREFIX_COMPLETIONS:
+                inputs.add('HOMEBREW_PREFIX')
+            return {'setting:' + name}, inputs
         if intent['group'] == 'history':
             return {name}, {'HOME'} if name == 'HISTFILE' else set()
         return {'setting:' + name}, set()
     if 'provider' in intent:
         # Only the source operand is lexical input. A provider's runtime effects
         # and the contents of its script remain unknown.
+        if intent.get('environment_contract'):
+            return {'HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY', 'path', 'PATH', 'fpath',
+                    'FPATH', 'MANPATH', 'INFOPATH'}, {'PATH', 'path', 'fpath', 'MANPATH', 'INFOPATH'}
         if intent['provider'] == 'nvm':
             return set(), {'NVM_DIR'}
         return set(), {'HOME'} if intent['variant'] in SOURCED else set()
@@ -460,7 +543,17 @@ def parameter_uses(name, intent):
 def presentation(row, contexts, source):
     kind, name, ir = row['kind'], row['key'], row['details']['intent']
     if kind == 'setting':
-        if ir['group'] == 'options':
+        if ir['group'] == 'completion':
+            if name == 'COMPLETION_INIT':
+                label = 'Completion — Initialize' + (' with search directory' if ir['directory'] else '')
+                detail = ('Restores the search directory and initialization in order. The destination needs the same completion files. Files and caches are excluded.'
+                          if ir['directory'] else 'Restores autoload and compinit together. Completion caches are excluded.')
+                if ir['directory'] and not ir['directory'].startswith('~/') and row['details'].get('completion_policy'):
+                    detail = 'Restores the search directory and initialization in order. Requires qualified Homebrew completions on the destination.'
+            else:
+                label = 'Completion — ' + ir['value'] + ' ' + (ir['argument'] or "''")
+                detail = 'Restores the saved completion style in its interactive startup context.'
+        elif ir['group'] == 'options':
             label = name + (' — Enabled' if ir['value'] else ' — Disabled')
             detail = 'Preserves the saved Zsh option in its startup context.'
         elif ir['group'] == 'history':
@@ -472,6 +565,9 @@ def presentation(row, contexts, source):
     elif kind == 'initializer':
         label = name + ' — Initialize shell environment'
         detail = 'Configures ' + name + ' for new shell sessions. It must be available on the destination Mac.'
+        if ir.get('environment_contract'):
+            label = 'Homebrew — Shell environment'
+            detail = 'Restores Homebrew paths with Zsh declarations, without using eval.'
         if name == 'nvm' and not ir['variant'].endswith(' --no-use'):
             detail = 'Saves automatic Node activation. Rebuild cannot yet qualify its project and executable dependencies.'
     elif kind == 'variable':
@@ -525,6 +621,8 @@ def presentation(row, contexts, source):
                   'login': ' · at login'}[ir['guard']]
     origin = source if source in ('.zshenv', '.zprofile', '.zshrc', '.zlogin') else 'a sourced configuration file'
     result = dict(label=label, explanation=detail, context=scope, origin=origin, capture_only=False)
+    if ir.get('environment_contract'):
+        result['homebrew_environment'] = True
     if kind == 'setting':
         result['setting_group'] = ir['group']
     return result
@@ -552,7 +650,17 @@ def requirement_labels(snapshot):
 
 
 def scope_explanations(codes):
-    return ['Some Shell configuration could not be captured.'] if codes else []
+    descriptions = {
+        'external_initializer': 'Unsupported Shell initializers are outside the saved scope.',
+        'restricted_content': 'Declarations containing potentially private content were excluded.',
+        'unqualified_completion': 'Some Zsh completion configuration could not be qualified. Completion files and caches are not included.',
+        'unqualified_source': 'Some Shell source relationships could not be inspected safely.',
+        'tool_observation_prerequisite': 'A Shell initializer lacks a qualified local provider.',
+    }
+    messages = [message for code, message in descriptions.items() if code in codes]
+    if set(codes) - descriptions.keys():
+        messages.append('Other declarations outside the supported Shell scope were excluded.')
+    return messages
 
 
 def legacy_safe(raw):

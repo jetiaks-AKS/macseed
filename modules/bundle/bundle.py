@@ -230,7 +230,10 @@ def shell_load(path):
 def validate_shell(files):
     typed = typed_shell(files)
     if typed is not None:
-        return {'shell-state': typed._value['schema']}
+        features = {'shell-state': typed._value['schema']}
+        if 'homebrew-environment' in typed._value['required_contracts']:
+            features['homebrew-environment'] = 1
+        return features
     raw = files.get('generated/shell/zshrc.snapshot')
     if raw is None:
         return {}
@@ -835,14 +838,14 @@ def validate_archive(path, with_provenance=False):
         expected.add('generated/workspace/topology.json')
     required_features = manifest.get('required_features', {})
     supported_versions = {key: (1,) for key in WORKSPACE_EXTENSIONS.values()}
-    supported_versions.update({'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3)})
+    supported_versions.update({'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4)})
     if (not isinstance(required_features, dict) or
             any(type(value) is not int or value not in supported_versions.get(key, ())
                 for key, value in required_features.items())):
         raise Unsupported('unsupported Bundle capabilities')
     if required_features.get('shell-aliases') == 5:
         expected.update(name for name in files if script_member(name))
-    if required_features.get('shell-state') in (1, 2, 3):
+    if required_features.get('shell-state') in (1, 2, 3, 4):
         typed = typed_shell(files)
         if typed is None:
             raise Invalid('missing typed Shell snapshot')

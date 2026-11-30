@@ -219,6 +219,93 @@ nested load or opaque library body prevents selection on the affected route.
 Earlier Bundles remain readable. A missing setting can cross a symbolic source
 only with the dependency evidence from a fresh Capture.
 
+### Native Zsh Completion (B6B.1)
+
+Completion uses the B6A Settings item identity, explicit plaintext selection,
+startup routes, candidate reparse and protected publication. A selected Completion
+item requires typed Shell state v4. Selection containing only earlier item kinds
+still emits the applicable v1, v2 or v3 format.
+
+| Selectable requirement | Accepted declarations on a qualified interactive route |
+|---|---|
+| Initialize completion | A standalone `autoload -Uz compinit` (also `-zU` or `-U`) followed by `compinit`, `compinit -i` or `compinit -D`. A newline, semicolon or `&&` may join the two commands. |
+| Initialize with a search directory | An immediately preceding `fpath=(DIR $fpath)`, `fpath=($fpath DIR)` or `fpath+=(DIR)` belongs to the initialization item. The splice can also be `"${fpath[@]}"`. The saved bytes preserve prepend/append order. Variables & PATH does not select this directory separately. |
+| Completion style | A separate static `zstyle ':completion:*'` declaration after the qualified initialization. Also accepts a double-quoted context. Supported styles are `menu` (select/yes/no), `verbose` (yes/no/true/false), empty `group-name` or `list-colors`, and the literal case-folding `matcher-list` values `m:{a-z}={A-Z}` and `m:{a-zA-Z}={A-Za-z}` in single quotes. |
+
+HOME directories can be `~/.zsh/completions`, `~/.config/zsh/completions`,
+`~/.local/share/zsh/completions` or `~/.local/share/zsh/site-functions`.
+They also accept `$HOME` and `${HOME}`. The protected reader requires a nonempty
+user-owned tree, at most 128 regular functions with simple `#compdef` headers,
+256 KiB per file and 4 MiB total. Restore requires the saved names and bytes.
+
+Homebrew directories can use a conventional absolute prefix or the quoted
+`"$HOMEBREW_PREFIX/share/zsh/site-functions"` form (including braced expansion).
+An absolute fpath operand retains its spelling and requires that location on the target.
+For the variable form a unique preceding unconditional literal assignment must
+bind the independently qualified prefix on every interactive route. A login-only
+binding cannot cover an interactive non-login shell. Command substitution such
+as `$(brew --prefix)` remains outside the grammar.
+
+New Homebrew directory evidence requires the private `homebrew-completion:1`
+contract inside Shell state v4. Core checks the local prefix, repository and
+launcher relationships, the architecture for conventional prefixes, and the
+installed `_brew` link to the repository completion with a `#compdef brew`
+registration. Other simple command completions can be regular files or direct
+links to the same named completion in a protected keg. Unrelated files such
+as `git-prompt.sh` do not participate. Core rejects competing initialization
+helpers, compiled completion overrides, external links and unqualified registrations.
+The scan is bounded to 1,024 entries, 1 MiB per function and 16 MiB total.
+
+Ancestors must be root- or user-owned with protected ACLs. The existing installation
+policy accepts group write only for wheel or admin. The function directory and its
+immediate parent must additionally exclude group and other write, as must the
+admitted function files. Core never bypasses native compaudit. These checks qualify
+the specified directory; other runtime fpath entries are outside the evidence.
+
+The saved requirement is a qualified search directory providing Homebrew completion.
+Formula upgrades can change function names or bytes between Capture and Restore.
+Each Preview binds the current target files, links and metadata through Execute.
+Earlier v4 directory digests retain their original protected reader and exact
+content requirement. Older readers reject the new required contract. Core never
+creates substitute directories, transfers functions or transfers a completion dump.
+
+Each style depends on a preceding initializer. A canonical Homebrew environment
+block can precede initialization. With the declarative contract, an existing
+completion declaration can match after a qualified absolute shellenv invocation
+with verified placement. Inserting a missing completion declaration on that
+route still requires the canonical block. Historical recipes retain their own
+execution evidence. The possible completion directory must qualify even in
+the idempotent case. An unrelated static variable or a bounded PATH operation after
+initialization can coexist. An earlier PATH change, opaque evaluation, shadowing,
+duplicate setup or uncertain placement blocks recovery. Verify and Check describe
+declarations. Actual command completion depends on interactive startup. Custom dump
+paths, `compinit -u/-C` and dynamic styles remain outside the contract. Restoring
+a missing initializer that could load or regenerate an existing default dump
+requires manual resolution.
+
+Shell state v4 saves one digest over the user directory's filenames and content
+hashes. The Bundle contains the selected declarations. It has no file payloads or
+individual selection IDs for the functions in that directory. Scripts v5 rejects
+an extensionless `#compdef` function, including a regular mode-0600 file.
+
+Automatic transfer of user-owned completion files is deferred until external
+user feedback justifies implementation. A fresh `compinit -D` uses `fpath` order
+when two directories provide the same function basename. In an isolated example,
+the later directory supplied `_seedtool` for `unrelatedfixture`. Adding a new
+`_seedtool` with the static header `#compdef seedtool` to the earlier directory
+removed the registration for `unrelatedfixture` on the next startup. Both files
+remained intact. The v4 directory check qualified the earlier directory in both
+states. Its evidence covers only the named directory.
+
+File recovery needs a separate activation contract. Preview must identify
+registration conflicts in the supported target lookup order and bind that
+evidence through Execute, including when initialization already matches.
+Per-file approval must identify the file being made available to Zsh. A selected
+initializer may depend on files the user left unselected. Publishing it requires
+fresh evidence that the selected writes and existing files together satisfy the
+saved directory prerequisite. Historical declaration and Scripts approvals retain
+their original scope.
+
 ### Structural parser foundation
 
 Core has a bundled, read-only native Zsh parser foundation under
@@ -336,16 +423,64 @@ Across files Core publishes missing producers before their consumers and blocks
 cyclic file-publication dependencies. Changed evidence invalidates preparation. Result and Check retain
 the failed requirements individually.
 
-The provider contract is finite. Core reads independently identified target files
-without running a provider. Homebrew shellenv accepts an omitted or explicit Zsh
-argument. The reviewed Homebrew launcher, dispatcher, shellenv and release-specific helper hashes cover
+### Homebrew installation and shellenv qualification
+
+Shell uses one local installation check for declarative environment recovery,
+completion directories and historical executable-backed initialization.
+It checks the independently identified prefix,
+repository tree, executable, link relationships, ownership and ACLs.
+Version strings do not establish any of these facts. The native Setup probe
+uses the standard architecture/prefix layout. Package and cask operations use
+their public CLI capabilities and their own lifecycle and authorization rules.
+
+Homebrew documents PATH, MANPATH, INFOPATH and prefix/Cellar/repository exports.
+With bin and sbin already leading PATH, its output can be empty. Zsh implementations
+may also prepend site-functions to fpath. An empty result alone cannot establish
+the full effect, and a populated result cannot establish the behavior of a future
+interactive invocation. [Homebrew shellenv](https://docs.brew.sh/Manpage#shellenv-shell-)
+
+Macseed's external observation runner bounds output, time and descendant cleanup.
+It grants ordinary filesystem access to the program. A probe of an unknown shellenv
+could therefore write files. Shell qualification neither launches that probe nor
+evaluates provider output. Qualifying an installed search directory grants no
+authority to insert a future `eval` into a startup file.
+
+New Native captures offer **Homebrew — Shell environment** for a
+recognized `eval "$(brew shellenv)"` initializer, including a supported absolute
+invocation, explicit `zsh` argument or supported login/interactive guard.
+Selecting the item authorizes the `homebrew-environment:1` recipe. Core requires
+one independently discovered target installation, its protected sh/bash launcher
+and repository layout, the protected bin, sbin, Cellar, man and info directories, and
+qualified native site-functions. A custom prefix requires root-owned paths.d
+enrollment. Unqualified brew.env overrides block recovery.
+
+Capture checks an absolute source invocation against the enrolled source installation.
+Restore resolves its own prefix, including when an enrolled custom installation
+moves between Macs, and writes a bounded Zsh block using that target prefix. When bin
+and sbin already lead PATH, it leaves all values alone. Otherwise it exports
+HOMEBREW_PREFIX, HOMEBREW_CELLAR and HOMEBREW_REPOSITORY, prepends bin and
+sbin to PATH and site-functions to fpath, exports FPATH, and prepends the man
+and info directories with a colon preserving inherited paths or default lookup.
+It retains the startup guard. Preview, Verify and independent Check recognize
+the captured original invocation when its absolute launcher matches the qualified
+local prefix and the declaration, startup route and dependencies conform. They
+also recognize the canonical target block. A bare executable lookup still requires
+review. Only the declarative block is eligible for publication. The recipe does not reproduce arbitrary provider output,
+invoke path_helper, run brew, or assert activation in the operator's shell.
+
+Compatible upgrades can change Homebrew versions, internal dispatcher or shellenv
+implementations, or package completion names without new release profiles. Target filesystem evidence is
+refreshed for each plan. Revisit the contract when supported layout, documented
+effects, or Zsh security requirements change.
+
+Historical Bundles and clients selecting the original executable recipe retain
+its exact-eval protections. The reviewed launcher, dispatcher, shellenv and helper hashes cover
 5.0.0, 7.0.11 and 7.0.15. Both 7.x profiles require the reviewed OS helper.
 The 7.0.11 dispatcher calls `id` before shellenv. Its reviewed launcher resets
 PATH with `/usr/bin` first. Core checks ownership and permissions along
 `/usr/bin/id` and verifies its Apple signature and `com.apple.id` identifier
 during each preparation.
-A custom prefix needs a root-owned target paths.d enrollment.
-Additional brew.env overrides require separate qualification.
+
 Homebrew formula launchers for pyenv (full or shims), mise, fnm and direnv require
 a core bottle receipt, matching architecture and protected installation chain.
 Native formula executables require reviewed bottle member hashes (fnm 1.39.0,
@@ -419,7 +554,9 @@ The magic is followed by one strict UTF-8 JSON object. Its exact fields are:
 No optional extension bags, saved `qualified`/`eligible` flags or target write
 permissions exist. Unknown fields, kinds, versions/profiles, duplicate JSON keys,
 non-integer numbers and malformed required contracts fail closed. Variables & PATH
-uses the [v2 contracts](#variables--path-capture-b5b). Settings uses the [v3 contract](#shell-settings-b6a). Changes to shared
+uses the [v2 contracts](#variables--path-capture-b5b). B6A Settings uses the
+[v3 contract](#shell-settings-b6a). [Completion](#native-zsh-completion-b6b1) adds v4.
+Changes to shared
 semantics or limits require an explicitly supported profile version.
 Kind contract `script: 1` versions the new descriptor, not the legacy transfer
 policy: its payload validation still uses Scripts v5.

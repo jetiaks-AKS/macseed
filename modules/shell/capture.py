@@ -36,7 +36,7 @@ def parser(root):
 
 
 class Observation:
-    def __init__(self, root, *, environment=False, settings=False):
+    def __init__(self, root, *, environment=False, settings=False, completion=False, brew_environment=False):
         self.snapshot = None
         self.binding = None
         self._source_paths = ()
@@ -45,7 +45,7 @@ class Observation:
         self.public = dict(status='unavailable', codes=[], restore_supported=True)
         try:
             helper = parser(root)
-            result = observe.observe(os.environ['HOME'], helper, aliases=True, independent=True, environment=environment, settings=settings)
+            result = observe.observe(os.environ['HOME'], helper, aliases=True, independent=True, environment=environment, settings=settings, completion=completion, brew_environment=brew_environment)
             self.public.update(status='observed' if any(r['kind'] in ('alias', 'function') for r in result.snapshot._value['items']) or not result.codes else 'unsupported',
                                codes=list(result.codes), uncertainties=list(result.uncertainties))
             loaded = {row['source'] for row in result._loads}
@@ -82,8 +82,7 @@ class Observation:
                             files={p: dict(status=f['status'], stamp=f['stamp'],
                                            sha256=state.digest(f['raw']) if f['raw'] is not None else None)
                                    for p, f in result._inputs.items()},
-                            loads=result._loads, uncertainties=result.uncertainties)
-            self.binding = state.digest(json.dumps(evidence, sort_keys=True, separators=(',', ':')).encode())
+                            loads=result._loads, uncertainties=result.uncertainties, providers=result._providers)
             if environment:
                 excluded = {reason for f in result._files.values() for reason in f.get('environment_exclusions', ())}
                 if set(result.codes).intersection({'unsafe_source', 'source_unresolved', 'startup_unresolved',
@@ -91,7 +90,7 @@ class Observation:
                     excluded.add('unqualified_source')
                 for row in result.snapshot._value['items']:
                     if row['kind'] == 'setting':
-                        reason = observe.setting_issue(row, result)
+                        reason = observe.setting_issue(row, result, capturing=True)
                         if not reason and row['key'] == 'HISTFILE':
                             try:
                                 observe.sources.history_destination(os.environ['HOME'], row['details']['intent']['value'])
@@ -99,7 +98,18 @@ class Observation:
                                 reason = 'unsafe_destination'
                         if reason:
                             self._excluded.add(row['id'])
-                            excluded.add('unqualified_setting')
+                            excluded.add('unqualified_completion' if row['details']['intent']['group'] == 'completion' else 'unqualified_setting')
+                    elif row['kind'] == 'initializer' and row['details']['intent'].get('environment_contract'):
+                        try:
+                            intent = row['details']['intent']
+                            facts = {}
+                            prefix = observe.providers.brew_environment_prefix(facts, os.environ['HOME'])
+                            if intent['variant'].split()[0] not in ('brew', prefix + '/bin/brew'):
+                                raise ValueError('foreign_prefix')
+                            evidence['providers']['homebrew-environment'] = facts
+                        except (ValueError, OSError):
+                            self._excluded.add(row['id'])
+                            excluded.add('tool_observation_prerequisite')
                     elif row['kind'] in state.environment.VARIABLE_KINDS:
                         writes, reads = state.environment.parameter_uses(row['key'], row['details']['intent'])
                         if (writes | reads) & state.environment.HISTORY:
@@ -111,6 +121,7 @@ class Observation:
                 self.environment['explanations'] = state.environment.scope_explanations(self.environment['exclusions'])
                 if not self.environment['available']:
                     self.environment['explanations'].append('Variables & PATH requires the updated bundled shell parser.')
+            self.binding = state.digest(json.dumps(evidence, sort_keys=True, separators=(',', ':')).encode())
             self.snapshot = result.snapshot
             self._source_paths = tuple(result._inputs)
         except (client.Invalid, observe.Invalid) as exc:

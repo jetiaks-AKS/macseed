@@ -108,6 +108,9 @@ need an authenticated signing root, rollback protection and revocation, alongsid
 the existing live file and freshness checks. Current builds ship reviewed profiles
 with Core and perform qualification offline. [GitHub immutable release attestations](https://docs.github.com/en/enterprise-cloud%40latest/code-security/concepts/supply-chain-security/immutable-releases)
 
+The observations above apply to the historical executable-backed recipe.
+New Native selections use the [version-independent declarative Homebrew contract](../toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification).
+
 ## Cross-domain partial selection on the QA Mac
 
 These three revisions passed production Bundle validation. The current

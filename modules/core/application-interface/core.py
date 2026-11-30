@@ -1649,10 +1649,14 @@ def dispatch(version, channel=None):
             parameters = value['parameters']
             expected = ({'external_identities'} if operation == 'capture_identity_inspect' else
                         {'selection'} if operation == 'capture_prepare' else {'selection', 'destination', 'expected_prepared_capture_id'})
-            optional = {'external_identities'} | ({'shell_script_selection', 'shell_script_policy', 'shell_script_paths', 'shell_environment', 'shell_plaintext_ids', 'shell_settings'} if operation != 'capture_identity_inspect' else set()) | ({'replacement_sha256', 'shell_script_ids'} if operation == 'capture_execute' else set())
+            optional = {'external_identities'} | ({'shell_script_selection', 'shell_script_policy', 'shell_script_paths', 'shell_environment', 'shell_plaintext_ids', 'shell_settings', 'shell_completion', 'homebrew_environment'} if operation != 'capture_identity_inspect' else set()) | ({'replacement_sha256', 'shell_script_ids'} if operation == 'capture_execute' else set())
             replacement = 'replacement_sha256' in parameters
             if 'shell_environment' in parameters and parameters['shell_environment'] is not True:
                 raise ValueError('invalid shell capability')
+            if 'homebrew_environment' in parameters and (parameters['homebrew_environment'] is not True or not parameters.get('shell_environment')):
+                raise ValueError('invalid Homebrew environment capability')
+            if 'shell_completion' in parameters and (parameters['shell_completion'] is not True or not parameters.get('shell_settings')):
+                raise ValueError('invalid Shell Completion capability')
             if 'shell_settings' in parameters and (parameters['shell_settings'] is not True or not parameters.get('shell_environment')):
                 raise ValueError('invalid Shell Settings capability')
             if 'shell_plaintext_ids' in parameters:
@@ -1854,6 +1858,8 @@ def dispatch(version, channel=None):
         }
         result['features']['shell_script_transfer'] = dict(version=5, policy='opaque-file-v5', legacy_policies=['opaque-file-v4'], inspection='capture_script_inspect', max_files=128, max_file_bytes=1048576, max_content_bytes=16777216, max_manifest_bytes=262144, request_manifest='shell-scripts-request.json')
         result['features']['secure_check'] = dict(version=1, inventory='secure_check_inventory', compare='secure_check_compare', selection_version=2, max_items=32, read_only=True)
+        result['features']['homebrew_environment'] = dict(version=1, required_feature={'homebrew-environment': 1}, restore_supported=True)
+        result['features']['shell_completion'] = dict(version=1, required_feature={'shell-state': 4}, restore_supported=True)
         result['features']['shell_settings'] = dict(version=1, required_feature={'shell-state': 3}, restore_supported=True)
         result['features']['shell_environment_capture'] = dict(version=2, restore_supported=True, explicit_plaintext=True)
         result['features']['shell_functions_capture'] = dict(version=1, required_feature={'shell-state': 1},

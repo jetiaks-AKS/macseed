@@ -27,8 +27,8 @@ RUSTUP = {
     'x86_64': {'9c331076f62b4d0edeae63d9d1c9442d5fe39b37b05025ec8d41c5ed35486496',
                'bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429'},
 }
-# Whole-file launcher/dispatcher/shellenv identities select their reviewed
-# additional sources and whether shellenv reaches the system id lookup.
+# Historical exact-eval recipes require evidence for the program they will run.
+# New declarative environment and directory contracts never consult this table.
 BREW_OS = (('utils/os.sh', 'c83eacf7b72cfffac02b87973622bb5b66f6d6ca6e9d80d27b922e5dc0318fa6'),)
 BREW_RELEASES = {
     ('8a25c9c7911374cec315b223c4fddbba6843b49f688a4f3b085567a677d368bc',
@@ -88,8 +88,12 @@ def _stamp(path, evidence, *, directory=False, executable=False):
     finally:
         os.close(fd)
     # Directory times change during unrelated and protected Shell publication.
-    evidence[str(path)] = [info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
-                           *([] if directory else [info.st_size, info.st_ctime_ns, info.st_mtime_ns])]
+    identity = [info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
+                *([] if directory else [info.st_size, info.st_ctime_ns, info.st_mtime_ns])]
+    previous = evidence.get(str(path))
+    if previous is not None and previous[:len(identity)] != identity:
+        raise Unqualified('tool_observation_prerequisite')
+    evidence[str(path)] = identity
     return info
 
 
@@ -210,9 +214,133 @@ def _prefixes(evidence):
     return list(dict.fromkeys(prefixes))
 
 
-def _installation(prefix, evidence):
+def brew_layout(prefix, evidence):
+    """Establish installed relationships without granting permission to execute brew."""
     repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
     brew = repo / 'bin/brew'
+    launcher = _bytes(brew, evidence, 131072, executable=True)
+    if (prefix == Path('/usr/local') and platform.machine() != 'x86_64' or
+            prefix == Path('/opt/homebrew') and platform.machine() != 'arm64'):
+        raise Unqualified('tool_observation_prerequisite')
+    if not re.fullmatch(rb'#!/bin/(?:ba)?sh(?: -[A-Za-z]+)?', launcher.partition(b'\n')[0]):
+        raise Unqualified('tool_observation_prerequisite')
+    _checked_directory(repo / 'Library/Homebrew', evidence)
+    if repo != prefix:
+        link = prefix / 'bin/brew'
+        _checked_directory(link.parent, evidence)
+        _linked_file(link, brew, evidence)
+    return repo, brew
+
+
+def _checked_directory(path, evidence):
+    for directory in (*reversed(path.parents), path):
+        _stamp(directory, evidence, directory=True)
+
+
+def _linked_file(link, expected, evidence):
+    info = link.lstat()
+    if not stat.S_ISLNK(info.st_mode) or info.st_uid not in (0, os.getuid()):
+        raise Unqualified('tool_observation_prerequisite')
+    target = os.readlink(link)
+    if target not in (os.path.relpath(expected, link.parent), str(expected)):
+        raise Unqualified('tool_observation_prerequisite')
+    evidence[str(link)] = [info.st_dev, info.st_ino, info.st_ctime_ns, target]
+
+
+def brew_completions(directory, evidence):
+    """Qualify the Homebrew completion capability, binding this observation to target files."""
+    prefixes = _prefixes(evidence)
+    if directory == '$HOMEBREW_PREFIX/share/zsh/site-functions':
+        installed = []
+        for candidate in prefixes:
+            try:
+                (candidate / 'bin/brew').lstat()
+            except FileNotFoundError:
+                continue
+            installed.append(candidate)
+        if len(installed) != 1:
+            raise Unqualified('tool_observation_prerequisite' if installed else 'tool_missing_prerequisite')
+        directory = str(installed[0] / 'share/zsh/site-functions')
+    prefix = Path(directory).parents[2]
+    if prefix not in prefixes or Path(directory) != prefix / 'share/zsh/site-functions':
+        raise Unqualified('completion_prerequisite')
+    repo, _ = brew_layout(prefix, evidence)
+    site = Path(directory)
+    _checked_directory(site, evidence)
+    # compaudit checks the fpath directory and its immediate parent. The
+    # install prefix's admin-group rule alone cannot admit either directory.
+    if any(path.stat().st_mode & 0o022 for path in (site, site.parent)):
+        raise Unqualified('insecure_completion_directory')
+    if os.path.lexists(str(site) + '.zwc'):
+        raise Unqualified('compiled_completion_directory')
+    before = site.stat()
+    total = 0
+    with os.scandir(site) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 1024:
+                raise Unqualified('completion_resource_limit')
+            name = entry.name
+            if name.removesuffix('.zwc') in ('compinit', 'compaudit', 'compdump', 'compinstall') or (
+                    name.startswith('_') and name.endswith('.zwc')):
+                raise Unqualified('completion_prerequisite')
+            if not name.startswith('_') or name.endswith('~'):
+                continue
+            if not re.fullmatch(r'_[a-zA-Z0-9][a-zA-Z0-9_+-]{0,79}', name):
+                raise Unqualified('completion_prerequisite')
+            file = site / name
+            if name == '_brew':
+                dest = repo / 'completions/zsh/_brew'
+                _linked_file(file, dest, evidence)
+                file = dest
+            elif entry.is_symlink():
+                relative = os.readlink(file)
+                if not re.fullmatch(r'\.\./\.\./\.\./Cellar/[A-Za-z0-9@+_-][A-Za-z0-9@+_.-]*/[A-Za-z0-9][A-Za-z0-9.+_-]*/share/zsh/site-functions/' + re.escape(name), relative):
+                    raise Unqualified('completion_prerequisite')
+                dest = prefix / relative.removeprefix('../../../')
+                _linked_file(file, dest, evidence)
+                file = dest
+            raw = _bytes(file, evidence, 1024 * 1024)
+            total += len(raw)
+            header = raw.partition(b'\n')[0]
+            if (total > 16 * 1024 * 1024 or file.stat().st_mode & 0o022 or
+                    not re.fullmatch(rb'#compdef(?:[ \t]+[a-zA-Z0-9][a-zA-Z0-9_.+-]*)+[ \t]*', header) or
+                    name == '_brew' and b'brew' not in header.split()[1:]):
+                raise Unqualified('completion_prerequisite')
+    if str(site / '_brew') not in evidence:
+        raise Unqualified('completion_prerequisite')
+    # Bind all hops after enumeration too, including external keg files whose
+    # contents can change without touching the directory of links.
+    for name, saved in list(evidence.items()):
+        path = Path(name)
+        if not path.is_absolute():
+            continue
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            current = [info.st_dev, info.st_ino, info.st_ctime_ns, os.readlink(path)]
+            if current != saved:
+                raise Unqualified('completion_prerequisite')
+        else:
+            fresh = {}
+            _stamp(path, fresh, directory=stat.S_ISDIR(info.st_mode))
+            if fresh[name] != saved[:len(fresh[name])]:
+                raise Unqualified('completion_prerequisite')
+    if before.st_ctime_ns != site.lstat().st_ctime_ns or os.path.lexists(str(site) + '.zwc'):
+        raise Unqualified('completion_prerequisite')
+    evidence[str(site)].append(before.st_ctime_ns)
+    return str(prefix)
+
+
+def brew_environment_prefix(evidence, home):
+    """Resolve destinations for Macseed-owned statements; no brew code is evaluated."""
+    prefix = Path(brew_completions('$HOMEBREW_PREFIX/share/zsh/site-functions', evidence))
+    _without_brew_overrides(prefix, home, evidence)
+    for name in ('Cellar', 'bin', 'sbin', 'share/man', 'share/info'):
+        _checked_directory(prefix / name, evidence)
+    return str(prefix)
+
+
+def _installation(prefix, evidence):
+    repo, brew = brew_layout(prefix, evidence)
     files = [brew, repo / 'Library/Homebrew/brew.sh', repo / 'Library/Homebrew/cmd/shellenv.sh']
     for path in files:
         _bytes(path, evidence, 128 * 1024, executable=path == brew)
@@ -397,9 +525,6 @@ def executable(intent, evidence, home=None):
             continue
         try:
             if name == 'brew':
-                if prefix == Path('/usr/local') and platform.machine() != 'x86_64' or (
-                    prefix == Path('/opt/homebrew') and platform.machine() != 'arm64'):
-                    raise Unqualified('tool_observation_prerequisite')
                 _without_brew_overrides(prefix, home, evidence)
                 target = brew
             else:

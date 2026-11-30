@@ -14,11 +14,17 @@ The format is based on the principles of **Keep a Changelog**.
 * Shell Settings can capture and rebuild selected static Zsh options, history
   parameters and the interactive keymap. Capture and Rebuild offer compact group
   selection. Check compares each saved declaration independently.
+  The Completion subgroup also restores qualified native initialization, search
+  directory references and selected static styles. Completion files and generated
+  caches stay on their respective Macs.
 
 * Variables & PATH recovery for qualified Zsh declarations, ordered PATH changes
   and supported environment initializers. Rebuild preserves target customizations,
   and Check reports each selected declaration independently. The native app shows
   these requirements separately from Custom Commands in Selection, Preview and Result.
+  New Homebrew selections restore qualified, target-local Zsh environment
+  declarations. Compatible Homebrew and formula upgrades can supply the required
+  completion directory without a release-specific profile.
 
 * A pinned native Zsh structural parser foundation with exact source spans,
   bounded resource use and isolated process supervision. The helper is bundled

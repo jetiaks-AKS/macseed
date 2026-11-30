@@ -262,6 +262,271 @@ _Task._launch = _fixture_ignored_constraint
     def test_settings_production_recovery(self):
         self.settings_recovery(initialized=False)
 
+    def test_homebrew_declarative_environment(self):
+        rc, _, resources, chosen = self.functions_fixture()
+        if not self.functions_enforced:
+            self.assert_functions_unavailable(chosen)
+            return
+        temporary = tempfile.TemporaryDirectory(prefix='mb-brew-', dir='/private/tmp')
+        self.addCleanup(temporary.cleanup)
+        prefix = Path(temporary.name) / 'from'
+        enrollment = self.root / 'fixture-homebrew-prefix'
+        enrollment.write_text(str(prefix))
+        for name in ('bin', 'sbin', 'Cellar', 'share/man', 'share/info', 'share/zsh/site-functions',
+                     'completions/zsh', 'Library/Homebrew/cmd'):
+            (prefix / name).mkdir(parents=True, exist_ok=True)
+        launcher = prefix / 'bin/brew'
+        # Under no circumstances can a successful test depend on calling this program.
+        sentinel = prefix.parent / 'provider-executed'
+        launcher.write_text(f'#!/bin/bash\ntouch "{sentinel}"\nexit 99\n'); launcher.chmod(0o700)
+        dispatch = prefix / 'Library/Homebrew/brew.sh'
+        dispatch.write_text('# synthetic version 8.1\n')
+        (prefix / 'Library/Homebrew/cmd/shellenv.sh').write_text('# inert fixture\n')
+        completion = prefix / 'completions/zsh/_brew'
+        completion.write_text('#compdef brew\nreturn 0\n')
+        (prefix / 'share/zsh/site-functions/_brew').symlink_to('../../../completions/zsh/_brew')
+        # Inject only enrollment and the fixture's root-owned sticky ancestor in
+        # the copied Core. Every descendant goes through the production reader.
+        provider = self.project / 'modules/shell/providers.py'
+        with provider.open('a') as stream:
+            stream.write(f'\ndef _prefixes(evidence): return [Path(Path({str(enrollment)!r}).read_text())]\n'
+                         '_actual_stamp = _stamp\ndef _stamp(path, evidence, **options):\n'
+                         '    if path == Path("/private/tmp"): return path.lstat()\n'
+                         '    return _actual_stamp(path, evidence, **options)\n')
+        (rc.parent / '.zshenv').write_bytes(b'')
+        source = f'eval "$({launcher} shellenv zsh)"\n'.encode()
+        (rc.parent / '.zprofile').write_bytes(source)
+        rc.write_bytes(b"setopt AUTO_CD\nautoload -Uz compinit\ncompinit -D\nzstyle ':completion:*' menu select\nalias listing='ls -la'\nexport PATH=\"$HOME/.local/bin:$PATH\"\n")
+        flags = dict(shell_environment=True, shell_settings=True, shell_completion=True, homebrew_environment=True)
+        def data(response):
+            result, events = response
+            self.assertEqual(result.returncode, 0, events[-2:])
+            return events[-2]['data']
+        rows = next(r['items'] for r in data(self.invoke_capture(extra=flags))['inventory'] if r['domain'] == 'shell-zsh')
+        self.assertEqual(len(rows), 6, rows)
+        self.assertEqual(sum(r.get('environment', {}).get('homebrew_environment', False) for r in rows), 1)
+        ids = sorted(r['item_id'] for r in rows)
+        selection = dict(categories=[], items={'shell-zsh': ids})
+        capture = dict(selection, secure_identities=[])
+        flags['shell_plaintext_ids'] = [r['item_id'] for r in rows if r.get('environment')]
+        archive = self.root / 'homebrew-env.mbt'
+        ready = data(self.invoke_capture(selection=capture, extra=flags))
+        saved = data(self.invoke_capture('capture_execute', capture, dict(flags, destination=str(archive),
+            expected_prepared_capture_id=ready['prepared_capture_id'])))
+        self.assertEqual(saved['bundle']['required_features'], {'shell-state': 4, 'homebrew-environment': 1})
+        target = self.environment_target(resources)
+        def prepare():
+            return data(self.function_core('restore_prepare', archive, selection=selection))
+        def execute(plan):
+            return self.function_core('restore_execute', archive, selection=selection, prepared=plan['prepared_plan_id'])
+        # Compare the captured source form with its PATH consumer in place.
+        # Even an enrolled launcher is never executed by these read-only operations.
+        profile = target / '.zprofile'
+        profile.write_bytes(source)
+        (target / '.zshenv').write_bytes(b'')
+        (target / '.zshrc').write_bytes(rc.read_bytes())
+        original = prepare()
+        self.assertFalse(original['has_executable_changes'])
+        self.assertEqual({r['item_id'] for r in original['plan'] if r['disposition'] == 'satisfied'}, set(ids), original['plan'])
+        records = data(self.function_core('environment_compare', archive))['comparison_records']
+        self.assertEqual({r['item_id'] for r in records if r['comparison_kind'] == 'matching'}, set(ids))
+        self.assertEqual(profile.read_bytes(), source)
+        (prefix / 'sbin').rmdir()
+        unqualified = data(self.function_core('environment_compare', archive))['comparison_records']
+        pair = [r['comparison_kind'] for r in unqualified if r['item_id'].startswith(('shell-initializer:', 'shell-path-operation:'))]
+        self.assertEqual(pair, ['unverified', 'unverified'])
+        self.assertEqual(profile.read_bytes(), source)
+        (prefix / 'sbin').mkdir()
+        # A different invocation of the same family has not satisfied the
+        # archived declaration; the downstream PATH still requires this binding.
+        profile.write_bytes(source.replace(b'shellenv zsh', b'shellenv'))
+        conflict = prepare()
+        pair = {r['item_id']: r['disposition'] for r in conflict['plan']}
+        for item in rows:
+            if item['item_id'].startswith('shell-initializer:'):
+                self.assertEqual(pair[item['item_id']], 'conflict')
+            elif item['item_id'].startswith('shell-path-operation:'):
+                self.assertEqual(pair[item['item_id']], 'blocked')
+        (target / '.zshrc').unlink()
+        (target / '.zshenv').unlink()
+        # The target independently enrolls a different prefix and changes its implementation.
+        prefix = prefix.rename(prefix.with_name('to'))
+        enrollment.write_text(str(prefix))
+        launcher = prefix / 'bin/brew'
+        dispatch = prefix / 'Library/Homebrew/brew.sh'
+        completion = prefix / 'completions/zsh/_brew'
+        launcher.write_text(f'#!/bin/sh\n# future 99.999\ntouch "{sentinel}"\nexit 99\n')
+        dispatch.rename(dispatch.with_name('dispatcher.rb'))
+        (prefix / 'Library/Homebrew/cmd/shellenv.sh').unlink()
+        existing = f'eval "$({launcher} shellenv zsh)"\n'.encode()
+        profile.write_bytes(existing)
+        original = prepare()
+        brew_id = next(r['item_id'] for r in rows if r.get('environment', {}).get('homebrew_environment'))
+        self.assertFalse(any(r['item_id'] == brew_id and r['disposition'] in ('planned', 'satisfied') for r in original['plan']))
+        self.assertEqual(profile.read_bytes(), existing)
+        profile.unlink()
+        ready = prepare()
+        self.assertEqual({r['item_id'] for r in ready['plan'] if r['disposition'] == 'planned'}, set(ids), ready['plan'])
+        completion.write_text('#compdef brew\n# new safe target data\n')
+        self.assertNotEqual(execute(ready)[0].returncode, 0)
+        self.assertFalse(profile.exists())
+        (prefix / 'sbin').rmdir()
+        missing = prepare()
+        self.assertFalse(any(r['item_id'] == brew_id and r['disposition'] in ('planned', 'satisfied') for r in missing['plan']))
+        (prefix / 'sbin').mkdir()
+        facts = data(execute(prepare()))['verification']['details']['verification_records']
+        self.assertEqual({r['item_id'] for r in facts if r['conformity'] == 'verified'}, set(ids))
+        self.assertNotIn(b'eval', profile.read_bytes())
+        self.assertNotIn(b'$(', profile.read_bytes())
+        records = data(self.function_core('environment_compare', archive))['comparison_records']
+        self.assertEqual({r['item_id'] for r in records if r['comparison_kind'] == 'matching'}, set(ids))
+        self.assertFalse(prepare()['has_executable_changes'])
+        # Only the generated disposable profile runs, twice, in a clean system Zsh.
+        activation = subprocess.run(['/bin/zsh', '-df', '-c',
+            'source "$HOME/.zprofile"; before="$PATH|$FPATH|$MANPATH|$INFOPATH"; '
+            'source "$HOME/.zprofile"; [[ "$before" == "$PATH|$FPATH|$MANPATH|$INFOPATH" && '
+            '$path[1] == "$1/bin" && $path[2] == "$1/sbin" && $fpath[1] == "$1/share/zsh/site-functions" && '
+            '$HOMEBREW_PREFIX == "$1" && $HOMEBREW_CELLAR == "$1/Cellar" && $HOMEBREW_REPOSITORY == "$1" && '
+            '$MANPATH == "$1/share/man:" && $INFOPATH == "$1/share/info:original" ]]',
+            'qa', str(prefix)], cwd=target, env=dict(HOME=str(target), ZDOTDIR=str(target), PATH='/usr/bin:/bin', INFOPATH='original'),
+            capture_output=True, timeout=10)
+        self.assertEqual(activation.returncode, 0, activation.stderr)
+        primed = subprocess.run(['/bin/zsh', '-df', '-c',
+            'original=$FPATH; source "$HOME/.zprofile"; [[ $FPATH == "$original" && '
+            '$HOMEBREW_PREFIX == prior && $MANPATH == man && $INFOPATH == info && -z ${HOMEBREW_CELLAR+x} ]]'],
+            cwd=target, env=dict(HOME=str(target), ZDOTDIR=str(target), PATH=f'{prefix}/bin:{prefix}/sbin:/usr/bin:/bin',
+                                 HOMEBREW_PREFIX='prior', MANPATH='man', INFOPATH='info'), capture_output=True, timeout=10)
+        self.assertEqual(primed.returncode, 0, primed.stderr)
+        # A live canonical predecessor can account only for its own statement.
+        # Retained extra startup code must still qualify the placement.
+        profile.write_bytes(profile.read_bytes() + b'eval "$(unqualified init)"\n')
+        (target / '.zshrc').unlink()
+        changed = prepare()
+        self.assertFalse(any(r['item_id'].startswith('shell-setting:') and r['disposition'] == 'planned'
+                             for r in changed['plan']))
+        self.assertFalse(sentinel.exists())
+
+    def test_completion_directory_evidence_does_not_grant_v5_file_transfer(self):
+        self.fixture(shell=True)
+        relative = '.zsh/completions/_fixture'
+        function = self.home / relative
+        function.parent.mkdir(parents=True, mode=0o700)
+        body = b'#compdef fixture\nreturn 0\n'
+        function.write_bytes(body)
+        function.chmod(0o600)
+        (self.home / '.zshrc').write_text(
+            'fpath=(~/.zsh/completions $fpath)\nautoload -Uz compinit\ncompinit -D\n')
+        recovery = bundle.shell_contract().recovery_contract()
+        digest, _ = recovery.sources.completion_inventory(str(self.home), '~/.zsh/completions')
+        expected = {'_fixture': hashlib.sha256(body).hexdigest()}
+        self.assertEqual(digest, hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest())
+        response, events = self.invoke_capture('capture_script_inspect', extra={
+            'scripts': {}, 'shell_script_policy': 'opaque-file-v5', 'shell_script_paths': [str(function)]})
+        self.assertEqual(response.returncode, 0, events[-2:])
+        result, = events[-2]['data']['scripts']
+        self.assertEqual((result['id'], result['status'], result['reason']),
+                         (recovery.script_id(relative), 'unsupported', 'script_format_unsupported'))
+        # Historical Bundle decoding enforces the same boundary as inspection.
+        payload = dict(path=relative, text=body.decode(), sha256=hashlib.sha256(body).hexdigest(),
+                       mode=0o600, managed=False, quarantine=None)
+        with self.assertRaisesRegex(recovery.base.Invalid, '^invalid_recovery$'):
+            recovery.validated(dict(recovery.empty_capture(), version=5, scripts=[payload]))
+
+    def test_native_completion_recovery(self):
+        rc, _, resources, chosen = self.functions_fixture()
+        if not self.functions_enforced:
+            self.assert_functions_unavailable(chosen)
+            return
+        rc.parent.joinpath('.zshenv').write_bytes(b'')
+        base = b"export EDITOR=vi\nsetopt AUTO_CD\n"
+        alias = b"alias listing='ls -la'\n"
+        setup = b'fpath=("$HOME/.zsh/completions" $fpath)\nautoload -Uz compinit\ncompinit -D\n'
+        style = b"zstyle ':completion:*' menu select\n"
+        rc.write_bytes(base + setup + style + alias)
+        function = Path('.zsh/completions/_fixture')
+        body = b'#compdef fixture\n_arguments "1:fixture:(one two)"\n'
+        def install(home):
+            (home / function.parent).mkdir(mode=0o700, parents=True)
+            (home / function).write_bytes(body)
+        install(rc.parent)
+        def data(response):
+            result, events = response
+            self.assertEqual(result.returncode, 0, events[-2:])
+            return events[-2]['data']
+        options = dict(shell_environment=True, shell_settings=True, shell_completion=True)
+        def inventory():
+            return next(r for r in data(self.invoke_capture(extra=options))['inventory'] if r['domain'] == 'shell-zsh')['items']
+        rc.write_bytes(setup.replace(b'compinit -D', b'compinit -u') + style)
+        rejected = data(self.invoke_capture(extra=options))
+        self.assertIn('unqualified_completion', rejected['shell_environment']['exclusions'])
+        self.assertFalse(any(r.get('environment', {}).get('setting_group') == 'completion'
+                             for area in rejected['inventory'] for r in area['items']))
+        rc.write_bytes(base + setup + style + alias)
+        rows = inventory()
+        self.assertCountEqual([r.get('environment', {}).get('setting_group') for r in rows],
+                              [None, None, 'options', 'completion', 'completion'], rows)
+        ids = sorted(r['item_id'] for r in rows)
+        selection = dict(categories=[], items={'shell-zsh': ids})
+        capture = dict(selection, secure_identities=[])
+        options['shell_plaintext_ids'] = [r['item_id'] for r in rows if r.get('environment')]
+        archive = self.root / 'completion.mbt'
+        prepared = data(self.invoke_capture(selection=capture, extra=options))
+        receipt = data(self.invoke_capture('capture_execute', capture, dict(options, destination=str(archive),
+            expected_prepared_capture_id=prepared['prepared_capture_id'])))
+        self.assertEqual(receipt['bundle']['required_features']['shell-state'], 4)
+        typed = bundle.typed_shell(bundle.validate_archive(archive))
+        self.assertTrue(all(body not in raw for raw in typed._payloads.values()))
+        contract = bundle.shell_state_contract()
+        by_key = {r['key']: r['id'] for r in typed._value['items']}
+        encoded, payloads = contract.encode(typed)
+        with self.assertRaises(contract.Invalid):
+            contract.decode(encoded.replace(b'MBT-SHELL-STATE-4', b'MBT-SHELL-STATE-3', 1), payloads)
+        for keys, version in ((['listing'], 1), (['EDITOR'], 2), (['AUTO_CD'], 3)):
+            subset = contract.select(typed, [by_key[k] for k in keys])
+            self.assertEqual(contract.decode(*contract.encode(subset))._value['schema'], version)
+        data(self.function_core('bundle_inspect', archive))
+        target = self.environment_target(resources)
+        path = target / '.zshrc'
+        def preview():
+            return data(self.function_core('restore_prepare', archive, selection=selection))
+        def execute(plan):
+            return self.function_core('restore_execute', archive, selection=selection, prepared=plan['prepared_plan_id'])
+        blocked = preview()
+        self.assertFalse((target / function.parent).exists())
+        init = by_key['COMPLETION_INIT']
+        self.assertFalse(any(r['item_id'] == init and r['disposition'] == 'planned' for r in blocked['plan']))
+        install(target)
+        fresh = preview()
+        self.assertEqual({r['item_id'] for r in fresh['plan'] if r['disposition'] == 'planned'}, set(ids), fresh['plan'])
+        (target / function).write_bytes(body + b'# changed after Preview\n')
+        self.assertNotEqual(execute(fresh)[0].returncode, 0)
+        self.assertFalse(path.exists())
+        (target / function).write_bytes(body)
+        fresh = preview()
+        path.write_bytes(b'# retained\n')
+        self.assertNotEqual(execute(fresh)[0].returncode, 0)
+        self.assertEqual(path.read_bytes(), b'# retained\n')
+        facts = data(execute(preview()))['verification']['details']['verification_records']
+        self.assertEqual({r['item_id'] for r in facts if r['conformity'] == 'verified'}, set(ids))
+        self.assertEqual(path.read_bytes(), b'# retained\n' + base + setup + style + alias)
+        records = data(self.function_core('environment_compare', archive))['comparison_records']
+        self.assertEqual({r['item_id'] for r in records if r['comparison_kind'] == 'matching'}, set(ids))
+        before = path.stat()
+        repeat = preview()
+        self.assertFalse(repeat['has_executable_changes'])
+        data(execute(repeat))
+        self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        # Exercise only this test-authored startup and an explicitly isolated function path.
+        activated = subprocess.run(['/bin/zsh', '-dfi', '-c',
+            'fpath=(/usr/share/zsh/$ZSH_VERSION/functions); source "$HOME/.zshrc"; '
+            '[[ $_comps[fixture] == _fixture ]] && zstyle -t ":completion:*" menu select'],
+            cwd=target, env=dict(HOME=str(target), ZDOTDIR=str(target), PATH='/usr/bin:/bin', TERM='dumb'),
+            capture_output=True, timeout=15)
+        self.assertEqual(activated.returncode, 0, activated.stderr)
+        self.assertFalse(list(target.glob('.zcompdump*')))
+        path.write_bytes(base + setup + setup + style)
+        self.assertFalse(any(r['item_id'] == init and r['disposition'] in ('planned', 'satisfied') for r in preview()['plan']))
+
     def test_settings_recovery_after_external_init(self):
         self.settings_recovery(initialized=True)
 

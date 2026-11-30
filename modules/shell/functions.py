@@ -19,9 +19,7 @@ spec.loader.exec_module(capture)
 observe, state, client = capture.observe, capture.state, capture.client
 sources, base = observe.sources, observe.base
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('shell_providers', Path(__file__).with_name('providers.py'))
-providers = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(providers)
+providers = observe.providers
 PLAN_SECONDS = 60
 MANAGED_PATH = '.macseed-shell-definitions.zsh'
 MANAGED_HEADER = b'# Macseed portable definitions 1\n'
@@ -140,7 +138,10 @@ class Plan:
         self.pending_dependencies = set()
         self.observable_absences = set()
         self.environment = value._value['schema'] >= 2
-        self.settings = value._value['schema'] == 3
+        self.settings = value._value['schema'] >= 3
+        self.completion = value._value['schema'] == 4
+        self.brew_environment = 'homebrew-environment' in value._value['required_contracts']
+        self.brew_capability = 'homebrew-completion' in value._value['required_contracts']
         self.observed = None
         self.helper = helper
         self.evidence = None
@@ -159,7 +160,7 @@ class Plan:
             if any(r['kind'] != 'script' for r in value._value['items']):
                 self.helper = helper or capture.parser(ROOT)
                 self.observed = observe.observe(home, self.helper, cancelled=self._check, _ignore_pending=ignore_pending, aliases=True, independent=True,
-                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings)
+                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment)
                 inputs.update(parser=self.helper._manifest_sha256,
                     files={p: dict(status=f['status'], stamp=f['stamp'], digest=state.digest(f['raw']) if f['raw'] is not None else None)
                            for p, f in self.observed._inputs.items()}, loads=self.observed._loads)
@@ -397,6 +398,13 @@ class Plan:
             saved = content(value, row)
             if row['kind'] in state.environment.KINDS:
                 reason, saved = self._environment_payload(row, saved)
+                if (not reason and not found and row['kind'] == 'setting' and row['key'] == 'COMPLETION_INIT'
+                        and row['details']['intent']['option'] != '-D'):
+                    try:
+                        if not sources.default_dump_absent(self._home, observed._roots):
+                            reason = 'dependency_prerequisite'
+                    except (ValueError, OSError):
+                        reason = 'unsafe_destination'
                 if reason:
                     states[key] = ('unverified', reason)
                     continue
@@ -505,7 +513,9 @@ class Plan:
                     states[row['id']] = ('unverified', reason)
 
         projected = observe.project_appends(self._home, self.helper, observed, self.writes, self._check,
-                                            (MANAGED_PATH,), environment=True, settings=self.settings) if self.writes else observed
+                                            (MANAGED_PATH,), environment=True, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment) if self.writes else observed
+        if self.brew_capability:
+            self.provider_evidence['completion_route'] = projected._providers
         ambiguous = self._align_occurrences(projected) if self.writes else self._ambiguous
         projected_definitions = self._existing_definitions(projected) if self.writes else existing
         target_rows = {r['id']: r for r in projected.snapshot._value['items']}
@@ -566,6 +576,25 @@ class Plan:
             # replaced by an ordinary command still needs the archived placement.
             configured_sources = {f['source']['id'] for f in observed._files.values()
                                   if f['source'] and f.get('setting_context_code', True)}
+            # Replanning between two startup-file writes can see the selected
+            # Homebrew block already installed. Its exact canonical bytes are a
+            # known prerequisite. Any other executable statement in that file
+            # still requires the archived placement evidence.
+            for row in rows:
+                key = row['id']
+                if (key not in self._selected or row['kind'] != 'initializer' or
+                        not row['details']['intent'].get('environment_contract') or
+                        states[key][0] != 'matching' or key in unordered or key in unsafe_bindings):
+                    continue
+                found = actual[key]
+                path = source_paths[row['source']]
+                before = observed._files[path]
+                # Matching already checked the startup routes. Absolute visit
+                # indices can shift when an empty, unselected root is absent.
+                if (path in observed._roots and all(saved_loads[k]['parent'] is None for k in row['loads'])
+                        and content(observed.snapshot, found) == payloads[key]
+                        and observe._bounded_operations(before) == [tuple(found['details']['span'])]):
+                    configured_sources.discard(row['source'])
             configured_contexts = {v['context'] for v in observed._loads if v['source'] in configured_sources}
             for path, file in projected._files.items():
                 source = file['source']
@@ -729,10 +758,18 @@ class Plan:
             return False
         if row['kind'] not in state.environment.KINDS:
             return content(observed.snapshot, found) == payload
-        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting')[2]
+        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting', completion=self.completion, brew_environment=self.brew_environment)[2]
         actual = found['details']['intent']
+        if row['details'].get('completion_files') != found['details'].get('completion_files'):
+            return False
         if expected == actual:
             return True
+        if row['kind'] == 'initializer' and actual.get('environment_contract'):
+            # The recovery payload names the independently qualified local brew.
+            # An existing, explicitly bound original invocation is also a valid
+            # declaration. Never use its bytes as the installation payload.
+            return (actual == row['details']['intent'] and
+                    actual['variant'].split()[0] == expected['variant'].split()[0])
         if row['kind'] == 'initializer' and actual['variant'].startswith(('/', '~/', '$HOME/')):
             reason, qualified = self._environment_payload(found, content(observed.snapshot, found))
             return not reason and state.environment.classify(state.utf8(qualified))[2] == expected
@@ -769,6 +806,21 @@ class Plan:
     def _environment_payload(self, row, raw):
         intent = row['details']['intent']
         if row['kind'] == 'setting':
+            if intent['group'] == 'completion' and intent.get('directory'):
+                try:
+                    key = 'completion:' + intent['directory']
+                    if row['details'].get('completion_files') == 'homebrew-site-functions':
+                        evidence = {}
+                        providers.brew_completions(intent['directory'], evidence)
+                        self.provider_evidence[key] = evidence
+                        return None, raw
+                    if key not in self.provider_evidence:
+                        self.provider_evidence[key] = sources.completion_inventory(self._home, intent['directory'])
+                    fingerprint, _ = self.provider_evidence[key]
+                    if fingerprint != row['details']['completion_files']:
+                        return 'dependency_prerequisite', raw
+                except (OSError, ValueError):
+                    return 'dependency_prerequisite', raw
             if row['key'] == 'HISTFILE':
                 name = intent['value']
                 try:
@@ -780,6 +832,11 @@ class Plan:
             try:
                 if row['key'] in ('nvm', 'Cargo', 'asdf'):
                     return self._sourced_provider(row, raw)
+                if intent.get('environment_contract'):
+                    facts = {}
+                    prefix = providers.brew_environment_prefix(facts, self._home)
+                    self.provider_evidence['homebrew-environment'] = facts
+                    return None, state.environment.brew_environment_block(prefix, intent['guard']).encode()
                 invocation = providers.executable(intent, self.provider_evidence, self._home)
                 rendered = 'eval "$(' + invocation + ')"'
                 if intent['guard']:
@@ -1046,6 +1103,10 @@ class Plan:
             return None
         if row['kind'] == 'initializer':
             family = row['key']
+            if row['details']['intent'].get('environment_contract'):
+                if any(set(observed._files[path]['names'] + observed._files[path]['alias_names']) &
+                       {'builtin', 'export', 'if', 'then', 'fi', 'fpath', '[['} for path in active):
+                    return 'source_prerequisite'
             invocation = found['details']['intent']['variant'].split()
             full_pyenv = family == 'pyenv' and '--path' not in invocation
             if family == 'pyenv' and (full_pyenv or '--no-rehash' not in invocation):
@@ -1101,12 +1162,17 @@ class Plan:
                         'Cargo': ('CARGO_', 'RUSTUP_'), 'nvm': ('NVM_',)}[family]
             conventional = {'PYENV_ROOT': '/.pyenv', 'ASDF_DIR': '/.asdf', 'ASDF_DATA_DIR': '/.asdf',
                             'CARGO_HOME': '/.cargo', 'RUSTUP_HOME': '/.rustup', 'XDG_CONFIG_HOME': '/.config'}
+            outputs = (state.environment.parameter_uses(family, row['details']['intent'])[0]
+                       if row['details']['intent'].get('environment_contract') else set())
             for path in active:
                 for _, name, intent, _ in observed._files[path].get('environment', ()):
                     if 'provider' in intent:
                         continue
                     for member in intent.get('members', [dict(name=name, declaration=intent)]):
                         key, declaration = member['name'], member['declaration']
+                        if key in outputs and (declaration.get('form') in ('integer', 'readonly') or
+                                               set(declaration.get('flags', '')) & set('riAa')):
+                            return 'dependency_prerequisite'
                         if not key.startswith(controls) or (family == 'nvm' and key == 'NVM_DIR'):
                             continue
                         words = declaration['words']
@@ -1160,6 +1226,8 @@ class Plan:
             required.update(reads)
         required.intersection_update(reads)
         required.difference_update(('HOME', 'PATH', 'path'))
+        if row['details']['intent'].get('environment_contract'):
+            required.difference_update(('fpath', 'MANPATH', 'INFOPATH'))
         for visit in found['loads']:
             context = loads[visit]['context']
             guard = found['details']['intent']['guard']
@@ -1597,7 +1665,7 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
             def validate_sources(ignore_pending=()):
                 fresh_sources = observe.observe(home, current.helper, cancelled=cancelled,
                     _ignore_pending=ignore_pending, aliases=True, independent=True, _additional_sources=(MANAGED_PATH,),
-                    environment=current.environment, settings=current.settings)
+                    environment=current.environment, settings=current.settings, completion=current.completion, brew_capability=current.brew_capability, brew_environment=current.brew_environment)
                 if fresh_sources._inputs != current.observed._inputs:
                     raise base.Invalid('target_changed')
             changed = state.legacy().publish(current.scripts, home,

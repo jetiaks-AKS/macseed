@@ -308,7 +308,7 @@ def script_path(value, path, *, typed=False):
     # An executable payload must never double as a startup/source file. This
     # boundary also applies to older v3 data; consent cannot waive activation.
     reserved = {*sources.STARTUP, '.zlogout', '.profile', '.bashrc', '.bash_profile', '.bash_login'}
-    if Path(path).name.casefold() in reserved or path.casefold().endswith('.zwc') or path.casefold() in {root.casefold() for root in value['roots']}:
+    if sources.completion_cache(path) or Path(path).name.casefold() in reserved or path.casefold().endswith('.zwc') or path.casefold() in {root.casefold() for root in value['roots']}:
         return False
     for row in value['aliases']:
         legacy = base.declaration(row['statement'], True)
