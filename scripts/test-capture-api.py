@@ -3237,6 +3237,9 @@ esac
 
     def test_macos_included_settings_are_effective_value_free_metadata(self):
         self.fixture(real=True)
+        # Prepare and Execute each run fresh production discovery. The 30 s test
+        # limit expired during Execute in CI #132 and during Prepare in CI #186.
+        discovery_timeout = 60
         defaults = self.root / 'bin/defaults'
         defaults.write_text('''#!/bin/bash
 case "$*" in
@@ -3260,7 +3263,7 @@ esac
                     'macos-keyboard': ('KeyRepeat', 'Key repeat'),
                     'macos-trackpad': ('Clicking', 'Tap to click'),
                     'macos-screenshots': ('location', 'Save location')}
-        prepared = self.prepare()
+        prepared = self.prepare(timeout=discovery_timeout)
         for row in prepared['inventory']:
             if row['domain'] not in expected:
                 self.assertNotIn('included_settings', row)
@@ -3278,13 +3281,10 @@ esac
         self.assertNotIn('PRIVATE_LOCATION', json.dumps(prepared))
         self.assertNotIn('unsupported-position', json.dumps(prepared))
         selection = {'categories': sorted(expected), 'items': {}, 'secure_identities': []}
-        selected = self.prepare(selection)
+        selected = self.prepare(selection, timeout=discovery_timeout)
         self.assertEqual(selected['selection'], selection)
         self.assertEqual(selected['summary']['selected_items'], 0)
-        # This real-discovery fixture executes a fresh scan plus validation.
-        # CI #131 passed both Executes in 40.864 s total; #132 hit the former
-        # 30 s per-operation bound. Keep the extra headroom local to this case.
-        status, events = self.execute(selected['prepared_capture_id'], selection=selection, timeout=60)
+        status, events = self.execute(selected['prepared_capture_id'], selection=selection, timeout=discovery_timeout)
         self.assertEqual(status.returncode, 0, events)
         self.assertTrue(events[-2]['data']['publication_occurred'])
         self.assertEqual(set(events[-2]['data']['bundle']['selected_categories']), set(expected))
@@ -3294,7 +3294,7 @@ esac
             cases = '|'.join('"read-type com.apple.screencapture ' + key + '"' for key in absent_keys)
             defaults.write_text(present_defaults.replace('case "$*" in',
                 'case "$*" in\n ' + cases + ') echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1 ;;', 1))
-            row = next(row for row in self.prepare()['inventory'] if row['domain'] == 'macos-screenshots')
+            row = next(row for row in self.prepare(timeout=discovery_timeout)['inventory'] if row['domain'] == 'macos-screenshots')
             self.assertEqual(row['status'], 'present')
             self.assertEqual(row['included_settings'], [setting for setting in [
                 {'id': 'location', 'label': 'Save location'},
@@ -3303,7 +3303,7 @@ esac
                 if setting['id'] not in absent_keys])
         # A qualified implicit Desktop is a requirement even without native keys.
         defaults.write_text('#!/bin/bash\necho "The domain/default pair of ($2, $3) does not exist" >&2\nexit 1\n')
-        for row in self.prepare()['inventory']:
+        for row in self.prepare(timeout=discovery_timeout)['inventory']:
             if row['domain'] in expected:
                 if row['domain'] == 'macos-screenshots':
                     self.assertEqual(row['included_settings'], [{'id': 'location', 'label': 'Save location'}])
@@ -3312,21 +3312,21 @@ esac
                     self.assertEqual(row['included_settings'], [])
                     self.assertEqual(row['status'], 'unavailable')
         selection = {'categories': ['macos-screenshots'], 'items': {}, 'secure_identities': []}
-        prepared = self.prepare(selection)
+        prepared = self.prepare(selection, timeout=discovery_timeout)
         destination = self.root / 'desktop.mbt'
-        status, events = self.execute(prepared['prepared_capture_id'], selection=selection, destination=destination, timeout=60)
+        status, events = self.execute(prepared['prepared_capture_id'], selection=selection, destination=destination, timeout=discovery_timeout)
         self.assertEqual(status.returncode, 0, events)
         self.assertEqual(bundle.validate_archive(destination)['generated/macos/screenshots.conf'],
                          b'com.apple.screencapture|location|string|~/Desktop\n')
         (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 27.0\n')
-        row = next(row for row in self.prepare()['inventory'] if row['domain'] == 'macos-screenshots')
+        row = next(row for row in self.prepare(timeout=discovery_timeout)['inventory'] if row['domain'] == 'macos-screenshots')
         self.assertEqual(row['status'], 'present')
         self.assertEqual(row['included_settings'], [{'id': 'location', 'label': 'Save location'}])
         # A read failure is never the implicit Desktop on either native backend.
         defaults.write_text('#!/bin/bash\nexit 2\n')
         for version in ('26.7.1', '27.0'):
             (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho ' + version + '\n')
-            for row in self.prepare()['inventory']:
+            for row in self.prepare(timeout=discovery_timeout)['inventory']:
                 if row['domain'] in expected:
                     self.assertEqual(row['included_settings'], [])
                     self.assertEqual(row['status'], 'observation_error')

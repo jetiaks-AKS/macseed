@@ -1542,7 +1542,8 @@ private struct StatusAnchorFrames: PreferenceKey {
         precondition(ssh.categories[0].items[0].status == .attention)
         precondition(ssh.categories[0].items[0].action.contains("Matches") && ssh.categories[0].items[0].action.contains("only part"))
         precondition(ssh.categories[0].items[0].reason!.contains("partial_source_coverage"))
-        precondition(ssh.message.contains("Review the affected categories") && ssh.categories[0].title == "SSH Configuration")
+        precondition(ssh.message.isEmpty && ssh.needsAttention && ssh.counts["unverified"] == 0)
+        precondition(ssh.categories[0].id == "ssh-configuration" && ssh.categories[0].title == "SSH Configuration")
         precondition(ssh.counts["matching"] == 1 && ComparisonOutcome.notApplicable.count(ssh) == 0)
         precondition(ssh.sections.map(\.id) == ["For Experienced Users"])
         precondition(ssh.categoryCount(.match, category: ssh.categories[0]) == 0)
@@ -1598,7 +1599,8 @@ private struct StatusAnchorFrames: PreferenceKey {
         let plainMatch = macOSEntry.children[0].items[0]
         precondition(plainMatch.isNormalComparisonMatch && plainMatch.comparisonExplanation == nil && plainMatch.comparisonTechnicalDetails == nil)
         let problem = macOSEntry.children[1].items[0]
-        precondition(!problem.isNormalComparisonMatch && problem.comparisonExplanation != nil && problem.comparisonTechnicalDetails != nil)
+        precondition(problem.status == .different && problem.comparisonExplanation == nil)
+        precondition(problem.comparisonTechnicalDetails?.contains("Comparison: differing · v:1") == true)
         precondition(!ssh.categories[0].items[0].isNormalComparisonMatch && ssh.categories[0].items[0].comparisonTechnicalDetails!.contains("partial_source_coverage"))
 
         var named = payload([row(0, "matching")], verdict: "no_differences_detected")
