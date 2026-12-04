@@ -27,7 +27,7 @@ fixtures = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixtures)
 bundle = fixtures.bundle
 sys.path.insert(0, str(ROOT / 'modules/migration'))
-from secret_input import receive
+from secret_input import receive, valid_challenge
 spec = importlib.util.spec_from_file_location('parser_test_contract', ROOT / 'scripts/test-shell-parser.py')
 parser_tests = importlib.util.module_from_spec(spec); spec.loader.exec_module(parser_tests)
 
@@ -107,7 +107,8 @@ _Task._launch = _fixture_ignored_constraint
             legacy = dict(categories=['shell-zsh'], items={}, secure_identities=[])
             saved = self.prepare(legacy)
             target = self.root / 'legacy.mbt'
-            result, events = self.execute(saved['prepared_capture_id'], legacy, target)
+            # Historical publication repeats Discovery and validates the selected Blueprint.
+            result, events = self.execute(saved['prepared_capture_id'], legacy, target, timeout=60)
             self.assertEqual(result.returncode, 0, events)
             files = bundle.validate_archive(target)
             self.assertNotIn(bundle.shell_state_contract().DEFINITIONS, files)
@@ -2425,7 +2426,7 @@ esac
         self.assertEqual(result.returncode, 2, events)
         self.assertFalse(target.exists())
         (directory / 'one.sh').write_bytes(contents['one.sh'])
-        result, events = self.invoke_capture(selection=chosen, extra=selected)
+        result, events = self.invoke_capture(selection=chosen, extra=selected, timeout=60)
         self.assertEqual(result.returncode, 0, events)
         execute['expected_prepared_capture_id'] = events[-2]['data']['prepared_capture_id']
         result, events = self.invoke_capture('capture_execute', chosen, dict(execute, shell_script_ids=ids))
@@ -3572,7 +3573,8 @@ esac
         endpoint.close()
         child.stdin.write(json.dumps(request).encode()); child.stdin.close(); child.stdin = None
         kinds = []
-        deadline = time.monotonic() + 25
+        # Execute repeats Discovery and dry-run validation before asking for the bundle secret.
+        deadline = time.monotonic() + (60 if cancel else 25)
         try:
             while child.poll() is None and time.monotonic() < deadline:
                 if not select.select([parent], [], [], .1)[0]:
@@ -3580,16 +3582,28 @@ esac
                 if not parent.recv(1, socket.MSG_PEEK):
                     break
                 challenge = json.loads(receive(parent, deadline))
-                kinds.append(challenge['kind'])
+                if cancel:
+                    self.assertTrue(valid_challenge(challenge, request['operation_id'], {'bundle_encrypt'}))
                 action = b'C' if cancel else b'S'
                 secret = b'' if cancel else (b'disposable-key-secret' if challenge['kind'] == 'ssh_key_unlock' else b'disposable-bundle-secret')
                 body = bytes.fromhex(challenge['challenge_id']) + action + secret
                 parent.sendall(struct.pack('!I', len(body)) + body)
+                kinds.append(challenge['kind'])
+                if cancel:
+                    break
+            if cancel:
+                self.assertEqual(kinds, ['bundle_encrypt'], 'Execute did not deliver the cancellation challenge')
+            # Keep the socket open until Core exits so EOF cannot stand in for the cancel frame.
             output, errors = child.communicate(timeout=10)
         finally:
             parent.close()
             if child.poll() is None:
-                child.kill(); child.wait()
+                child.terminate()
+                try:
+                    child.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=10)
         self.assertEqual(baseline, {str(p) for pattern in ('ssh-migrate-*', 'macseed-evidence-*', 'macseed-capture-*')
                                     for p in Path('/private/tmp').glob(pattern)})
         events = [json.loads(line) for line in output.splitlines()]
@@ -3599,6 +3613,9 @@ esac
         self.assertEqual(sum(row['type'] in ('completed', 'failed') for row in events), 1)
         if cancel:
             self.assertEqual(child.returncode, 130, events)
+            self.assertEqual(events[-1]['type'], 'failed')
+            self.assertEqual(events[-1]['data']['code'], 'secure_cancelled')
+            self.assertIs(events[-1]['data']['publication_occurred'], False)
             self.assertFalse((self.root / 'captured.mbt').exists())
         else:
             self.assertEqual(child.returncode, 0, events)
