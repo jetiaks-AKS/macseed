@@ -77,7 +77,7 @@ assessed so that a partial match cannot imply complete migration of a domain.
 | VS Code Settings / Extensions | **Application Extras → VS Code:** Extensions and Settings only | Independent item/category selection. New application support requires confirmed demand, a separate product decision, qualified Core support and tests; no placeholders or universal adapter framework. |
 | Git configuration, repositories, linked worktrees | **For Experienced Users → Git** | Preserve supported topology and SSH clone dependencies. Practical expansion of local Git configuration is planned. |
 | SSH configuration / selected SSH identities | **For Experienced Users → SSH → Configuration / SSH Keys** | Independent selection; separately encrypted, opt-in/default-off identities. Configuration restoration, explicit IdentityFile corrections, authenticated per-identity selection and safe custom destinations are implemented; `~/.ssh` remains the default. Stage 16H manual acceptance retains its original scope; joint SSH E2E stays open. |
-| Zsh / Shell | **For Experienced Users → Shell** | B4 Custom Commands, B5 Variables & PATH, B6A Shell Settings and B6B.1 Completion declarations are accepted within their recorded scopes. B6B.2 Starship is next. Existing Bundles retain their recovery contracts, including eligible historical Saved Zsh files. |
+| Zsh / Shell | **For Experienced Users → Shell** | B4 Custom Commands, B5 Variables & PATH, B6A Shell Settings, B6B.1 Completion declarations and B6B.2 Starship are accepted within their recorded scopes. Existing Bundles retain their recovery contracts, including eligible historical Saved Zsh files. |
 | `.code-workspace` descriptors | **For Experienced Users → Workspace, default OFF; scope frozen for 1.0** | Preserve Core, tests, Bundle V1, legacy selected-descriptor Restore, Verification and Status. No feature expansion or dependency auto-selection; only supported names/folder relationships. |
 | Workspace Folders (structure only) | **For Experienced Users → Workspace, default OFF; no ordinary promotion** | Preserve the Core domain, explicit folder-only Capture, descriptor dependencies and folder-only Bundle Restore selectors. Both accepted selection screens expose folders. No general file-content migration. |
 | Workspace file content transfer | **Deferred possible optional capability**, not required for 1.0 | Only after value, safety, provenance, conflict, permissions, privacy, and transport/storage contract assessment. No general folder migrator/backup. |
@@ -253,13 +253,13 @@ Possible Saved Environment history/profiles, confirmed-difference preselection f
 
 ### Shell scope for 1.0
 
-The Shell taxonomy is **Custom Commands**, **Variables & PATH**, and
-**Shell Settings**. Show Shell Settings only for actual supported requirements. B6A adds qualified static options, history parameters and interactive keymap selection
+The Shell taxonomy is **Custom Commands**, **Variables & PATH**, **Shell Settings**
+and **Shell Integrations**. Show Shell Settings only for actual supported requirements. B6A adds qualified static options, history parameters and interactive keymap selection
 through the [typed Shell contract](toolkit/CONFIGURATION.md#shell-settings-b6a).
 B6B.1 covers native Zsh Completion declarations with qualified installed functions.
 Automatic transfer of user-owned completion files is deferred until external user
-feedback justifies implementation. B6B.2 prioritizes Starship activation and
-recovery of useful configuration, followed by fzf and zoxide integration. Evaluate the
+feedback justifies implementation. Shell Integrations includes qualified Starship
+initialization and prompt configuration. B6B.3 covers fzf and zoxide. Evaluate the
 [B5 initializer support](toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
 and B6A startup placement before considering new mechanisms. Use the same
 activation and placement behavior for fzf and zoxide where practical. Preserve
@@ -344,7 +344,7 @@ and obtain missing real-Mac, Native and packaged evidence at their respective ga
 
 ## 7. Next action
 
-The next functional checkpoint is B6B.2 Starship.
+The next functional checkpoint is B6B.3 fzf and zoxide.
 [Roadmap](../ROADMAP.md#current-practical-execution-order) owns the sequence through
 1.0. [TODO](../TODO.md#shell--zsh-functional-completion--current) tracks the open
 Shell work, including the separate hosted CI gates for B5 and B6A.

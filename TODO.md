@@ -15,9 +15,7 @@ and Check can establish when only part of the environment is supported.
 
 ## Shell functional completion
 
-- [ ] Bound B6B.2 Starship activation and useful configuration recovery, including what
-  happens when the tool or its configuration is missing on the target.
-- [ ] Evaluate fzf and zoxide together for shared activation and placement. Keep
+- [ ] Evaluate B6B.3 fzf and zoxide together for shared activation and placement. Keep
   accepted B4/B5/B6A behavior, GUI and historical Bundle handling throughout B6B.
 
 ## Shell qualification
@@ -26,8 +24,7 @@ Automatic completion-file transfer is deferred until external user feedback
 justifies implementation. The [Completion contract](docs/toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
 retains the lookup-order collision and required safeguards.
 
-- [ ] Qualify the [B6B.1 patch](docs/qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
-  in hosted CI.
+- [ ] Qualify the [accepted B6B.2 Starship patch](docs/qualification/SHELL-STARSHIP-B6B2-2026-12-04.md) in hosted CI.
 - [ ] Include the [declarative Homebrew environment](docs/toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification)
   in broader Native qualification for conflict disclosure, target-local exports,
   independent Check and repeat Preview. The accepted B6B.1 mixed run used a

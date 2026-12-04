@@ -419,7 +419,9 @@ added the two Starship requirements, independent Check matched all seven and
 repeat Preview planned no changes. A second target used a fixture package
 installation to exercise Applications verification before Shell publication.
 A separate isolated Zsh session with the installed Starship 1.26.0 registered
-both standard prompt hooks from the restored declaration.
+both standard prompt hooks from the restored declaration. The [December 4 mixed
+Native acceptance](../qualification/SHELL-STARSHIP-B6B2-2026-12-04.md) covers the operator
+workflow and final cleanup. Hosted CI remains open.
 
 The practical compatibility replay qualified the operator's login route. Its
 non-login route reached the bare initializer before any observed PATH producer.

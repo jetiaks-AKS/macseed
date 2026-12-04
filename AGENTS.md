@@ -43,9 +43,10 @@ Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A She
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
 accepted. B5/B6A hosted CI and packaged clean-Mac qualification remain open.
 B6B.1 Completion declaration recovery is functionally accepted with qualified
-installed dependencies. Hosted CI remains open. Automatic user-owned completion
+installed dependencies. Hosted CI #187 passed on attempt 3. Automatic user-owned completion
 file transfer is deferred until external user feedback justifies it.
-B6B.2 Starship is the next Shell checkpoint. The remaining Shell work precedes
+B6B.2 Starship passed controlled mixed Native acceptance and guarded cleanup.
+Hosted CI remains open. B6B.3 fzf and zoxide is next. The remaining Shell work precedes
 SSH Configuration Completion, Git Configuration Completion and Developer
 Environment Integration before Stage 3C
 Recovery. Obtain the product owner's decision before deferring an approved

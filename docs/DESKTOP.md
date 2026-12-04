@@ -1581,7 +1581,8 @@ selection. The checkboxes authorize the exact selected IDs. Capture Confirmation
 discloses plaintext storage before publication, including any capture-only limitation.
 Existing native help retains declaration provenance and full paths where needed.
 Adding executable Scripts requires a separate decision. Shell Integrations contains
-a populated Starship subgroup with separate startup and configuration items.
+a populated Starship subgroup with separate startup and configuration items,
+accepted in the [B6B.2 mixed Native run](qualification/SHELL-STARSHIP-B6B2-2026-12-04.md).
 For Starship, the destination panel discloses plaintext storage before publication.
 Starship group Info retains this guidance in Capture Confirmation. Selecting a
 recognized initializer, reviewing the prepared Preview and confirming Rebuild

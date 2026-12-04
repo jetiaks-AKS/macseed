@@ -2,7 +2,8 @@
 
 **Functionally accepted** on the local development patch based on `6741847`.
 The accepted scope covers selected Zsh initialization and style declarations
-with qualified installed completion dependencies. Hosted CI remains open.
+with qualified installed completion dependencies. Subsequent CI #187 passed all nine jobs
+on attempt 3 at `33e867e`.
 
 ## Controlled mixed Native run
 
