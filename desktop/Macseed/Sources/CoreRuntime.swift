@@ -34,6 +34,7 @@ extension CoreSecureChallenge: Identifiable {
     @Published private(set) var secureChallenge: CoreSecureChallenge?
     @Published private(set) var secureCancellationRequested = false
     private var secureReply: (@Sendable (CoreSecureResponse) -> Void)?
+    private(set) var starshipSupported = false
     private(set) var homebrewEnvironmentSupported = false
     private(set) var shellCompletionSupported = false
     private(set) var shellSettingsSupported = false
@@ -88,7 +89,7 @@ extension CoreSecureChallenge: Identifiable {
 
     func start(_ request: CoreRequest, location: CoreLocation? = nil) {
         guard !isActive else { return }
-        if request.command.operation == .capabilities { bundleComparisonSupported = nil; secureCheckSupported = false; environmentCaptureSupported = nil; shellSettingsSupported = false; shellCompletionSupported = false; homebrewEnvironmentSupported = false }
+        if request.command.operation == .capabilities { bundleComparisonSupported = nil; secureCheckSupported = false; environmentCaptureSupported = nil; shellSettingsSupported = false; shellCompletionSupported = false; homebrewEnvironmentSupported = false; starshipSupported = false }
         state = .launching
         operationID = request.operationID
         operation = request.command.operation
@@ -227,6 +228,7 @@ extension CoreSecureChallenge: Identifiable {
                     capabilities = value
                     coreProductVersion = value.productVersion // Header metadata is sanitized on the log queue.
                     shellSettingsSupported = value.supportsShellSettings
+                    starshipSupported = value.supportsStarship
                     homebrewEnvironmentSupported = value.supportsHomebrewEnvironment
                     shellCompletionSupported = value.supportsShellCompletion
                     environmentCaptureSupported = value.supportsEnvironmentCapture

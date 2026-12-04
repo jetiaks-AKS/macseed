@@ -52,6 +52,44 @@ def launch_enforced(test, client, requirement):
 
 class ShellStateTests(unittest.TestCase):
     """Pure codec tests share the Shell harness; no helper build or HOME access."""
+    def test_starship_configuration_boundary(self):
+        admitted = lambda raw: state.starship.admitted(raw, state.environment.PRIVATE)
+        good = b'format = "$directory$character"\nadd_newline = false\npalette = "night"\n[palettes.night]\nblue = "#336699"\n[directory]\nstyle = "blue"\n[character]\nsuccess_symbol = "[>](green)"\n'
+        self.assertTrue(admitted(good))
+        displays = ("[nodejs]\nformat = '\\[[$symbol($version)]($style)\\]'\n[python]\n"
+                    "format = '[${symbol}${version}(\\($virtualenv\\))]($style)'\n"
+                    "[os.symbols]\nMacos = ' '\n[battery]\ncharging_symbol = '󰂄 '\n"
+                    "[kubernetes]\ndisabled = true\n").encode()
+        self.assertTrue(admitted(displays))
+        for field in (b'[nodejs]\nformat = "$profile"', b'[python]\npython_binary = "/tmp/tool"',
+                      b'[python]\nformat = "\\u001b"', b"[python]\nformat = '\\$version'",
+                      b'[custom.foo]\nwhen = "true"', b'[env_var.HOME]\nsymbol = "x"',
+                      b'[new_module]\nsymbol = "x"', b'[os.symbols]\nMacos = "$(id)"',
+                      b'[direnv]\ndisabled = false', b'[nodejs]\ndetect_files = ["private"]'):
+            self.assertFalse(admitted(field), field)
+        for bad in (b'[custom.x]\ncommand = "whoami"', b'format = "$(id)"', b'format = "%F"',
+                    b'format = "`id`"', b'format = "$unknown"', b'format = "hello"\nformat = "again"',
+                    b'format = "visible"\n# api_key: abc', b'[directory]\nunsafe_no_escape = true',
+                    b'[palettes.x]\nblue = "red"', b'palette = "unknown"', b'format = "\xff"'):
+            with self.subTest(bad=bad):
+                self.assertFalse(admitted(bad))
+        for path in ('.config/starship.toml', '.config/starship/work.toml'):
+            self.assertTrue(state.starship.path_supported(path))
+        for path in ('.config/starship/../x.toml', '/etc/starship.toml', '.config/starship/.secret'):
+            self.assertFalse(state.starship.path_supported(path))
+        for source in ('starship', '/opt/homebrew/bin/starship', '/usr/local/bin/starship'):
+            text = 'eval "$(' + source + ' init zsh)"'
+            self.assertEqual(state.environment.classify(text, starship=True)[:2], ('initializer', 'Starship'))
+            with self.assertRaises(state.environment.Excluded):
+                state.environment.classify(text)
+        scoped = 'eval "$(PATH=/opt/homebrew/bin /opt/homebrew/bin/starship init zsh)"'
+        self.assertEqual(state.environment.classify(scoped, starship=True)[2]['variant'], '/opt/homebrew/bin/starship init zsh')
+        for text in (scoped.replace('PATH=/opt/homebrew/bin', 'PATH=/other/bin'),
+                     scoped.replace('PATH=/opt/homebrew/bin ', 'PATH=/opt/homebrew/bin:$PATH '),
+                     scoped.replace('/opt/homebrew/bin/starship', 'starship'), 'eval "$(starship init bash)"', 'eval "$(starship init zsh --print-full-init)"', 'eval "$(command starship init zsh)"'):
+            with self.assertRaises(state.environment.Excluded):
+                state.environment.classify(text, starship=True)
+
     def test_completion_grammar(self):
         env = state.environment
         for setup in ('autoload -Uz compinit\ncompinit', 'autoload -U compinit; compinit -D',
@@ -732,6 +770,313 @@ class ShellStateTests(unittest.TestCase):
 
 
 class ShellParser(unittest.TestCase):
+    def isolate_starship_startup(self):
+        inherited = patch.dict(os.environ)
+        inherited.start()
+        self.addCleanup(inherited.stop)
+        os.environ['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
+        for key in list(os.environ):
+            if key in ('ZDOTDIR', 'FPATH', 'STARSHIP_CONFIG') or key.startswith(('DYLD_', 'LD_')):
+                del os.environ[key]
+
+    def test_starship_interactive_routes_and_xdg(self):
+        self.isolate_starship_startup()
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        source = self.observation_home()
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        options = dict(aliases=True, independent=True, environment=True, settings=True, completion=True, starship=True)
+        raw = b'format = "$character"\n'
+        custom = self.source_file(source, '.config/starship/work.toml', raw)
+        ordinary = self.source_file(source, '.config/starship.toml', raw)
+        init = b'eval "$(starship init zsh)"\n'
+        path = b'export PATH="/opt/homebrew/bin:$PATH"\n'
+        xdg = b'export XDG_CONFIG_HOME="$HOME/.config"\n'
+        binding = b'export STARSHIP_CONFIG="$XDG_CONFIG_HOME/starship/work.toml"\n'
+        self.source_file(source, '.zprofile', path)
+        rc = self.source_file(source, '.zshrc', xdg + binding + init)
+        def observed():
+            return functions.observe.observe(str(source), helper, **options)
+        def lookup(observation):
+            row, = [r for r in observation.snapshot._value['items'] if r['key'] == 'Starship']
+            return functions.state.starship.startup_config(observation._files, '.zshrc', row['details']['span'][0],
+                str(source), bounded=functions.observe._bounded_operations, control_parameter=state.environment.control_parameter,
+                executable='/opt/homebrew/bin/starship', bare=True)
+        self.assertEqual(lookup(observed()), '.config/starship/work.toml')
+        (source / '.zprofile').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'tool_observation_prerequisite'):
+            lookup(observed())
+        (source / '.zprofile').write_bytes(path)
+        rc.write_bytes(path + xdg + binding + init)
+        self.assertEqual(lookup(observed()), '.config/starship/work.toml')
+        rc.write_bytes(path + xdg + init)
+        self.assertEqual(lookup(observed()), '.config/starship.toml')
+        for bad in (b'[custom.bad]\ncommand = "date"\n', b'format = "$character"\n# secret: hidden\n'):
+            ordinary.write_bytes(bad)
+            self.assertFalse(any(r['id'].startswith('shell-starship-') for r in observed().snapshot._value['items']))
+        ordinary.write_bytes(raw)
+        for ambiguous in (path + xdg + init + binding, path + init + init, path + init + b'source "$HOME/extra"\n',
+                          path + b'alias eval=echo\n' + init):
+            rc.write_bytes(ambiguous)
+            self.assertFalse(any(r['id'].startswith('shell-starship-') for r in observed().snapshot._value['items']))
+        rc.write_bytes(b'eval "$(/opt/homebrew/bin/starship init zsh)"\n')
+        def has_starship():
+            return any(r['id'].startswith('shell-starship-') for r in observed().snapshot._value['items'])
+        self.assertTrue(has_starship())
+        for override in ({'FPATH': '/unqualified'}, {'ZDOTDIR': '/other'}, {'DYLD_LIBRARY_PATH': '/other'}):
+            with self.subTest(override=list(override)), patch.dict(os.environ, override):
+                self.assertFalse(has_starship())
+        options['brew_environment'] = True
+        for initializer in ('eval "$(/opt/homebrew/bin/brew shellenv)"',
+                            state.environment.brew_environment_block('/unregistered')):
+            (source / '.zprofile').write_text(initializer + '\n')
+            self.assertFalse(has_starship())
+        self.assertEqual(custom.read_bytes(), raw)
+        # Source edges are traversed at their parser sites, including nested
+        # fragments. Login supplies positive evidence while non-login inherits PATH.
+        profile = source / '.zprofile'
+        profile.write_bytes(path)
+        leaf = self.source_file(source, 'parts/leaf.zsh', b'workdir() { :; }\n')
+        self.source_file(source, 'parts/tail.zsh', b'source "$HOME/parts/leaf.zsh"\nalias localdir="pwd"\n')
+        tail = b'source "$HOME/parts/tail.zsh"\nsetopt interactivecomments\n'
+        rc.write_bytes(init + tail)
+        self.assertEqual(lookup(observed()), '.config/starship.toml')
+        self.source_file(source, 'parts/env.zsh', path)
+        rc.write_bytes(b'source "$HOME/parts/env.zsh"\n' + init + tail)
+        self.assertEqual(lookup(observed()), '.config/starship.toml')
+        for conflict in (init, b'prompt_starship_precmd() { :; }\n', b'export STARSHIP_CONFIG="$HOME/.config/starship/x.toml"\n',
+                         b'eval "$OTHER"\n'):
+            leaf.write_bytes(conflict)
+            self.assertFalse(has_starship())
+
+    def test_starship_provider_transition_and_independent_selection(self):
+        self.isolate_starship_startup()
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        source, target = self.observation_home(), self.observation_home()
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        with tempfile.TemporaryDirectory(prefix='mb-star-', dir='/private/tmp') as directory:
+            prefix = Path(directory)
+            launcher = self.source_file(prefix, 'bin/brew', b'#!/bin/bash\nexit 99\n')
+            launcher.chmod(0o700)
+            (prefix / 'Cellar').mkdir()
+            (prefix / 'Library/Homebrew').mkdir(parents=True)
+            stamp = functions.providers._stamp
+            def protected(path, evidence, **options):
+                return path.lstat() if path == Path('/private/tmp') else stamp(path, evidence, **options)
+            with patch.object(functions.providers, '_prefixes', return_value=[prefix]), patch.object(functions.providers, '_stamp', protected):
+                config = '.config/starship.toml'
+                raw = b'add_newline = false\n'
+                self.source_file(source, config, raw)
+                init = f'eval "$({prefix}/bin/starship init zsh)"\n'.encode()
+                recovered = f'eval "$(PATH={prefix}/bin {prefix}/bin/starship init zsh)"\n'.encode()
+                self.source_file(source, '.zshrc', init)
+                def observe():
+                    return functions.observe.observe(str(source), helper, aliases=True, independent=True,
+                        environment=True, settings=True, completion=True, starship=True)
+                saved = observe().snapshot
+                rows = {r['kind']: r['id'] for r in saved._value['items']}
+                self.assertEqual(set(rows), {'initializer', 'starship-config'})
+                activation, file_id = rows['initializer'], rows['starship-config']
+                def plan(value=saved, install=False):
+                    return functions.plan(value, str(target), helper=helper, starship_package=install)
+                self.assertEqual({r['id']: status for r, status, _ in plan().rows},
+                                 {activation: 'unverified', file_id: 'missing'})
+                preview = plan(install=True)
+                self.assertTrue(preview.awaiting_install)
+                self.assertEqual({status for _, status, _ in preview.rows}, {'missing'}, preview.rows)
+                ledger = self.observation_home()
+                self.source_file(ledger, 'item-identities.json', b'{"formula:starship":"formula:starship"}')
+                failed = self.source_file(ledger, 'failed-items.json', b'["formula:starship"]')
+                def restore(observation):
+                    return functions.publish(saved, str(target), helper=helper, starship_package=True,
+                        expected=observation.evidence, install_observation=observation.install_observation,
+                        activation_approvals=[activation], item_state=ledger)
+                with self.assertRaisesRegex(ValueError, 'tool_missing_prerequisite'):
+                    restore(preview)
+                # Model only Homebrew's allowed install transition. No package manager runs.
+                binary = prefix / 'Cellar/starship/2/bin/starship'
+                binary.parent.mkdir(parents=True)
+                shutil.copyfile('/usr/bin/true', binary)
+                binary.chmod(0o755)
+                receipt = binary.parents[1] / 'INSTALL_RECEIPT.json'
+                receipt.write_text(json.dumps(dict(source=dict(tap='foreign/tap'), poured_from_bottle=True, arch=platform.machine())))
+                (prefix / 'bin/starship').symlink_to('../Cellar/starship/2/bin/starship')
+                with self.assertRaisesRegex(ValueError, 'target_changed'):
+                    restore(preview)
+                self.assertFalse((target / '.zshrc').exists())
+                receipt.write_text(receipt.read_text().replace('foreign/tap', 'homebrew/core'))
+                self.assertEqual(plan(install=True).install_observation, preview.install_observation)
+                self.assertFalse(plan(install=True).awaiting_install)
+                with self.assertRaisesRegex(ValueError, 'tool_observation_prerequisite'):
+                    restore(preview)
+                self.assertFalse((target / '.zshrc').exists())
+                failed.write_bytes(b'[]')
+                # A matching install cannot authorize a different startup input.
+                self.source_file(target, '.zshrc', b'# newer target\n')
+                with self.assertRaisesRegex(ValueError, 'target_changed'):
+                    restore(preview)
+                self.assertFalse((target / config).exists())
+                (target / '.zshrc').unlink()
+                self.assertTrue(restore(preview))
+                self.assertEqual((target / config).read_bytes(), raw)
+                self.assertEqual((target / '.zshrc').read_bytes(), recovered)
+                self.assertEqual({status for _, status, _ in plan().rows}, {'matching'})
+                self.assertFalse(functions.publish(saved, str(target), expected=plan().evidence, helper=helper))
+                bare_source = f'export PATH="{prefix}/bin:$PATH"\neval "$(starship init zsh)"\n'.encode()
+                (source / '.zshrc').write_bytes(bare_source)
+                original = observe().snapshot
+                original_plan = functions.plan(original, str(source), helper=helper)
+                self.assertEqual({status for _, status, _ in original_plan.rows}, {'matching'}, original_plan.rows)
+                self.assertFalse(original_plan.writes)
+                # Narrowing never implicitly creates config, declares initialization or installs a provider.
+                init_only = functions.state.select(saved, [activation])
+                file_only = functions.state.select(saved, [file_id])
+                (target / config).unlink()
+                self.assertEqual(plan(init_only).rows[0][1:], ('unverified', 'dependency_prerequisite'))
+                self.assertTrue(functions.publish(file_only, str(target), helper=helper, expected=plan(file_only).evidence))
+                script = dict(path='Scripts/independent', text='#!/bin/sh\nprintf fixture\n', mode=0o700, managed=False)
+                script_file = self.source_file(target, script['path'], script['text'].encode())
+                script_file.chmod(0o700)
+                combined = functions.state.with_scripts(file_only, [script])
+                (target / config).unlink()
+                pending = plan(combined)
+                self.assertEqual({r['kind']: status for r, status, _ in pending.rows},
+                                 {'starship-config': 'missing', 'script': 'matching'})
+                self.assertTrue(functions.publish(combined, str(target), helper=helper, expected=pending.evidence))
+                self.assertFalse(functions.publish(combined, str(target), helper=helper, expected=plan(combined).evidence))
+                (target / '.zshrc').write_bytes(init + init)
+                self.assertFalse(plan().writes)
+                self.assertNotEqual(next(status for r, status, _ in plan().rows if r['id'] == activation), 'matching')
+                (target / config).unlink()
+                (target / config).symlink_to(source / config)
+                self.assertEqual(plan(file_only).rows[0][1], 'unverified')
+                self.assertEqual((source / config).read_bytes(), raw)
+
+                # Both the original absolute brew invocation and its canonical
+                # declarative recovery establish lookup, subject to different proofs.
+                for directory in ('share/zsh/site-functions', 'sbin', 'share/man', 'share/info'):
+                    (prefix / directory).mkdir(parents=True, exist_ok=True)
+                self.source_file(prefix, 'completions/zsh/_brew', b'#compdef brew\n')
+                site = prefix / 'share/zsh/site-functions'
+                (site / '_brew').symlink_to('../../../completions/zsh/_brew')
+                dispatcher = self.source_file(prefix, 'Library/Homebrew/brew.sh', b'# fixture dispatch\n')
+                shellenv = self.source_file(prefix, 'Library/Homebrew/cmd/shellenv.sh',
+                                           b'echo \'export PATH="/fixture/bin:$PATH"\'\n'.replace(b'/fixture', str(prefix).encode()))
+                release = tuple(hashlib.sha256(f.read_bytes()).hexdigest() for f in (launcher, dispatcher, shellenv))
+                (source / config).unlink()
+                bare = b'eval "$(starship init zsh)"\n'
+                tail = b'source "$HOME/prompt-tail.zsh"\n'
+                self.source_file(source, 'prompt-tail.zsh', b'workdir() { :; }\n')
+                prepended = b'export PATH="$HOME/.local/bin:$PATH"\n'
+                earlier = source / '.local/bin'
+                earlier.mkdir(parents=True)
+                rc = source / '.zshrc'
+                def qualified():
+                    return bool(observe()._files['.zshrc'].get('qualified_starship'))
+                with patch.object(functions.providers, 'BREW_RELEASES', {release: ((), False)}):
+                    for setup in (f'eval "$({launcher} shellenv zsh)"', state.environment.brew_environment_block(str(prefix))):
+                        rc.write_text(setup + '\n')
+                        with rc.open('ab') as stream:
+                            stream.write(prepended + bare + tail)
+                        self.assertTrue(qualified(), setup)
+                        (earlier / 'starship').symlink_to('/absent')
+                        self.assertFalse(qualified())
+                        (earlier / 'starship').unlink()
+                        blocker = self.source_file(site, 'ADD-ZSH-HOOK', b'return 0\n')
+                        self.assertFalse(qualified())
+                        blocker.unlink()
+                    profile = self.source_file(source, '.zprofile', f'eval "$({launcher} shellenv zsh)"\n'.encode())
+                    rc.write_bytes(bare + tail)
+                    for inherited_path in ('/usr/bin:/bin', str(prefix / 'bin') + ':/usr/bin:/bin'):
+                        with patch.dict(os.environ, PATH=inherited_path):
+                            self.assertTrue(qualified())
+                    foreign = self.source_file(earlier, 'starship', b'#!/bin/sh\nexit 99\n')
+                    foreign.chmod(0o700)
+                    with patch.dict(os.environ, PATH=f'{earlier}:{prefix}/bin:/usr/bin:/bin'):
+                        self.assertFalse(qualified())
+                    # A historical absolute invocation still lets the hook generator
+                    # rediscover a foreign provider. The scoped publication does not.
+                    with patch.dict(os.environ, PATH=f'{earlier}:{prefix}/bin:/usr/bin:/bin'):
+                        rc.write_bytes(init + tail)
+                        self.assertFalse(qualified())
+                        rc.write_bytes(recovered + tail)
+                        self.assertTrue(qualified())
+                    for change in (b'hash starship=/other/bin/starship\n', b'alias starship=pwd\n',
+                                   b'starship() { :; }\n', b'export PATH="/other/bin"\n'):
+                        rc.write_bytes(change + bare + tail)
+                        self.assertFalse(qualified())
+                    surrounding = b'# prompt\n' + bare + b'# shortcuts\n' + tail + b'setopt interactivecomments\n'
+                    rc.write_bytes(surrounding)
+                    self.assertTrue(qualified())
+                    selected = functions.state.select(observe().snapshot, [activation])
+                    unchanged = functions.plan(selected, str(source), helper=helper)
+                    self.assertEqual([status for _, status, _ in unchanged.report_rows(compare=True)], ['matching'])
+                    self.assertFalse(unchanged.writes)
+                    self.assertEqual(rc.read_bytes(), surrounding)
+                    rebuild = self.observation_home()
+                    self.source_file(rebuild, '.zprofile', profile.read_bytes())
+                    self.source_file(rebuild, 'prompt-tail.zsh', (source / 'prompt-tail.zsh').read_bytes())
+                    retained = self.source_file(rebuild, '.zshrc', surrounding.replace(bare, b''))
+                    before = functions.plan(selected, str(rebuild), helper=helper)
+                    self.assertEqual(before.rows[0][1:], ('missing', 'add'))
+                    self.assertTrue(functions.publish(selected, str(rebuild), helper=helper, expected=before.evidence,
+                                                      activation_approvals=[activation]))
+                    self.assertEqual(retained.read_bytes(), surrounding.replace(bare, recovered))
+                    self.assertFalse((rebuild / config).exists())
+                    verified = functions.plan(selected, str(rebuild), helper=helper)
+                    self.assertEqual([status for _, status, _ in verified.report_rows(compare=True)], ['matching'])
+                    self.assertFalse(functions.publish(selected, str(rebuild), helper=helper, expected=verified.evidence))
+                    self.mixed_starship_path(source, helper, bare, recovered, tail, prepended, config, raw)
+                    dispatcher.write_bytes(b'# changed dispatch\n')
+                    self.assertFalse(qualified())
+                    profile.write_text(state.environment.brew_environment_block(str(prefix)) + '\n')
+                    rc.write_bytes(profile.read_bytes() + bare + tail)
+                    self.assertTrue(qualified())
+
+    def mixed_starship_path(self, home, helper, bare, recovered, tail, prepend, config, raw):
+        rc, toml = home / '.zshrc', home / config
+        original = b'# prompt\n' + bare + tail + prepend + b'setopt interactivecomments\n'
+        rc.write_bytes(original)
+        self.source_file(home, config, raw)
+        observed = functions.observe.observe(str(home), helper, aliases=True, independent=True, environment=True,
+            settings=True, completion=True, brew_environment=True, starship=True)
+        ids = {r['key']: r['id'] for r in observed.snapshot._value['items']}
+        saved = functions.state.select(observed.snapshot, [ids[k] for k in ('Homebrew', 'Starship', 'PATH', config)])
+        self.assertEqual([(edge['owner'], edge['target']['id']) for edge in saved._value['dependencies']
+                          if edge['relation'] == 'reads' and edge['owner'] == ids['PATH']], [(ids['PATH'], ids['Homebrew'])])
+        def plan():
+            return functions.plan(saved, str(home), helper=helper)
+        def statuses(p):
+            return {r['key']: status for r, status, _ in p.report_rows(compare=True)}
+        matched = dict.fromkeys(('Homebrew', 'PATH', 'Starship', config), 'matching')
+        self.assertEqual(statuses(plan()), matched)
+        stripped = original.replace(bare, b'')
+        rc.write_bytes(stripped)
+        toml.unlink()
+        partial = plan()
+        self.assertEqual(statuses(partial), dict(matched, **{'Starship': 'missing', config: 'missing'}))
+        # Equal declaration bytes cannot attest another edit across an opaque site.
+        rc.write_bytes(stripped.replace(prepend, b'eval "$UNKNOWN"\n' + prepend))
+        self.assertNotEqual(statuses(plan())['PATH'], 'matching')
+        with self.assertRaises(ValueError):
+            functions.publish(saved, str(home), helper=helper, expected=partial.evidence, activation_approvals=[ids['Starship']])
+        self.assertFalse(toml.exists())
+        rc.write_bytes(stripped)
+        profile = home / '.zprofile'
+        producer = profile.read_bytes()
+        profile.write_bytes(b'export PATH="/other/bin"\n')
+        self.assertNotEqual(statuses(plan())['PATH'], 'matching')
+        profile.write_bytes(producer)
+        self.assertTrue(functions.publish(saved, str(home), helper=helper, expected=plan().evidence, activation_approvals=[ids['Starship']]))
+        self.assertEqual(rc.read_bytes(), original.replace(bare, recovered))
+        self.assertEqual(toml.read_bytes(), raw)
+        self.assertEqual(profile.read_bytes(), producer)
+        self.assertEqual(statuses(plan()), matched)
+        noop = plan()
+        self.assertFalse(noop.writes)
+        self.assertFalse(functions.publish(saved, str(home), helper=helper, expected=noop.evidence))
+
     def test_completion_dependencies_and_placement(self):
         if not self.enforcing():
             self.skipTest('Requires enforced parser launch')

@@ -275,6 +275,14 @@ mandatory full-suite cycle after every correction or checkpoint.
   Preserve mandatory consent and accurate diagnostics. New visible statuses,
   labels, indicators, controls or layouts require explicit operator approval.
   If approved components cannot convey required information, request a product decision.
+  Preserve the published Rebuild confirmation, including the standard Preview
+  sentence and the conditional warning for genuinely blocked selected work.
+  Keep provider-specific explanations out of the sheet. For standard Shell Integrations, requirement selection, the
+  prepared Preview and final Rebuild confirmation authorize the exact planned
+  initializers for qualified target-local providers. Apply this boundary to
+  Starship and to future fzf and zoxide qualification. Recheck scope and provider
+  evidence at Execute. Keep Scripts and SSH approvals independent. Keep routine
+  explanations out of Preview rows and reserve Needs Attention for specific problems.
 - **Reuse prior PASS evidence:** record its command, scope, revision/patch context
   and relevant environment assumptions. Retain it when diff review confirms the
   tested code, dependencies, fixtures and contracts are unchanged. Revalidate only

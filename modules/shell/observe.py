@@ -265,7 +265,7 @@ def _equivalent(candidates, files, loads, context):
 
 
 def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: False, _ignore_pending=(), aliases=False,
-            independent=False, _additional_sources=(), environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
+            independent=False, _additional_sources=(), environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False):
     """Observe only an explicit HOME and trusted Parser; never ambient ZDOTDIR.
 
     Contexts are hypothetical standard startup sequences. System startup files,
@@ -284,7 +284,7 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         parser.preflight(cancelled=cancelled)
         with base.home_directory(home) as (_, stable):
             result = _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, _additional_sources,
-                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment)
+                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, ignore_pending=_ignore_pending)
             stable()
             return result
     except (Invalid, client.Invalid):
@@ -293,17 +293,17 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         raise Invalid('source_changed' if str(exc) == 'target_changed' else 'observation_failed') from None
 
 
-def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
+def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, ignore_pending=()):
     """Reparse proposed original-source appends against the frozen, already observed startup graph."""
     def read(path):
         if path not in observed._inputs:
             raise Invalid('source_changed')
         file = observed._inputs[path]
         return appends.get(path, file['raw']), file['stamp']
-    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment)
+    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, ignore_pending=ignore_pending)
 
 
-def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False):
+def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, ignore_pending=()):
     contexts = [c for c in CONTEXTS if c in contexts]
     deadline = time.monotonic() + OBSERVATION_SECONDS
     provider_evidence = {}
@@ -385,7 +385,7 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         record['boundaries'].add((first, last))
                         text = state.utf8(raw[first:last])
                         try:
-                            kind, key, intent = state.environment.classify(text, settings=settings, completion=completion, brew_environment=brew_environment)
+                            kind, key, intent = state.environment.classify(text, settings=settings, completion=completion, brew_environment=brew_environment, starship=starship)
                         except state.environment.Excluded as exc:
                             record['all_outer_known'] = False
                             if completion and re.search(r'\b(?:compinit|autoload|fpath|FPATH|zstyle|compdef)\b', text):
@@ -647,12 +647,16 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         file.setdefault('completion_shellenv', set()).add(tuple(bounds))
                     except (ValueError, OSError):
                         continue
+        if starship and any(ir.get('starship_contract') for f in files.values()
+                            for _, _, ir, _ in f.get('environment', ())):
+            _starship_shellenv_sites(files, home, provider_evidence)
         provider_completion = brew_capability and any(
             f.get('completion_shellenv') or any(kind == 'path-operation' or
                 kind == 'setting' and intent.get('directory') and not intent['directory'].startswith('~/')
                 for kind, _, intent, _ in f.get('environment', ())) for f in files.values())
         completion_inventories = {}
         shadowed = {name for f in files.values() for name in f['names'] + f['alias_names']}
+        config_source = None
         for path, file in files.items():
             if file['status'] not in ('observed', 'partial') or not file['source']:
                 continue
@@ -689,6 +693,37 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                 ordinals[kind, key] = order + 1
                 row = dict(kind=kind, key=key, source=source_id, loads=[load['id'] for load in visits],
                            details=dict(span=bounds, ordinal=order, intent=intent))
+                if intent.get('starship_contract'):
+                    try:
+                        path_to_config = state.starship.startup_config(files, path, bounds[0], home,
+                            bounded=_bounded_operations, control_parameter=state.environment.control_parameter)
+                        raw, mode, evidence, missing = state.starship.file_observation(
+                            home, path_to_config, state.legacy(), state.environment.PRIVATE, ignore_pending)
+                        fingerprint = state.digest(raw) if raw is not None else None
+                        provider_evidence['starship-config'] = [evidence, missing, fingerprint]
+                        row['details']['starship_config'] = dict(path=path_to_config, sha256=fingerprint)
+                        # Other declarations can precede this exact, independently
+                        # qualified terminal activation. Do not infer hook effects.
+                        try:
+                            facts = {}
+                            local = providers.executable(intent, facts, home).split()[0]
+                            state.starship.startup_config(files, path, bounds[0], home, bounded=_bounded_operations,
+                                control_parameter=state.environment.control_parameter, executable=local,
+                                bare=intent['variant'].split()[0] == 'starship',
+                                absent=lambda directory: providers.starship_absent(directory, home, facts))
+                            file.setdefault('qualified_starship', set()).add(tuple(bounds))
+                            provider_evidence['starship-installation'] = facts
+                        except (OSError, ValueError):
+                            pass
+                        if raw is not None and config_source is None:
+                            config_source = state.source_record(path_to_config, raw, 'starship-config')
+                            config_id = state.identity('starship-config', path_to_config)
+                            items.append(dict(kind='starship-config', key=path_to_config, id=config_id,
+                                              source=config_source['id'], loads=[], details=dict(mode=mode)))
+                            contents[config_id] = raw
+                    except (ValueError, OSError):
+                        file.setdefault('environment_exclusions', set()).add('unqualified_starship')
+                        continue
                 if provider_completion and kind == 'setting' and intent['group'] == 'completion':
                     row['details']['completion_policy'] = 'provider-v1'
                 if key == 'COMPLETION_INIT' and kind == 'setting' and intent.get('directory'):
@@ -723,7 +758,8 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         load = load_map.get(load['parent'])
     check()
     try:
-        snapshot = state.assemble([f['source'] for f in files.values() if f['source'] and f['source']['id'] in used_sources],
+        snapshot = state.assemble([f['source'] for f in files.values() if f['source'] and f['source']['id'] in used_sources] +
+                                  ([config_source] if environment and config_source is not None else []),
                                   [r for r in loads if r['id'] in used_loads], items, state.parameter_dependencies(items, loads), contents)
     except state.Invalid as exc:
         raise Invalid('resource_limit' if str(exc) == 'shell_state_resource_limit' else 'observation_failed') from None
@@ -746,6 +782,29 @@ def _completion_spans(raw, bounds):
         result.append((first, last))
         index += 1
     return result
+
+
+def _starship_shellenv_sites(files, home, evidence):
+    qualified = {}
+    for file in files.values():
+        for span in file.get('boundaries', ()):
+            raw = file['raw'][slice(*span)]
+            if b'/bin/brew shellenv' not in raw and not raw.startswith(b'if [['):
+                continue
+            try:
+                kind, name, intent = state.environment.classify(state.utf8(raw), brew_environment=True)
+                if (kind, name) != ('initializer', 'Homebrew'):
+                    continue
+                key = intent['variant']
+                if intent['guard']:
+                    continue
+                if key not in qualified:
+                    facts = {}
+                    qualified[key] = providers.starship_shellenv_bin(intent, facts, home)
+                    evidence.setdefault('starship-shellenv', {})[key] = facts
+                file.setdefault('starship_brew', {})[span] = qualified[key]
+            except (OSError, ValueError):
+                continue
 
 
 def _bounded_operations(file):
@@ -974,6 +1033,10 @@ def setting_issue(row, observed, *, capturing=False, adding=False, exact_sources
         return 'source_prerequisite'
     if {v['id'] for v in visits.values() if v['source'] == row['source']} != set(row['loads']):
         return 'source_prerequisite'
+    def subsequent_activation(file, site):
+        return (tuple(site) in file.get('qualified_starship', ()) and
+                all(state.load_position(visits, visit['id'], site[0]) > points[visit['context']]
+                    for visit in active[file['source']['id']]))
     shadowed = {name for f in files for name in f['names'] + f['alias_names']}
     if _setting_command(row['details']['intent']) in shadowed:
         return 'source_prerequisite'
@@ -1017,7 +1080,7 @@ def setting_issue(row, observed, *, capturing=False, adding=False, exact_sources
             if _bounded_operations(file) is None or file.get('environment_exclusions', set()) & {'unqualified_completion'}:
                 return 'source_prerequisite'
             for kind, name, intent, span in file.get('environment', ()):
-                if tuple(span) in file.get('completion_shellenv', ()):
+                if tuple(span) in file.get('completion_shellenv', ()) or subsequent_activation(file, span):
                     continue
                 writes, _ = state.environment.parameter_uses(name, intent)
                 if brew_sites and any(n.startswith(('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME')) for n in writes):
@@ -1040,7 +1103,7 @@ def setting_issue(row, observed, *, capturing=False, adding=False, exact_sources
             return 'source_prerequisite'
         source = file['source']['id']
         for site, commands, effect, keys in file['setting_sites']:
-            if source == row['source'] and site == owner_site:
+            if (source == row['source'] and site == owner_site) or subsequent_activation(file, site):
                 continue
             if key in keys:
                 return 'target_conflict' if effect == 'declaration' else 'dependency_prerequisite'

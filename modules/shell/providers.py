@@ -120,9 +120,9 @@ def _bytes(path, evidence, limit, *, executable=False):
     return raw
 
 
-def _release_binary(path, evidence, allowed):
+def _native_binary(path, evidence, *, allowed):
     info = _checked(path, evidence, executable=True)
-    if not allowed or info.st_size > 192 * 1024 * 1024:
+    if info.st_size > 192 * 1024 * 1024:
         raise Unqualified('tool_observation_prerequisite')
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
         digest = hashlib.sha256()
@@ -131,11 +131,18 @@ def _release_binary(path, evidence, allowed):
                 raise Unqualified('tool_observation_prerequisite')
             digest.update(data)
         if (file_policy.stamp(info) != file_policy.stamp(os.fstat(stream.fileno())) or
-                file_policy.stamp(info) != file_policy.stamp(path.lstat()) or digest.hexdigest() not in allowed):
+                file_policy.stamp(info) != file_policy.stamp(path.lstat()) or
+                (allowed is not None and digest.hexdigest() not in allowed)):
             raise Unqualified('tool_observation_prerequisite')
         _native_image(stream.fileno())
     evidence[str(path)].append(digest.hexdigest())
     return info
+
+
+def _release_binary(path, evidence, allowed):
+    if not allowed:
+        raise Unqualified('tool_observation_prerequisite')
+    return _native_binary(path, evidence, allowed=allowed)
 
 
 def _native_image(fd):
@@ -339,6 +346,53 @@ def brew_environment_prefix(evidence, home):
     return str(prefix)
 
 
+def starship_absent(directory, home, evidence):
+    """Prove an earlier, local search slot has no entry named starship."""
+    if directory in ('~/bin', '~/.local/bin'):
+        path = Path(home) / directory[2:]
+    elif directory in ('/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/opt/homebrew/bin'):
+        path = Path(directory)
+    else:
+        return False
+    _checked_directory(path, evidence)
+    try:
+        (path / 'starship').lstat()
+    except FileNotFoundError:
+        _checked_directory(path, evidence)
+        evidence[str(path / 'starship')] = 'absent'
+        return True
+    return False
+
+
+def starship_shellenv_bin(intent, evidence, home):
+    """Prove the leading directory of an already present Zsh declaration."""
+    prefix = Path(brew_environment_prefix(evidence, home))
+    token, arguments = intent['variant'].split(' ', 1)
+    if intent['guard'] or token != str(prefix / 'bin/brew'):
+        raise Unqualified('tool_observation_prerequisite')
+    if arguments != 'environment-v1':
+        if arguments != 'shellenv zsh':
+            raise Unqualified('tool_observation_prerequisite')
+        # A layout can supply our own assignments. Binding the behavior of an
+        # existing eval requires the separate reviewed executable contract.
+        executable(intent, evidence, home)
+        repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
+        command = repo / 'Library/Homebrew/cmd/shellenv.sh'
+        shellenv = _bytes(command, {}, 131072)
+        if hashlib.sha256(shellenv).hexdigest() != evidence[str(command)][-1] or b'path_helper' in shellenv:
+            raise Unqualified('tool_observation_prerequisite')
+    site = prefix / 'share/zsh/site-functions'
+    # brew_environment_prefix bound the directory and its completion entries.
+    # An additional plain function or compiled wordcode can shadow hook helpers.
+    with os.scandir(site) as entries:
+        if any(index >= 1024 or entry.name.casefold() == 'add-zsh-hook' or entry.name.casefold().endswith('.zwc')
+               for index, entry in enumerate(entries)):
+            raise Unqualified('tool_observation_prerequisite')
+    if site.stat().st_ctime_ns != evidence[str(site)][-1]:
+        raise Unqualified('tool_observation_prerequisite')
+    return str(prefix / 'bin')
+
+
 def _installation(prefix, evidence):
     repo, brew = brew_layout(prefix, evidence)
     files = [brew, repo / 'Library/Homebrew/brew.sh', repo / 'Library/Homebrew/cmd/shellenv.sh']
@@ -475,7 +529,15 @@ def _formula(prefix, name, evidence, home):
             raise Unqualified('tool_observation_prerequisite')
         _pyenv(real.parent.parent, home, evidence)
         return link
-    info = _release_binary(real, evidence, FORMULA_BINARIES.get((name, arch), ()))
+    if name == 'starship':
+        # The target-local provider is the trust principal for this one recipe.
+        # Its digest binds Preview to Execute, independently of release number.
+        if (relative.parts[1:] != ('bin', 'starship') or real != link.resolve(strict=True)
+                or link.readlink() != Path('../Cellar/starship') / relative):
+            raise Unqualified('tool_observation_prerequisite')
+        info = _native_binary(real, evidence, allowed=None)
+    else:
+        info = _release_binary(real, evidence, FORMULA_BINARIES.get((name, arch), ()))
     _verify_code(real, info)
     return link
 
@@ -494,6 +556,42 @@ def _verify_code(real, info, requirements=()):
             raise Unqualified('tool_observation_prerequisite')
 
 
+def verified_starship_install(directory):
+    """Require the Applications executor's same-operation identity and post-Verify ledger."""
+    if not directory:
+        raise Unqualified('tool_observation_prerequisite')
+    with file_policy.home_directory(str(directory)) as (fd, recheck):
+        if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+            raise Unqualified('tool_observation_prerequisite')
+        def read(name):
+            return json.loads(file_policy.read_file(name, fd, private=True, limit=1024 * 1024))
+        identities, failed = read('item-identities.json'), read('failed-items.json')
+        if not isinstance(identities, dict) or not isinstance(failed, list):
+            raise Unqualified('tool_observation_prerequisite')
+        canonical = identities.get('formula:starship')
+        if canonical not in ('formula:starship', 'formula:homebrew/core/starship') or canonical in failed:
+            raise Unqualified('tool_observation_prerequisite')
+        recheck()
+
+
+def starship_slot(evidence):
+    """Bind the one installed Homebrew layout before and after a selected formula install."""
+    slots = []
+    for prefix in _prefixes(evidence):
+        try:
+            brew_layout(prefix, evidence)
+        except FileNotFoundError:
+            if os.path.lexists(prefix / 'bin/brew'):
+                raise Unqualified('tool_observation_prerequisite')
+            continue
+        _checked_directory(prefix / 'bin', evidence)
+        _checked_directory(prefix / 'Cellar', evidence)
+        slots.append(prefix)
+    if len(slots) != 1:
+        raise Unqualified('tool_observation_prerequisite')
+    return slots[0]
+
+
 def executable(intent, evidence, home=None):
     """Return a fixed absolute invocation bound independently to the target."""
     variant = intent['variant']
@@ -509,7 +607,11 @@ def executable(intent, evidence, home=None):
         standalone = True
     for prefix in _prefixes(evidence):
         try:
-            if name == 'brew':
+            if name == 'starship':
+                if args != 'init zsh':
+                    raise Unqualified('tool_observation_prerequisite')
+                brew_layout(prefix, evidence)
+            elif name == 'brew':
                 brew = _installation(prefix, evidence)
             else:
                 repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix

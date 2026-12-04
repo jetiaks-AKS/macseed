@@ -202,6 +202,9 @@ struct RestoreSelectionContent: View {
     var expandAll: Binding<Bool>? = nil
     @RestoreViewState<Set<String>> private var expanded = []
     private var areas: [CoreRestoreInspection.Area] { RestoreSelectionPresentation.ordered(model.selectionAreas) }
+    private var integrations: ShellSettingsSelection {
+        ShellSettingsSelection(items: model.starshipItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectShellItems)
+    }
     private var shellSettings: ShellSettingsSelection {
         ShellSettingsSelection(items: model.shellSettingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectShellItems)
     }
@@ -215,7 +218,7 @@ struct RestoreSelectionContent: View {
     private func disclosureIDs(advanced: Bool) -> Set<String> {
         RestoreSelectionPresentation.disclosureIDs(areas, advanced: advanced, secureAvailable: model.inspection?.secureComponent == true)
             .union(advanced && !model.shellScriptCandidates.isEmpty ? [ShellCommandPresentation.scriptsID] : [])
-            .union(advanced ? shellSettings.disclosureIDs : [])
+            .union(advanced ? (shellSettings.disclosureIDs + (model.starshipItems.isEmpty ? [] : [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])) : [])
             .union(advanced && !environmentIDs.isEmpty ? [DeveloperSelectionGroup.environmentID] : [])
     }
     private var treeExpansion: Binding<Set<String>> {
@@ -258,6 +261,9 @@ struct RestoreSelectionContent: View {
                 settingsStatus: AnyView(shellSettings.parentStatus),
                 settingsSelection: shellSettings.checkbox(model.shellSettingItems, title: DeveloperSelectionGroup.settingsTitle),
                 settingsItems: shellSettings.rows(expanded: treeExpansion),
+                integrationsStatus: AnyView(integrations.parentStatus),
+                integrationsSelection: integrations.checkbox(model.starshipItems, title: DeveloperSelectionGroup.integrationsTitle),
+                integrationsItems: integrations.starshipRows(expanded: treeExpansion),
                 shellCommandsSelection: AnyView(NativeSelectionCheckbox("", state: commandsState,
                     accessibilityTitle: "Select Custom Commands", mixedSelectsAll: false) { model.selectShellParent(included: $0, commandsOnly: true) }
                     .disabled(!model.developerGroupAvailable(.shell) || model.runtime.isActive)),

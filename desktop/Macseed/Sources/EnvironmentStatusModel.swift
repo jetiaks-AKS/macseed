@@ -534,7 +534,8 @@ struct EnvironmentStatusPresentation {
             let environment = domain == "shell-zsh" && result.records.verificationRecords.contains { $0.domain == domain && CoreCaptureInventoryRow.Item.isEnvironmentID($0.itemID) }
             let declarations = result.records.verificationRecords.filter { $0.domain == domain && CoreCaptureInventoryRow.Item.isEnvironmentID($0.itemID) }
             let settings = declarations.filter { CoreCaptureInventoryRow.Item.isSettingID($0.itemID) }
-            let mixed = scriptShell || (!settings.isEmpty && settings.count < declarations.count)
+            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.itemID) }
+            let mixed = !integrations.isEmpty || scriptShell || (!settings.isEmpty && settings.count < declarations.count)
             let shellTitle = environment ? (mixed ? "Shell" : (settings.isEmpty ? "Variables & PATH" : DeveloperSelectionGroup.settingsTitle)) : nil
             // Keep Check's existing single category, with a title that also covers files.
             return DisplayCategory(id: domain, title: shellTitle ?? DeveloperSelectionGroup.label(domain, fallback: legacyShell ? DeveloperSelectionGroup.settingsTitle : scriptShell ? "Custom Commands" : names[domain]?.0 ?? domain), symbol: names[domain]?.1 ?? "folder", items: ShellDefinitionPresentation.ordered(grouped[domain]!, domain: domain, id: { $0.id }, name: { $0.title }))
@@ -655,9 +656,11 @@ struct EnvironmentStatusSection: Identifiable {
                 return [DisplayCategory(id: ShellCommandPresentation.commandsID, title: "Custom Commands", symbol: "terminal",
                                         items: member.items.filter { !ids.contains($0.id) }),
                         DisplayCategory(id: DeveloperSelectionGroup.environmentID, title: "Variables & PATH", symbol: "list.bullet.rectangle",
-                                        items: environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") }),
+                                        items: environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && !$0.id.hasPrefix("shell-zsh:shell-starship-") }),
                         DisplayCategory(id: DeveloperSelectionGroup.settingsID, title: DeveloperSelectionGroup.settingsTitle, symbol: "slider.horizontal.3",
-                                        items: environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") })].filter { !$0.items.isEmpty }
+                                        items: environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") }),
+                        DisplayCategory(id: DeveloperSelectionGroup.integrationsID, title: DeveloperSelectionGroup.integrationsTitle, symbol: "terminal",
+                                        items: environment.filter { $0.id.hasPrefix("shell-zsh:shell-starship-") })].filter { !$0.items.isEmpty }
             }
             return Entry(category: DisplayCategory(id: id, title: title, symbol: symbol,
                 items: children.flatMap(\.items)), children: children)

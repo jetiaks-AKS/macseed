@@ -12,10 +12,13 @@ from typing import List, Literal, Optional, TypedDict, Union
 MAGIC = b'MBT-SHELL-STATE-1\n'
 MAGIC2 = b'MBT-SHELL-STATE-2\n'
 MAGIC3 = b'MBT-SHELL-STATE-3\n'
-MAGICS = (MAGIC, MAGIC2, MAGIC3, b'MBT-SHELL-STATE-4\n')
+MAGICS = (MAGIC, MAGIC2, MAGIC3, b'MBT-SHELL-STATE-4\n', b'MBT-SHELL-STATE-5\n')
 _environment_spec = importlib.util.spec_from_file_location('shell_environment', Path(__file__).with_name('environment.py'))
 environment = importlib.util.module_from_spec(_environment_spec)
 _environment_spec.loader.exec_module(environment)
+_starship_spec = importlib.util.spec_from_file_location('shell_starship', Path(__file__).with_name('starship.py'))
+starship = importlib.util.module_from_spec(_starship_spec)
+_starship_spec.loader.exec_module(starship)
 FEATURE = {'shell-state': 1}
 SNAPSHOT = 'generated/shell/zshrc.snapshot'
 DEFINITIONS = 'generated/shell/definitions.data'
@@ -39,7 +42,7 @@ _legacy = None
 class Source(TypedDict):
     id: str
     path: str
-    role: Literal['zsh', 'script']
+    role: Literal['zsh', 'script', 'starship-config']
     size: int
     sha256: str
 
@@ -65,7 +68,7 @@ class ContentRef(TypedDict):
 
 class Target(TypedDict):
     id: str
-    kind: Literal['alias', 'function', 'script', 'variable', 'path-operation', 'initializer', 'setting']
+    kind: Literal['alias', 'function', 'script', 'starship-config', 'variable', 'path-operation', 'initializer', 'setting']
     key: str
 
 
@@ -172,6 +175,9 @@ def path(value):
 
 
 def identity(kind, key):
+    if kind == 'starship-config':
+        require(starship.path_supported(key), 'identity_invalid')
+        return 'shell-starship-config:' + digest(path(key).encode())
     require(type(kind) is str and kind in KINDS, 'unsupported_contract')
     if kind == 'script':
         return legacy().file_identity(path(key))
@@ -183,6 +189,13 @@ def item_identity(row):
     if row['kind'] not in environment.KINDS:
         return identity(row['kind'], row['key'])
     details = row['details']
+    if row['kind'] == 'initializer' and type(details) is dict and type(details.get('intent')) is dict and details['intent'].get('starship_contract'):
+        keys(details, 'span ordinal intent starship_config')
+        config = details['starship_config']
+        keys(config, 'path sha256')
+        require(starship.path_supported(config['path']) and
+                (config['sha256'] is None or type(config['sha256']) is str and HEX.fullmatch(config['sha256'])), 'content_invalid')
+        details = {k: v for k, v in details.items() if k != 'starship_config'}
     policy = type(details) is dict and 'completion_policy' in details
     if policy:
         require(row['kind'] == 'setting' and type(details.get('intent')) is dict and details['intent'].get('group') == 'completion' and
@@ -208,7 +221,8 @@ def item_identity(row):
     integer(details['ordinal'], 0, MAX_DECLARATIONS - 1)
     require(type(row['key']) is str and type(row['source']) is str)
     key = [row['source'], row['key'], details['ordinal']]
-    return 'shell-' + row['kind'] + ':' + digest(json.dumps(key, separators=(',', ':')).encode())
+    kind = 'starship-init' if row['kind'] == 'initializer' and row['details']['intent'].get('starship_contract') else row['kind']
+    return 'shell-' + kind + ':' + digest(json.dumps(key, separators=(',', ':')).encode())
 
 
 def source_identity(value):
@@ -226,7 +240,7 @@ def content_identity(item_id):
 
 
 def source_record(value, raw, role='zsh') -> Source:
-    require(role in ('zsh', 'script'), 'unsupported_contract')
+    require(role in ('zsh', 'script', 'starship-config'), 'unsupported_contract')
     require(type(raw) is bytes and len(raw) <= (MAX_SOURCE if role == 'zsh' else legacy().MAX_FILE_BYTES),
             'resource_limit')
     utf8(raw)
@@ -332,6 +346,8 @@ def _contracts(items, dependencies, *, selection_evidence=False):
     kinds = {row['kind'] for row in items} | {row['target']['kind'] for row in dependencies}
     if any(row['kind'] == 'initializer' and row['details']['intent'].get('environment_contract') for row in items):
         kinds.add('homebrew-environment')
+    if any(row['kind'] == 'initializer' and row['details']['intent'].get('starship_contract') for row in items):
+        kinds.add('starship-activation')
     if any('completion_policy' in row['details'] for row in items):
         kinds.add('homebrew-completion')
     if selection_evidence:
@@ -350,11 +366,11 @@ def manifest_keys(value):
 
 def _validate(value, payloads):
     manifest_keys(value)
-    require(type(value['schema']) is int and value['schema'] in (1, 2, 3, 4) and
+    require(type(value['schema']) is int and value['schema'] in (1, 2, 3, 4, 5) and
             value['semantic_profile'] == f"shell-semantics-{value['schema']}" and value['resource_profile'] == RESOURCES,
             'unsupported_contract')
     contracts = value['required_contracts']
-    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence', 'homebrew-completion', 'homebrew-environment') if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
+    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence', 'homebrew-completion', 'homebrew-environment', 'starship-config', 'starship-activation') if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
             'unsupported_contract')
     sources = _rows(value, 'sources', MAX_SOURCES + legacy().MAX_FILES)
     loads = _rows(value, 'loads', MAX_LOADS)
@@ -364,10 +380,10 @@ def _validate(value, payloads):
     source_total, source_paths, zsh_sources, script_sources = 0, set(), 0, 0
     for row in sources:
         keys(row, 'id path role size sha256')
-        require(row['role'] in ('zsh', 'script'), 'unsupported_contract')
+        require(row['role'] in ('zsh', 'script', 'starship-config'), 'unsupported_contract')
         if value['schema'] >= 3:
             require(type(row['path']) is str and not legacy().sources.history_path(row['path']), 'content_invalid')
-        if value['schema'] == 4:
+        if value['schema'] >= 4:
             require(not legacy().sources.completion_cache(row['path']), 'content_invalid')
         require(row['id'] == source_identity(row['path']), 'identity_invalid')
         require(row['path'].casefold() not in source_paths, 'ambiguous_record')
@@ -428,6 +444,14 @@ def _validate(value, payloads):
         require(value['schema'] >= 2 or row['kind'] in KINDS, 'unsupported_contract')
         require(row['id'] == item_identity(row), 'identity_invalid')
     item_map = _indexed(items)
+    configurations = [r for r in items if r['kind'] == 'starship-config']
+    activations = [r for r in items if r['id'].startswith('shell-starship-init:')]
+    require(len(configurations) <= 1 and len(activations) <= 1, 'ambiguous_record')
+    if configurations and activations:
+        require(type(configurations[0]['source']) is str and configurations[0]['source'] in source_map, 'reference_invalid')
+        source = source_map[configurations[0]['source']]
+        require(activations[0]['details']['starship_config'] == dict(path=source['path'], sha256=source['sha256']),
+                'reference_invalid')
     names = [row['key'] for row in items if row['kind'] in ('alias', 'function')]
     require(len(names) == len(set(names)), 'ambiguous_record')
     used_sources, used_loads, used_refs, used_members = set(), set(), set(), set()
@@ -460,7 +484,15 @@ def _validate(value, payloads):
         content = raw[ref['offset']:ref['offset'] + ref['length']]
         require(digest(content) == ref['sha256'], 'content_invalid')
         text = utf8(content)
-        if row['kind'] == 'script':
+        if row['kind'] == 'starship-config':
+            keys(row['details'], 'mode')
+            require(source['role'] == 'starship-config' and source['path'] == row['key'] and not row['loads'])
+            require(type(row['details']['mode']) is int and row['details']['mode'] in (0o600, 0o640, 0o644))
+            require(ref['member'] == DEFINITIONS and ref['offset'] == offset and
+                    ref['length'] == source['size'] and ref['sha256'] == source['sha256'] and
+                    starship.admitted(content, environment.PRIVATE), 'content_invalid')
+            offset += ref['length']
+        elif row['kind'] == 'script':
             require(source['role'] == 'script' and source['path'] == row['key'] and not row['loads'])
             keys(row['details'], 'mode managed consent quarantine')
             require(row['details']['consent'] == 'file-transfer')
@@ -487,8 +519,8 @@ def _validate(value, payloads):
                 family = (row['source'], row['kind'], row['key'])
                 environment_order.setdefault(family, []).append((first, details['ordinal']))
                 try:
-                    kind, name, intent = environment.classify(text, settings=value['schema'] >= 3, completion=value['schema'] == 4,
-                        brew_environment='homebrew-environment' in contracts)
+                    kind, name, intent = environment.classify(text, settings=value['schema'] >= 3, completion=value['schema'] >= 4,
+                        brew_environment='homebrew-environment' in contracts, starship='starship-activation' in contracts)
                 except environment.Excluded:
                     raise Invalid('content_invalid') from None
                 require(row['kind'] == kind and row['key'] == name and
@@ -556,9 +588,10 @@ def _validate(value, payloads):
         require(value['schema'] >= 2 and type(witnesses) is dict and bool(witnesses) and
                 len(witnesses) + declarations <= MAX_DECLARATIONS, 'resource_limit')
         for key, receipt in witnesses.items():
-            require(re.fullmatch(r'shell-(?:variable|path-operation|initializer|setting|alias|function):[0-9a-f]{64}', key)
+            require(re.fullmatch(r'shell-(?:variable|path-operation|initializer|starship-init|setting|alias|function):[0-9a-f]{64}', key)
                     and key not in item_map, 'reference_invalid')
             require(value['schema'] >= 3 or not key.startswith('shell-setting:'), 'unsupported_contract')
+            require(value['schema'] >= 5 or not key.startswith('shell-starship-init:'), 'unsupported_contract')
             keys(receipt, 'unit sha256 size offset family ordinal visits')
             visits = _rows(receipt, 'visits', MAX_LOADS)
             require(visits, 'reference_invalid')
@@ -588,7 +621,7 @@ def _validate(value, payloads):
         require(type(bindings) is dict and len(bindings) <= MAX_DECLARATIONS, 'resource_limit')
         for key, fingerprint in bindings.items():
             require((key in item_map or key in witnesses) and
-                    key.startswith(('shell-variable:', 'shell-path-operation:', 'shell-initializer:', 'shell-setting:')) and
+                    key.startswith(('shell-variable:', 'shell-path-operation:', 'shell-initializer:', 'shell-starship-init:', 'shell-setting:')) and
                     type(fingerprint) is str and HEX.fullmatch(fingerprint), 'reference_invalid')
     orders = []
     for row in dependencies:
@@ -604,7 +637,7 @@ def _validate(value, payloads):
                     (_dependency_order(row), tuple(row['site'])) in ordered_reads, 'reference_invalid')
             orders.append(_dependency_order(row))
             continue
-        require(item_map[row['owner']]['kind'] not in environment.KINDS, 'unsupported_contract')
+        require(item_map[row['owner']]['kind'] not in environment.KINDS + ('starship-config',), 'unsupported_contract')
         require(target['id'] == identity(target['kind'], target['key']), 'identity_invalid')
         allowed = {'calls': ('function', 'invocation'), 'expands': ('alias', 'parse'),
                    'executes': ('script', 'invocation')}
@@ -678,6 +711,8 @@ def with_scripts(value, scripts):
 
 
 def declaration_schema(items):
+    if any(row['kind'] == 'starship-config' or row['details'].get('intent', {}).get('starship_contract') for row in items):
+        return 5
     if any(row['kind'] == 'setting' and row['details']['intent']['group'] == 'completion' for row in items):
         return 4
     if any(row['kind'] == 'setting' for row in items):
@@ -797,7 +832,7 @@ def select(state, item_ids) -> ShellState:
         ancestors = dict(previous.get('ancestors', {}))
         sources = {r['id']: r for r in value['sources']}
         for row in value['items']:
-            if row['id'] not in selected and row['kind'] != 'script' and not any(
+            if row['id'] not in selected and row['kind'] not in ('script', 'starship-config') and not any(
                     d['owner'] == row['id'] and d['relation'] != 'reads' for d in value['dependencies']):
                 source = sources[row['source']]
                 for visit in row['loads']:
@@ -810,6 +845,8 @@ def select(state, item_ids) -> ShellState:
                     sha256=source['sha256'], size=source['size'], offset=row['details']['span'][0],
                     family=declaration_family(row), ordinal=row['details'].get('ordinal'),
                     visits=[[[v['order'], v['site']] for v in route] for route in declaration_routes(row, loads)])
+        if declaration_schema(items) < 5:
+            witnesses = {key: receipt for key, receipt in witnesses.items() if not key.startswith('shell-starship-init:')}
         if declaration_schema(items) < 3:
             witnesses = {key: receipt for key, receipt in witnesses.items() if not key.startswith('shell-setting:')}
         if witnesses:
@@ -946,7 +983,7 @@ def declaration_order(snapshot):
     Contradictory context orders cannot be flattened into a managed file.
     """
     loads = {r['id']: r for r in snapshot._value['loads']}
-    items = {r['id']: r for r in snapshot._value['items'] if r['kind'] != 'script'}
+    items = {r['id']: r for r in snapshot._value['items'] if r['kind'] not in ('script', 'starship-config')}
     edges = {key: set() for key in items}
     rank = {}
     contexts = {}

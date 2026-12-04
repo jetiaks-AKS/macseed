@@ -276,6 +276,9 @@ struct EnvironmentComparisonDomain: View {
         category.id == DeveloperSelectionGroup.settingsID || (category.id == "shell-zsh" && category.title == DeveloperSelectionGroup.settingsTitle)
     }
     static func shellChildren(_ category: DisplayCategory) -> [DisplayCategory] {
+        if category.id == DeveloperSelectionGroup.integrationsID {
+            return [DisplayCategory(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal", items: category.items)]
+        }
         if isSettings(category) {
             return ShellSettingGroup.sections(category.items, by: \.shellSettingGroup).map { group, items in
                 DisplayCategory(id: group.disclosureID, title: group.title, symbol: "list.bullet",
@@ -291,8 +294,9 @@ struct EnvironmentComparisonDomain: View {
         let aliases = category.items.filter { !$0.id.hasPrefix("shell-zsh:shell-script:") && !environmentIDs.contains($0.id) }
         return [(ShellCommandPresentation.aliasesID, "Aliases & Functions", "terminal", aliases),
                 (ShellCommandPresentation.scriptsID, "Scripts", "applescript", scripts),
-                (DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") }),
-                (DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") })].compactMap { id, title, symbol, items in
+                (DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && !$0.id.hasPrefix("shell-zsh:shell-starship-") }),
+                (DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") }),
+                (DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", environment.filter { $0.id.hasPrefix("shell-zsh:shell-starship-") })].compactMap { id, title, symbol, items in
             items.isEmpty ? nil : DisplayCategory(id: id, title: title, symbol: symbol, items: items)
         }
     }

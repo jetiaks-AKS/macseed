@@ -262,6 +262,154 @@ _Task._launch = _fixture_ignored_constraint
     def test_settings_production_recovery(self):
         self.settings_recovery(initialized=False)
 
+    def test_starship_bundle_recovery(self):
+        for key in list(self.environment):
+            if key in ('ZDOTDIR', 'FPATH', 'STARSHIP_CONFIG') or key.startswith(('DYLD_', 'LD_')):
+                del self.environment[key]
+        rc, _, resources, chosen = self.functions_fixture()
+        if not self.functions_enforced:
+            self.assert_functions_unavailable(chosen)
+            return
+        with tempfile.TemporaryDirectory(prefix='mb-star-', dir='/private/tmp') as directory:
+            self.starship_bundle_fixture(rc, resources, Path(directory))
+
+    def starship_bundle_fixture(self, rc, resources, prefix):
+        for subdir in ('bin', 'Cellar', 'Library/Homebrew'):
+            (prefix / subdir).mkdir(mode=0o700, parents=True)
+        launcher = prefix / 'bin/brew'
+        launcher.write_bytes(b'#!/bin/bash\nexit 99\n')
+        launcher.chmod(0o700)
+        # Substitute only fixture enrollment and the shared sticky /private/tmp ancestor.
+        # Formula identity, receipt, Mach-O, signature and publication use production checks.
+        with (self.project / 'modules/shell/providers.py').open('a') as stream:
+            stream.write(f"\ndef _prefixes(evidence): return [Path({str(prefix)!r})]\n"
+                         "_fixture_stamp = _stamp\ndef _stamp(path, evidence, **options):\n"
+                         "    if path == Path('/private/tmp'): return path.lstat()\n"
+                         "    return _fixture_stamp(path, evidence, **options)\n")
+        keg = prefix / 'Cellar/starship/1/bin'
+        keg.mkdir(parents=True)
+        shutil.copyfile('/usr/bin/true', keg / 'starship')
+        (keg / 'starship').chmod(0o755)
+        receipt = dict(source=dict(tap='homebrew/core'), arch=os.uname().machine, poured_from_bottle=True)
+        (keg.parent / 'INSTALL_RECEIPT.json').write_text(json.dumps(receipt))
+        link = prefix / 'bin/starship'
+        link.symlink_to('../Cellar/starship/1/bin/starship')
+        (rc.parent / '.zshenv').write_bytes(b'')
+        retained = (b"setopt AUTO_CD\nautoload -Uz compinit\ncompinit -D\n"
+                    b'export EDITOR=nvim\nexport STARSHIP_CONFIG="$HOME/.config/starship/work.toml"\n')
+        alias = b"alias listing='ls -la'\n"
+        rc.write_bytes(retained + f'eval "$({link} init zsh)"\n'.encode() + alias)
+        relative = '.config/starship/work.toml'
+        config = self.home / relative
+        config.parent.mkdir(parents=True)
+        raw = (b'format = "$directory$nodejs$character"\n[character]\nsuccess_symbol = "[>](green)"\n'
+               b"[nodejs]\nformat = '\\[[$symbol($version)]($style)\\]'\n[os.symbols]\nMacos = 'M'\n")
+        config.write_bytes(raw)
+        config.chmod(0o600)
+        def data(reply):
+            result, events = reply
+            self.assertEqual(result.returncode, 0, events[-2:])
+            return events[-2]['data']
+        flags = dict(shell_environment=True, shell_settings=True, shell_completion=True, starship=True)
+        def inventory():
+            return next(row['items'] for row in data(self.invoke_capture(extra=flags))['inventory'] if row['domain'] == 'shell-zsh')
+        rows = inventory()
+        activation, = [r['item_id'] for r in rows if r['item_id'].startswith('shell-starship-init:')]
+        file_id, = [r['item_id'] for r in rows if r['item_id'].startswith('shell-starship-config:')]
+        ids = sorted(r['item_id'] for r in rows)
+        self.assertEqual(len(ids), 7, rows)
+        self.assertNotIn('work.toml', json.dumps(rows))
+        flags['shell_plaintext_ids'] = [r['item_id'] for r in rows if r.get('environment')]
+        selection = dict(categories=[], items={'shell-zsh': ids})
+        self.environment['CAPTURE_ITEM'] = 'starship'
+        capture = dict(categories=['homebrew-packages'], items=selection['items'], secure_identities=[])
+        archive = self.root / 'prompt.mbt'
+        ready = data(self.invoke_capture(selection=capture, extra=flags))
+        execute = dict(flags, destination=str(archive), expected_prepared_capture_id=ready['prepared_capture_id'])
+        refused, _ = self.invoke_capture('capture_execute', capture, execute)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertFalse(archive.exists())
+        saved = data(self.invoke_capture('capture_execute', capture, dict(execute, starship_activation_ids=[activation])))
+        self.assertEqual(saved['bundle']['required_features'], {'shell-state': 5, 'starship': 1})
+        expected_startup = rc.read_bytes()
+        target = self.environment_target(resources)
+        def preview(selected=selection):
+            return data(self.function_core('restore_prepare', archive, selection=selected))
+        def restore(plan, consent):
+            return self.function_core('restore_execute', archive, selection=selection,
+                prepared=plan['prepared_plan_id'], activations=consent)
+        target_file = target / relative
+        target_rc = target / '.zshrc'
+        (target / '.zshenv').write_bytes(b'')
+        target_rc.write_bytes(retained + alias)
+        plan = preview()
+        self.assertEqual({r['item_id'] for r in plan['plan'] if r['disposition'] == 'planned'}, {activation, file_id}, plan['plan'])
+        self.assertEqual({r['item_id'] for r in plan['plan'] if r['disposition'] == 'satisfied'}, set(ids) - {activation, file_id})
+        self.assertEqual(plan['starship_activation_ids'], [activation])
+        self.assertNotEqual(restore(plan, [])[0].returncode, 0)
+        self.assertEqual(target_rc.read_bytes(), retained + alias)
+        self.assertFalse(target_file.exists())
+        (keg.parent).rename(keg.parent.with_name('2'))
+        link.unlink()
+        link.symlink_to('../Cellar/starship/2/bin/starship')
+        self.assertNotEqual(restore(plan, [activation])[0].returncode, 0)
+        self.assertEqual(target_rc.read_bytes(), retained + alias)
+        plan = preview()
+        data(restore(plan, [activation]))
+        self.assertEqual(target_file.read_bytes(), raw)
+        self.assertEqual(target_file.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f'eval "$(PATH={link.parent} {link} init zsh)"'.encode(), target_rc.read_bytes())
+        self.assertFalse(preview()['has_executable_changes'])
+        checks = data(self.function_core('environment_compare', archive))['comparison_records']
+        self.assertEqual({r['item_id'] for r in checks if r['domain'] == 'shell-zsh' and r['comparison_kind'] == 'matching'}, set(ids))
+        # Verify the original declaration and the saved portable configuration separately.
+        target_rc.write_bytes(expected_startup)
+        self.assertFalse(preview()['has_executable_changes'])
+        without_activation = dict(categories=[], items={'shell-zsh': sorted(set(ids) - {activation})})
+        narrowed = preview(without_activation)
+        self.assertEqual({r['item_id'] for r in narrowed['plan'] if r['disposition'] == 'satisfied'}, set(ids) - {activation})
+        self.assertFalse(narrowed['has_executable_changes'])
+        target_file.write_bytes(b'add_newline = true\n')
+        conflict = preview()
+        self.assertIn(file_id, {r['item_id'] for r in conflict['plan'] if r['disposition'] == 'conflict'})
+        self.assertEqual(target_file.read_bytes(), b'add_newline = true\n')
+        # A second disposable target has neither the package nor the config directory.
+        # The existing Homebrew adapter invokes only this fixture's brew on PATH.
+        clean = self.root / 'clean-home'
+        clean.mkdir(mode=0o700)
+        self.environment['HOME'] = str(clean)
+        self.home = clean
+        staged_keg = prefix / 'staged'
+        (prefix / 'Cellar/starship').rename(staged_keg)
+        link.unlink()
+        brew = self.root / 'bin/brew'
+        original_brew = brew.read_text()
+        brew.write_text(original_brew.replace('case "$*" in', f'''
+case "$*" in
+ "list --formula"|"list --formula --full-name"|"list --formula --installed-on-request")
+    [[ ! -x "{link}" ]] || echo starship
+    exit 0 ;;
+ "info --json=v2 --formula starship")
+    echo '{{"formulae":[{{"full_name":"starship","dependencies":[]}}]}}'
+    exit 0 ;;
+ "install starship")
+    [[ ! -e "{clean}/.zshrc" && ! -e "{clean}/{relative}" ]] || exit 81
+    mv "{staged_keg}" "{prefix}/Cellar/starship" && ln -s ../Cellar/starship/2/bin/starship "{link}"
+    exit $? ;;
+esac
+case "$*" in'''))
+        variable, = [r['item_id'] for r in rows if r['label'].startswith('STARSHIP_CONFIG')]
+        joint = dict(categories=['homebrew-packages'], items={'shell-zsh': [activation, file_id, variable]})
+        pending = preview(joint)
+        self.assertEqual({r['item_id'] for r in pending['plan'] if r['disposition'] == 'planned'},
+                         {'starship', activation, file_id, variable}, pending['plan'])
+        self.assertEqual(pending['starship_activation_ids'], [activation])
+        data(self.function_core('restore_execute', archive, selection=joint, prepared=pending['prepared_plan_id'],
+                                activations=[activation]))
+        self.assertEqual((clean / relative).read_bytes(), raw)
+        self.assertTrue(link.exists())
+        self.assertFalse(preview(joint)['has_executable_changes'])
+
     def test_homebrew_declarative_environment(self):
         rc, _, resources, chosen = self.functions_fixture()
         if not self.functions_enforced:
@@ -1080,13 +1228,14 @@ _Task._launch = _fixture_ignored_constraint
         _, _, _, chosen = self.functions_fixture(non_enforcing=True)
         self.assert_functions_unavailable(chosen, legacy_capture=True)
 
-    def function_core(self, operation, path, *, selection=None, prepared=None, scripts=None, approvals=None):
+    def function_core(self, operation, path, *, selection=None, prepared=None, scripts=None, approvals=None, activations=None):
         parameters = (dict(bundle_path=str(path)) if operation == 'environment_compare' else
                       dict(path=str(path)) if operation == 'bundle_inspect' else
                       dict(path=str(path), disabled_groups=[], include_secure=False, selection=selection))
         if prepared is not None: parameters['expected_prepared_plan_id'] = prepared
         if scripts is not None: parameters['shell_script_selection'] = scripts
         if approvals is not None: parameters['shell_script_ids'] = approvals
+        if activations is not None: parameters['starship_activation_ids'] = activations
         request = dict(protocol_version=1, operation_id='function-e2e', operation=operation, parameters=parameters)
         result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
             cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=60)

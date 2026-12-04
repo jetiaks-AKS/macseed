@@ -1565,7 +1565,7 @@ script rejection. Cancel stops the pending check and permits retry without Scan.
 Known rejected files remain explained and outside the eligible parent scope.
 
 The operator accepted the Shell Settings presentation in the [controlled real-Mac workflow](qualification/SHELL-SETTINGS-B6A-2026-11-25.md).
-Shell groups **Custom Commands**, **Variables & PATH** and **Shell Settings**. Capture
+Shell groups **Custom Commands**, **Variables & PATH**, **Shell Settings** and **Shell Integrations**. Capture
 and Rebuild show Shell Settings when supported items exist. Its populated Shell Options,
 History, Key Bindings and Completion groups share the existing selection and disclosure controls.
 Completion is shown when the negotiated Core returns eligible initialization or
@@ -1580,7 +1580,17 @@ selection controls provide plaintext guidance and relevant limitations before
 selection. The checkboxes authorize the exact selected IDs. Capture Confirmation
 discloses plaintext storage before publication, including any capture-only limitation.
 Existing native help retains declaration provenance and full paths where needed.
-Only adding executable Scripts requires a separate decision. When no declaration
+Adding executable Scripts requires a separate decision. Shell Integrations contains
+a populated Starship subgroup with separate startup and configuration items.
+For Starship, the destination panel discloses plaintext storage before publication.
+Starship group Info retains this guidance in Capture Confirmation. Selecting a
+recognized initializer, reviewing the prepared Preview and confirming Rebuild
+authorize its qualified target-local provider. Native sends the planned activation
+IDs with the confirmed plan. A change to selection or relevant provider evidence
+requires a fresh Preview. Scripts and SSH retain their independent approvals.
+Integration counts remain part of
+the physical Shell plan. [Starship recovery](toolkit/CONFIGURATION.md#starship-prompt-recovery-b6b2)
+defines the supported forms and provider trust boundary. When no declaration
 is eligible, the existing Shell command category Info can carry scan coverage.
 Qualified selections remain Ready to Save. Rebuild uses
 its existing Shell selection controls for Variables & PATH alongside Custom Commands.
@@ -1652,7 +1662,8 @@ file item. An independently selected v4/v5 file without selected aliases has one
 Core-qualified file identity in the same Shell module. Its Preview row stays under
 Scripts. Rebuild Progress keeps a flat execution row. Rebuild Result groups visible
 requirements under Shell, with Aliases & Functions and Scripts under Custom Commands,
-Variables & PATH, and the populated Shell Settings subgroups. Check reports file conformity.
+Variables & PATH, the populated Shell Settings subgroups and Starship under Shell
+Integrations. Check reports file conformity.
 Capture Scripts Info explains inspection, unencrypted saving, the limits of secret
 checks, possible later execution and separate Restore consent. Rebuild retains
 **Restore trusted scripts only. They may run later.** inside expanded Scripts. The consent dialog lists the reviewed files using their shortest unambiguous filename suffixes. Scripts' checkbox/count covers
@@ -1738,9 +1749,13 @@ uncertainty never becomes an installation instruction or a planned change. Missi
 uncaptured scripts and declaration versus dependency conflicts are not distinguished
 unless Core evidence supports the distinction. Planned-file lists omit repeated
 non-execution explanations already available at selection.
-Final confirmation uses **Rebuild this Mac?**, “Macseed will apply the changes shown in Preview.”
-and **Cancel** / **Rebuild** for every selection. One short warning appears when selected
-work will stay blocked while other work proceeds. Informational Shell coverage adds no warning.
+Final confirmation shows **Rebuild this Mac?**, “Macseed will apply the changes
+shown in Preview.” and **Cancel** / **Rebuild**. When selected work is blocked,
+the sheet also shows “Some selected work is blocked and will remain unchanged.”
+Keep specific blockers and their consequences in Preview. Ordinary planned
+integration rows show the action once. Future qualified standard integrations
+use the same selection, Preview and confirmation flow. Keep component-specific
+paragraphs and separate integration consent controls out of that flow.
 
 Progress and Result stay execution-oriented, with flat category rows under **Standard Setup**
 and **For Experienced Users** and unchanged receipt/Verification

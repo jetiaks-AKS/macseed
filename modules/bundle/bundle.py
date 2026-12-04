@@ -193,6 +193,10 @@ def shell_functional_counts(typed):
     counts = dict(aliases_functions=kinds.count('alias') + kinds.count('function'),
                   scripts=kinds.count('script'),
                   variables_path=sum(kind in shell_state_contract().environment.VARIABLE_KINDS for kind in kinds))
+    activations = sum(row['details'].get('intent', {}).get('starship_contract') == 1 for row in typed._value['items'])
+    if activations or 'starship-config' in kinds:
+        counts['integrations'] = activations + kinds.count('starship-config')
+        counts['variables_path'] -= activations
     if 'setting' in kinds:
         counts['settings'] = kinds.count('setting')
     return counts
@@ -231,6 +235,8 @@ def validate_shell(files):
     typed = typed_shell(files)
     if typed is not None:
         features = {'shell-state': typed._value['schema']}
+        if {'starship-config', 'starship-activation'} & typed._value['required_contracts'].keys():
+            features['starship'] = 1
         if 'homebrew-environment' in typed._value['required_contracts']:
             features['homebrew-environment'] = 1
         return features
@@ -838,14 +844,14 @@ def validate_archive(path, with_provenance=False):
         expected.add('generated/workspace/topology.json')
     required_features = manifest.get('required_features', {})
     supported_versions = {key: (1,) for key in WORKSPACE_EXTENSIONS.values()}
-    supported_versions.update({'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4)})
+    supported_versions.update({'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5)})
     if (not isinstance(required_features, dict) or
             any(type(value) is not int or value not in supported_versions.get(key, ())
                 for key, value in required_features.items())):
         raise Unsupported('unsupported Bundle capabilities')
     if required_features.get('shell-aliases') == 5:
         expected.update(name for name in files if script_member(name))
-    if required_features.get('shell-state') in (1, 2, 3, 4):
+    if required_features.get('shell-state') in (1, 2, 3, 4, 5):
         typed = typed_shell(files)
         if typed is None:
             raise Invalid('missing typed Shell snapshot')

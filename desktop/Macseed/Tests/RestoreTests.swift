@@ -3947,20 +3947,27 @@ import CryptoKit
         print("PASS: Rebuild developer siblings, aggregate states, explicit whole-package opt-in, unlock without consent, protected subset/custom destination preservation and unavailable categories")
     }
 
-    static func completionContracts() throws {
+    @MainActor static func completionContracts() throws {
         func inspection(_ version: Int, _ group: ShellSettingGroup?, marker: Bool? = nil, feature: Int? = nil,
-                        captureOnly: Bool = false) -> CoreRestoreInspection {
-            let id = (group == nil ? "shell-initializer:" : "shell-setting:") + String(repeating: "a", count: 64)
+                        captureOnly: Bool = false, integration: String? = nil, starship: Int? = nil,
+                        sibling: ShellSettingGroup? = nil) -> CoreRestoreInspection {
+            let id = (integration ?? (group == nil ? "shell-initializer:" : "shell-setting:")) + String(repeating: "a", count: 64)
             let item = CoreRestoreInspection.Item(itemID: id, label: "Saved setting", environment:
                 .init(explanation: "Saved declaration", context: "Interactive", origin: ".zshrc", homebrewEnvironment: marker,
                       settingGroup: group, captureOnly: captureOnly))
+            var items = [item]
+            if let sibling {
+                items.append(.init(itemID: "shell-setting:" + String(repeating: "c", count: 64), label: "Saved setting",
+                    environment: .init(explanation: "Saved declaration", context: "Interactive", origin: ".zshrc", settingGroup: sibling, captureOnly: false)))
+            }
             let area = CoreRestoreInspection.Area(domain: "shell-zsh", label: "Shell", selectionMode: "items",
-                availability: "available", reason: nil, items: [item])
+                availability: "available", reason: nil, items: items)
             var required = ["shell-state": version]
+            required["starship"] = starship
             required["homebrew-environment"] = feature
             return CoreRestoreInspection(requiredFeatures: required,
-                shellFunctionalCounts: CoreCaptureCounts.shell(items: [id], scripts: []), restoreSupported: true,
-                formatVersion: 1, selectedCategories: [], selectedItemCounts: ["shell-zsh": 1], secureComponent: false,
+                shellFunctionalCounts: CoreCaptureCounts.shell(items: Set(items.map(\.id)), scripts: []), restoreSupported: true,
+                formatVersion: 1, selectedCategories: [], selectedItemCounts: ["shell-zsh": items.count], secureComponent: false,
                 restoreSelection: .init(groups: [.init(id: "Shell", domains: ["shell-zsh"])], inventory: [area]))
         }
         try inspection(4, .completion).validate()
@@ -3987,6 +3994,124 @@ import CryptoKit
         supported["homebrew_environment"] = .object(["version": .integer(1), "restore_supported": .bool(true),
             "required_feature": .object(["homebrew-environment": .integer(1)])])
         precondition(declarative.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: supported)))
+        supported["starship"] = .object(["version": .integer(1), "explicit_activation": .bool(true),
+            "restore_supported": .bool(true), "required_feature": .object(["starship": .integer(1)])])
+        for prefix in ["shell-starship-config:", "shell-starship-init:"] {
+            let integration = inspection(5, nil, integration: prefix, starship: 1)
+            let mixed = inspection(5, nil, integration: prefix, starship: 1, sibling: .completion)
+            try mixed.validate()
+            precondition(!mixed.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: supported)))
+            var mixedFeatures = supported
+            mixedFeatures["shell_completion"] = .object(["version": .integer(1), "restore_supported": .bool(true),
+                "required_feature": .object(["shell-state": .integer(4)])])
+            precondition(mixed.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: mixedFeatures)))
+            try integration.validate()
+            precondition(integration.shellFunctionalCounts?["integrations"] == 1)
+            precondition(!integration.canRestore(using: legacy))
+            precondition(integration.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: supported)))
+            for invalid in [inspection(4, nil, integration: prefix, starship: 1), inspection(5, nil, integration: prefix)] {
+                do { try invalid.validate(); preconditionFailure("Unbound Starship feature admitted") }
+                catch CoreRuntimeError.malformedEvent {}
+            }
+        }
+        let items: [CoreCaptureInventoryRow.Item] = [("shell-starship-init:", "Initialize Starship"), ("shell-starship-config:", "Prompt configuration")].map { prefix, label in
+            .init(itemID: prefix + String(repeating: "b", count: 64), label: label,
+                  environment: .init(explanation: "Fixture", context: "Interactive shells", origin: "Starship", captureOnly: false))
+        }
+        for selection in [[items[0]], [items[1]], items] {
+            precondition(CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: false, declarations: selection) == nil)
+            precondition(CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: true, declarations: selection) ==
+                         CaptureModel.confirmationPrivacyMessage(includesSSHIdentities: true))
+            let scope = CoreCaptureSelection(categories: [], items: ["shell-zsh": selection.map(\.itemID)], secureIdentities: [])
+            guard let message = CaptureActionsView.destinationPanel(for: scope).message else { preconditionFailure("Missing destination disclosure") }
+            precondition(message.contains("as plaintext") && message.contains("Confirm Replace"))
+            precondition(message.contains("executable Starship initializer") == selection.contains(where: { $0.itemID == items[0].itemID }))
+            precondition(!message.contains("hooks") && !message.contains("inherited PATH"))
+        }
+        precondition(ShellCommandPresentation.starshipCaptureInfo.contains("as plaintext"))
+        let activationID = items[0].itemID
+        let selected = CoreCaptureSelection(categories: [], items: ["shell-zsh": [activationID]], secureIdentities: [])
+        let capture = CoreCommand.captureExecute(selection: selected, destination: "/fixture.mbt", preparedID: "prepared")
+        let restore = CoreCommand.restoreExecute(path: "/fixture.mbt", disabledGroups: [], includeSecure: false, preparedID: "prepared")
+        for command in [capture, restore] {
+            let request = try CoreRequest(command, starshipActivationIDs: [activationID]).encoded()
+            let wire = try JSONDecoder().decode(CoreJSON.self, from: request)
+            precondition(wire.object?["parameters"]?.object?["starship_activation_ids"] == .array([.string(activationID)]))
+        }
+        for request in [CoreRequest(.capturePrepare(selection: selected), starshipActivationIDs: [activationID]),
+                        CoreRequest(restore, starshipActivationIDs: [items[1].itemID]),
+                        CoreRequest(capture, starshipActivationIDs: [activationID, activationID])] {
+            do { _ = try request.encoded(); preconditionFailure("Invalid Starship consent admitted") }
+            catch CoreRuntimeError.invalidRequest {}
+        }
+        let integrationIDs = items.map(\.itemID)
+        let catalog = CoreRestoreInspection.Inventory(groups: [.init(id: "Shell", domains: ["shell-zsh"])],
+            inventory: [.init(domain: "shell-zsh", label: "Shell", selectionMode: "items", availability: "available",
+                reason: nil, items: items.map { .init(itemID: $0.itemID, label: $0.label, environment: $0.environment) })])
+        for disposition in ["planned", "satisfied"] {
+            let planned = disposition == "planned"
+            let payload: [String: Any] = ["prepared_plan_id": String(repeating: "a", count: 64),
+                "selection": ["categories": [], "items": ["shell-zsh": integrationIDs]],
+                "selected_groups": ["Shell"], "selected_categories": [], "selected_item_counts": ["shell-zsh": integrationIDs.count],
+                "include_secure": false, "secure_restore_status": "not_selected", "starship_activation_ids": planned ? [activationID] : [],
+                "plan": integrationIDs.map { ["domain": "shell-zsh", "item_id": $0, "action": planned ? "create" : "none", "disposition": disposition] },
+                "readiness": ["ready": true, "ready_scope": "environment", "conditions": [], "reentry": "restore_prepare"],
+                "has_planned_changes": planned, "warning_count": 0, "error_count": 0]
+            let plan = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: payload))
+            try plan.validate(expected: plan.selection, catalog: catalog)
+            if planned {
+                var unselected = payload
+                unselected["selection"] = ["categories": [], "items": ["shell-zsh": [items[1].itemID]]]
+                unselected["selected_item_counts"] = ["shell-zsh": 1]
+                let forged = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: unselected))
+                do { try forged.validate(expected: forged.selection, catalog: catalog); preconditionFailure("Unselected activation admitted") }
+                catch CoreRuntimeError.malformedEvent {}
+            }
+            let preview = RestorePreviewPresentation(plan, catalog: catalog)
+            let rows = RestoreTaskPresentation(preview: preview, plan: plan).domains.flatMap(\.items)
+            precondition(Set(rows.compactMap(\.sourceItemID)) == Set(integrationIDs))
+            if planned { precondition(rows.allSatisfy { $0.state == .planned && $0.item.action.isEmpty }) }
+            if !CommandLine.arguments.contains("--no-renders") {
+                _ = NSApplication.shared
+                let sheet = NSHostingView(rootView: RestoreConfirmationSheet(plan: plan, scriptConsentReady: true,
+                    cancel: {}, rebuild: {}).background(Color(nsColor: .windowBackgroundColor)))
+                let window = NSWindow(contentRect: NSRect(origin: .zero, size: sheet.fittingSize),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = sheet
+                defer { window.close() }
+                sheet.layoutSubtreeIfNeeded()
+                let image = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds)!
+                sheet.cacheDisplay(in: sheet.bounds, to: image)
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(cgImage: image.cgImage!).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                let expected = "Rebuild this Mac? Macseed will apply the changes shown in Preview. Cancel Rebuild"
+                precondition(text.split(separator: " ").sorted() == expected.split(separator: " ").sorted(),
+                             "Unexpected confirmation for \(disposition): \(text)")
+            }
+        }
+        let rows = items.map { item in
+            TaskItemPresentation(id: item.itemID, item: DisplayItem(id: item.itemID, title: item.label, status: .information, action: ""),
+                                 state: .planned, sourceDomain: "shell-zsh", sourceItemID: item.itemID)
+        }
+        let shell = TaskDomainPresentation(id: "shell-zsh", title: "Shell", symbol: "terminal", items: rows)
+        let groups = shell.rebuildResultChildren
+        precondition(groups.map(\.id) == [DeveloperSelectionGroup.integrationsID])
+        precondition(groups[0].rebuildResultChildren.map(\.id) == [DeveloperSelectionGroup.starshipID])
+        precondition(groups[0].rebuildResultChildren[0].items.map(\.sourceItemID) == items.map(\.itemID))
+        let disclosure = RestorePreviewHierarchy.disclosureIDs([shell], settings: [])
+        precondition(disclosure.isSuperset(of: [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID]))
+        precondition(!disclosure.contains(DeveloperSelectionGroup.environmentID))
+        let selection = ShellSettingsSelection(items: items, selected: [items[1].itemID], select: { _, _ in })
+        precondition(selection.state(for: items) == .mixed)
+        let host = NSHostingView(rootView: selection.starshipRows(expanded: .constant([DeveloperSelectionGroup.starshipID]))!.frame(width: 720))
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        func boxes(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(boxes) }
+        let controls = boxes(host).filter { $0.target is NativeSelectionCheckbox.Coordinator }
+        precondition(Set(controls.compactMap { $0.accessibilityLabel() }) == Set(["Select Starship", "Initialize Starship", "Prompt configuration"]))
+        precondition(controls.first { $0.accessibilityLabel() == "Prompt configuration" }?.state == .on)
         print("PASS: Native Shell feature negotiation and inventory version binding")
     }
     @MainActor static func main() async throws {

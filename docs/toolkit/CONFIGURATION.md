@@ -227,7 +227,7 @@ distinguishes the mixed Native run from the subsequent disposable accounting rep
 
 Completion uses the B6A Settings item identity, explicit plaintext selection,
 startup routes, candidate reparse and protected publication. A selected Completion
-item requires typed Shell state v4. Selection containing only earlier item kinds
+item requires typed Shell state v4, or v5 when also saving Starship. Selection containing only earlier item kinds
 still emits the applicable v1, v2 or v3 format.
 
 | Selectable requirement | Accepted declarations on a qualified interactive route |
@@ -309,6 +309,140 @@ initializer may depend on files the user left unselected. Publishing it requires
 fresh evidence that the selected writes and existing files together satisfy the
 saved directory prerequisite. Historical declaration and Scripts approvals retain
 their original scope.
+
+### Starship prompt recovery (B6B.2)
+
+Shell Integrations owns two independently selectable requirements, **Initialize
+Starship** and **Prompt configuration**. Applications & Tools owns the Homebrew
+formula. Variables & PATH owns any selected `STARSHIP_CONFIG` declaration.
+Capture discovers both forms automatically and offers each eligible item for selection.
+Bundles carrying either integration item require `shell-state:5` and `starship:1`.
+Earlier selections retain their existing formats.
+
+The structural parser recognizes an unconditional, standalone
+`eval "$(starship init zsh)"` in the interactive startup file. A literal absolute
+path ending in `/bin/starship` must resolve to the qualified local launcher.
+Core follows observed literal source edges in order on the interactive login
+and non-login routes. A bare name must positively resolve to the qualified
+provider on at least one route. The other may reach the same initializer with
+PATH inherited unchanged. Core checks both routes through their last statement
+and requires the same configuration on each. A static PATH declaration or the
+qualified Homebrew environment block can establish the provider directory. An existing absolute `brew shellenv zsh` can do so when the
+existing exact-executable checks prove the direct PATH prepend and the protected
+site-functions directory preserves hook lookup. Earlier supported system bin
+directories, `~/bin` and `~/.local/bin` must be protected and contain no
+`starship` entry. The process PATH can expose a competing launcher on an inherited route.
+It cannot supply the required positive evidence. An inherited route may fail
+to activate or resolve differently in an actual parent shell. Check reports
+conformity of the declaration and its prerequisites.
+
+Restore preserves an existing qualified declaration byte-for-byte. For missing
+initialization it emits the stable target-local launcher and limits PATH to that
+launcher's bin directory for the generator process. A standard Apple Silicon
+installation produces this declaration.
+
+```zsh
+eval "$(PATH=/opt/homebrew/bin /opt/homebrew/bin/starship init zsh)"
+```
+
+Starship performs its own executable lookup when generating prompt hooks. The
+scoped PATH binds that lookup to the same stable launcher and leaves the parent
+shell's PATH intact. Compatible package upgrades use the same Homebrew link.
+A historical absolute invocation without the scoped PATH still depends on
+hook lookup and is checked for conflicts.
+
+A retained PATH declaration after the initializer can shift when that line is
+removed or recovered with the qualified target spelling. Check and Preview can
+map its position when substituting the saved line reproduces the complete archived
+source digest in both the observed and projected layouts. The existing route,
+ordering and parameter dependency checks still apply. This evidence establishes
+the position of an existing declaration and grants no permission to write PATH.
+
+Inert named functions, ordinary aliases and literal fragments can follow the
+initializer. Duplicate initialization,
+command shadowing, unresolved sources, loader overrides and conflicting prompt
+or configuration bindings block qualification. Earlier qualified Completion and
+Shell Settings declarations retain their own verification.
+
+Preview binds the local Homebrew layout, direct keg link, architecture, core
+bottle receipt, protected executable, system-library dependencies and signature.
+The executable digest detects changes within an operation. Compatible upgrades
+qualify through a fresh Preview. With a qualified Homebrew installation and the
+Starship formula selected for installation, the Applications executor must record
+its verified installation and the provider must be freshly qualified before dependent Shell publication. A stale input, foreign
+keg or occupied unsafe destination blocks the dependent action.
+
+The default file is `~/.config/starship.toml`. A preceding static export of
+`STARSHIP_CONFIG` can select that file or `~/.config/starship/<name>.toml`,
+using a literal HOME-relative path or a qualified `XDG_CONFIG_HOME` explicitly
+bound to `$HOME/.config`. Setting XDG_CONFIG_HOME alone does not move Starship's
+default file. Core inspects one regular, user-owned file of at most 64 KiB with
+mode 0600, 0640 or 0644. Protected parent traversal, ACL, link and metadata checks
+apply. Capture saves exact admitted UTF-8 bytes after plaintext selection.
+Restore creates missing protected directories and publishes the file without
+replacement before publishing the startup declaration. Identical bytes and mode
+match. A conflicting existing file is preserved. Initialization captured without
+a configuration file restores without creating one.
+
+The configuration grammar admits single-line TOML values for top-level format,
+right format, newline and palette settings, the standard schema URL, named RGB
+palettes and presentation fields across 102 standard modules. Shared rules cover
+format, symbol, style and disabling modules. Individual rules cover fields such
+as battery symbols and the OS symbol map. Format variables are scoped to their
+module. Literal TOML strings may escape Starship brackets and parentheses.
+The [Nerd Font Symbols](https://starship.rs/presets/nerd-font) and
+[Bracketed Segments](https://starship.rs/presets/bracketed-segments) presets
+fit this grammar. Glyph rendering depends on the terminal font.
+Custom modules, executable conditions, alternate binaries, detection paths,
+shell substitutions, unsafe prompt interpolation and sensitive content exclude
+the whole file. Capture preserves the accepted file byte-for-byte.
+The installed provider owns ordinary module observation when a shell renders
+the prompt. Macseed does not render a preset to validate it.
+
+Saving the activation requires explicit selection and plaintext consent. For
+recognized, bounded initialization, requirement selection, a prepared Preview
+and final Rebuild confirmation authorize the qualified target-local provider.
+This contract also applies to future qualified fzf and zoxide initializers.
+Arbitrary imported code, custom commands, unqualified providers and unsupported
+configuration are outside its scope. Scripts and SSH keep their independent
+authorization. New interactive shells run the installed provider's hooks;
+compatible updates can change that code, and qualification gives no assurance
+about the safety of a future version. Macseed never runs the initializer,
+renders the prompt or evaluates configuration during its workflows. Verify and
+independent Check compare declarations, provider prerequisites and saved
+configuration. Interactive activation requires a separate controlled shell run.
+See the upstream [Zsh integration](https://github.com/starship/starship/blob/v1.26.0/src/init/starship.zsh)
+and [configuration reference](https://starship.rs/config/).
+
+Local qualification used a disposable seven-requirement Shell Bundle. Restore
+added the two Starship requirements, independent Check matched all seven and
+repeat Preview planned no changes. A second target used a fixture package
+installation to exercise Applications verification before Shell publication.
+A separate isolated Zsh session with the installed Starship 1.26.0 registered
+both standard prompt hooks from the restored declaration.
+
+The practical compatibility replay qualified the operator's login route. Its
+non-login route reached the bare initializer before any observed PATH producer.
+In a disposable copy with Homebrew setup on both routes, the original
+declaration matched. Removing it from the copy restored the stable launcher at
+the saved position, preserved surrounding bytes and created no TOML file.
+Both official presets also restored byte-for-byte with independent comparison
+and repeat no-op.
+
+The subsequent route qualification exposed the original initializer in the
+operator's read-only Capture inventory. Its login route established the
+provider, its non-login route inherited PATH, and declaration Check matched.
+The selected requirement restored to an empty disposable home. In a separate
+disposable layout with home-local source references, Restore replaced only
+the missing line at its saved position. Independent Check matched and repeat
+Preview planned no writes on both targets. A literal copy retaining absolute
+source references to the original account stopped before publication.
+
+In isolated non-login shells the original bare line installed hooks only when
+the inherited PATH contained Starship. Six further isolated Zsh sessions with
+Starship 1.26.0 exercised
+login and non-login activation with the provider present, absent or shadowed
+on ambient PATH. Both hooks registered, and the prompt used the stable launcher in every case.
 
 ### Structural parser foundation
 
@@ -559,7 +693,8 @@ No optional extension bags, saved `qualified`/`eligible` flags or target write
 permissions exist. Unknown fields, kinds, versions/profiles, duplicate JSON keys,
 non-integer numbers and malformed required contracts fail closed. Variables & PATH
 uses the [v2 contracts](#variables--path-capture-b5b). B6A Settings uses the
-[v3 contract](#shell-settings-b6a). [Completion](#native-zsh-completion-b6b1) adds v4.
+[v3 contract](#shell-settings-b6a). [Completion](#native-zsh-completion-b6b1) adds v4
+and [Starship](#starship-prompt-recovery-b6b2) adds v5.
 Changes to shared
 semantics or limits require an explicitly supported profile version.
 Kind contract `script: 1` versions the new descriptor, not the legacy transfer

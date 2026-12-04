@@ -136,6 +136,8 @@ struct RestorePreviewPresentation {
             let declarationAction: String?
             if let detail {
                 switch (row.disposition, row.reason) {
+                case ("planned", _) where CoreCaptureInventoryRow.Item.isStarshipID(row.itemID):
+                    declarationAction = row.diagnostic?.explanation ?? reasonMessage ?? ""
                 case ("planned", _): declarationAction = "Missing declaration. Will restore in " + detail.origin + "."
                 case ("conflict", "target_conflict") where detail.homebrewEnvironment == true:
                     declarationAction = "Review the existing Homebrew declaration in " + detail.origin + ". Rebuild will preserve it."
@@ -200,6 +202,7 @@ struct RestoreProgressRow {
             if ShellDefinitionPresentation.kind(entry.itemID) != nil { titles.insert("Aliases & Functions") }
             else if entry.itemID.hasPrefix("shell-script:") { titles.insert("Scripts") }
             else if CoreCaptureInventoryRow.Item.isSettingID(entry.itemID) { titles.insert(DeveloperSelectionGroup.settingsTitle) }
+            else if CoreCaptureInventoryRow.Item.isStarshipID(entry.itemID) { titles.insert(DeveloperSelectionGroup.integrationsTitle) }
             else if CoreCaptureInventoryRow.Item.isEnvironmentID(entry.itemID) { titles.insert("Variables & PATH") }
             else { titles.insert(row.title == DeveloperSelectionGroup.settingsTitle ? DeveloperSelectionGroup.settingsTitle : shell) }
         }
@@ -348,7 +351,10 @@ struct RestoreProgressRow {
     var shellDeclarationItems: [CoreRestoreInspection.Item] {
         selectionAreas.first { $0.id == "shell-zsh" }?.items.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.id) } ?? []
     }
-    var shellEnvironmentItems: [CoreRestoreInspection.Item] { shellDeclarationItems.filter { $0.environment?.settingGroup == nil } }
+    var shellEnvironmentItems: [CoreRestoreInspection.Item] { shellDeclarationItems.filter { $0.environment?.settingGroup == nil && !CoreCaptureInventoryRow.Item.isStarshipID($0.id) } }
+    var starshipItems: [CoreCaptureInventoryRow.Item] {
+        shellDeclarationItems.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.id) }.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }
+    }
     var shellSettingItems: [CoreCaptureInventoryRow.Item] {
         shellDeclarationItems.filter { $0.environment?.settingGroup != nil }.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }
     }
@@ -755,7 +761,7 @@ struct RestoreProgressRow {
         CoreRestoreSelection(categories: selectedCategories.sorted(), items: requirementItems.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
     }
     var selectedAreaCount: Int {
-        guard [2, 3, 4].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
+        guard [2, 3, 4, 5].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
             return selectedCategories.count + requirementItems.filter { !$0.value.isEmpty }.count
         }
         return CoreCaptureCounts.domains(categories: selectedCategories, items: selectedItems, scripts: authorizedShellScripts)
@@ -766,7 +772,7 @@ struct RestoreProgressRow {
         if !shellDeclarationItems.isEmpty {
             states = eligibleAreas.filter { $0.id != "shell-zsh" }.map(selectionState)
             let selected = selectedItems["shell-zsh"] ?? []
-            for ids in [Array(parentShellAliases), shellEnvironmentItems.map(\.id), shellSettingItems.map(\.itemID)] where !ids.isEmpty {
+            for ids in [Array(parentShellAliases), shellEnvironmentItems.map(\.id), shellSettingItems.map(\.itemID), starshipItems.map(\.itemID)] where !ids.isEmpty {
                 states.append(SelectionState.summarize(selected: selected, children: ids))
             }
             if !parentShellScripts.isEmpty {
@@ -869,7 +875,7 @@ struct RestoreProgressRow {
               !includeSecure || plan.secureComparedReady else { return }
         let request = CoreRequest(.restoreExecute(path: source.path, disabledGroups: [], includeSecure: includeSecure,
                                                 preparedID: plan.preparedPlanID, selection: selection, secureComparison: plan.secureComparison), restoreDestinations: privateDestinations, sshApprovals: privateSSHApprovals,
-            shellScriptIDs: (plan.shellScripts ?? []).map(\.id), shellScriptSelection: shellScriptSelection)
+            shellScriptIDs: (plan.shellScripts ?? []).map(\.id), shellScriptSelection: shellScriptSelection, starshipActivationIDs: plan.starshipActivationIDs ?? [])
         progressScope = RestoreProgressRow.freeze(preview: preview, plan: plan)
         executionPreview = preview; executionPlan = plan
         executionStartedAt = Date(); executionFinishedAt = nil

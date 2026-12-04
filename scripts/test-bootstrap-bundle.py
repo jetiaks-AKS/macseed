@@ -148,7 +148,7 @@ class BundleTests(unittest.TestCase):
 
         for feature in ({'shell-state': 99}, {'shell-state': True}, {'future-feature': 1}):
             reject(feature, error=bundle.Unsupported)
-        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-state': 4}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
+        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-state': 4}, {'shell-state': 5}, {'shell-state': 5, 'starship': 1}, {'starship': 1}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
             reject(feature, error=bundle.Invalid)
         reject(feature_wire=b'{"shell-state": 2, "shell-state": 1}')
         reject(remove=state.DEFINITIONS)
@@ -914,7 +914,7 @@ class BundleTests(unittest.TestCase):
         shutil.copy2(MODULE, fixture / "modules/bundle/bundle.py")
         shutil.copy2(MODULE.with_name("commands.sh"), fixture / "modules/bundle/commands.sh")
         (fixture / "modules/shell").mkdir()
-        for name in ("aliases.py", "sources.py", "recovery.py", "state.py", "environment.py"):
+        for name in ("aliases.py", "sources.py", "recovery.py", "state.py", "environment.py", "starship.py"):
             shutil.copy2(MODULE.parents[1] / "shell" / name, fixture / "modules/shell" / name)
         (fixture / "modules/apps").mkdir()
         shutil.copy2(MODULE.parents[1] / "apps/application_identity.py",
@@ -1013,6 +1013,7 @@ class BundleTests(unittest.TestCase):
             (MODULE.parents[1] / "shell/recovery.py", fixture / "modules/shell/recovery.py"),
             (MODULE.parents[1] / "shell/state.py", fixture / "modules/shell/state.py"),
             (MODULE.parents[1] / "shell/environment.py", fixture / "modules/shell/environment.py"),
+            (MODULE.parents[1] / "shell/starship.py", fixture / "modules/shell/starship.py"),
             (MODULE.parents[1] / "apps/application_identity.py", fixture / "modules/apps/application_identity.py"),
             (migration, fixture / "scripts/ssh-identity-migrate.sh"),
             (migration.parents[1] / "modules/migration/ssh-identities.sh",
@@ -1164,6 +1165,7 @@ class BundleTests(unittest.TestCase):
             (MODULE.parents[1] / "shell/recovery.py", fixture / "modules/shell/recovery.py"),
             (MODULE.parents[1] / "shell/state.py", fixture / "modules/shell/state.py"),
             (MODULE.parents[1] / "shell/environment.py", fixture / "modules/shell/environment.py"),
+            (MODULE.parents[1] / "shell/starship.py", fixture / "modules/shell/starship.py"),
             (MODULE.parents[1] / "apps/application_identity.py", fixture / "modules/apps/application_identity.py"),
             (migration, fixture / "scripts/ssh-identity-migrate.sh"),
             (migration.parents[1] / "modules/migration/ssh-identities.sh",

@@ -157,7 +157,7 @@ def expand_request(value, *, max_declarations):
             if (value['operation'] not in ('restore_prepare', 'restore_execute', 'secure_restore_compare')
                     or len(items) > max_declarations + MAX_FILES
                     or not all(isinstance(item, str) and base.re.fullmatch(
-                        r'shell-(?:alias|function|variable|path-operation|initializer|setting|script):[0-9a-f]{64}', item)
+                        r'shell-(?:alias|function|variable|path-operation|initializer|starship-init|starship-config|setting|script):[0-9a-f]{64}', item)
                                for item in items) or len(set(items)) != len(items)):
                 raise base.Invalid('invalid_script_request')
             files = sum(item.startswith('shell-script:') for item in items)
@@ -1268,6 +1268,27 @@ def apply_quarantine(fd, record):
     verify_quarantine(fd, record)
 
 
+def create_directory(home, path, validate):
+    with sources.parent(home, path) as (fd, name, check):
+        validate(); check()
+        os.mkdir(name, 0o700, dir_fd=fd)
+        try:
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                info = os.fstat(child)
+                if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid() or info.st_flags:
+                    raise base.Invalid('publication_uncertain')
+                base.acl_safe(child)
+                check(); os.fsync(fd)
+                if base.stamp(info)[:6] != base.stamp(os.stat(name, dir_fd=fd, follow_symlinks=False))[:6]:
+                    raise base.Invalid('publication_uncertain')
+                return base.stamp(info)[:6]
+            finally:
+                os.close(child)
+        except BaseException as exc:
+            raise base.PublicationUncertain('publication_uncertain') from exc
+
+
 def publish(value, home, expected=None, approvals=(), *, source_files=None, validate_sources=None):
     if source_files is not None and validate_sources is None:
         raise base.Invalid('source_prerequisite')
@@ -1294,21 +1315,8 @@ def publish(value, home, expected=None, approvals=(), *, source_files=None, vali
         for path in prepared['directories']:
             validate()
             before = observation(value, home)
-            with sources.parent(home, path) as (fd, name, check):
-                validate(); check()
-                os.mkdir(name, 0o700, dir_fd=fd)
-                changed = True
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                try:
-                    info = os.fstat(child)
-                    if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid() or info.st_flags:
-                        raise base.Invalid('publication_uncertain')
-                    base.acl_safe(child)
-                    check(); os.fsync(fd)
-                    if base.stamp(info)[:6] != base.stamp(os.stat(name, dir_fd=fd, follow_symlinks=False))[:6]:
-                        raise base.Invalid('publication_uncertain')
-                finally:
-                    os.close(child)
+            create_directory(home, path, validate)
+            changed = True
             after = observation(value, home)
             if (before.get('documents') != after.get('documents') or before['tools'] != after['tools'] or before['dependencies'] != after['dependencies'] or any(val is not None and after['directories'][key] != val for key, val in before['directories'].items())
                     or any((after['files'][key] not in (('missing_parent', None), (None, None)) if val[0] == 'missing_parent'

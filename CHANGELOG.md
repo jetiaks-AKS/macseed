@@ -11,6 +11,12 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Added
 
+* Shell Integrations discovers the standard Starship Zsh initializer and supported
+  prompt configuration at the default or a qualified custom path. Rebuild can
+  restore exact TOML bytes for presentation settings across 102 standard modules
+  and bind initialization to the qualified local provider across compatible
+  upgrades. The selected initializer uses the ordinary Rebuild confirmation.
+
 * Shell Settings can capture and rebuild selected static Zsh options, history
   parameters and the interactive keymap. Capture and Rebuild offer compact group
   selection. Check compares each saved declaration independently.

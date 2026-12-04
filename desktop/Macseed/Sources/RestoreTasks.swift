@@ -1183,10 +1183,14 @@ extension TaskDomainPresentation {
                 return CoreCaptureInventoryRow.Item.isSettingID(identity)
                     || (title == DeveloperSelectionGroup.settingsTitle && (identity == ".zshrc" || identity.hasPrefix("opaque:")))
             }
-            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") }
+            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
+            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") && !CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
             return [child(ShellCommandPresentation.commandsID, "Custom Commands", "terminal", aliases + scripts),
                     child(DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment),
-                    child(DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", settings)].compactMap { $0 }
+                    child(DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", settings),
+                    child(DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", integrations)].compactMap { $0 }
+        case DeveloperSelectionGroup.integrationsID:
+            return [TaskDomainPresentation(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal", items: resultVisibleItems)]
         case DeveloperSelectionGroup.settingsID:
             return ShellSettingGroup.sections(resultVisibleItems, by: \.item.shellSettingGroup).map { group, members in
                 TaskDomainPresentation(id: group.disclosureID, title: group.title, symbol: "list.bullet",

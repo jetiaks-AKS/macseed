@@ -108,10 +108,14 @@ def order_conflicts(expected, observed):
     return conflicts
 
 
-def saved_setting_offsets(original, missing, payloads, source):
+def saved_declaration_offsets(original, missing, snapshot, source):
     """Use saved line positions only if inserting the selected bytes recreates the saved source."""
-    if any(row['kind'] != 'setting' for row in missing):
+    if any(row['kind'] != 'setting' and not row['details'].get('intent', {}).get('starship_contract')
+           for row in missing):
         return {}
+    # Prove the slot using the source spelling. The target-local launcher can
+    # differ in length and is independently qualified before publication.
+    payloads = {row['id']: content(snapshot, row) for row in missing}
     offsets, inserted, previous = {}, 0, 0
     for row in sorted(missing, key=lambda r: r['details']['span']):
         key = row['id']
@@ -127,7 +131,7 @@ def saved_setting_offsets(original, missing, payloads, source):
 
 
 class Plan:
-    def __init__(self, value, home, *, helper=None, cancelled=lambda: False, ignore_pending=()):
+    def __init__(self, value, home, *, helper=None, cancelled=lambda: False, ignore_pending=(), starship_package=False):
         raw, payloads = state.encode(value)
         if not value._value['items']:
             raise base.Invalid('unsupported_contract')
@@ -139,10 +143,12 @@ class Plan:
         self.observable_absences = set()
         self.environment = value._value['schema'] >= 2
         self.settings = value._value['schema'] >= 3
-        self.completion = value._value['schema'] == 4
+        self.completion = value._value['schema'] >= 4
+        self.starship = value._value['schema'] >= 5
         self.brew_environment = 'homebrew-environment' in value._value['required_contracts']
         self.brew_capability = 'homebrew-completion' in value._value['required_contracts']
         self.observed = None
+        self._ignore_pending = ignore_pending
         self.helper = helper
         self.evidence = None
         self._value, self._home, self._cancelled = value, home, cancelled
@@ -150,6 +156,12 @@ class Plan:
         self._unresolved_reads = set()
         self._archive = value
         self._deadline = time.monotonic() + PLAN_SECONDS
+        self.config = next((r for r in value._value['items'] if r['kind'] == 'starship-config'), None)
+        self.config_directories = []
+        self.config_evidence = None
+        self.starship_package = starship_package
+        self.awaiting_install = False
+        self.install_observation = None
         self.scripts = state.script_value(value)
         self.script_plan = None
         self.script_evidence = None
@@ -157,10 +169,10 @@ class Plan:
         inputs = dict(snapshot=state.digest(raw), payloads={k: state.digest(v) for k, v in payloads.items()})
         try:
             self._check()
-            if any(r['kind'] != 'script' for r in value._value['items']):
+            if any(r['kind'] not in ('script', 'starship-config') for r in value._value['items']):
                 self.helper = helper or capture.parser(ROOT)
                 self.observed = observe.observe(home, self.helper, cancelled=self._check, _ignore_pending=ignore_pending, aliases=True, independent=True,
-                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment)
+                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship)
                 inputs.update(parser=self.helper._manifest_sha256,
                     files={p: dict(status=f['status'], stamp=f['stamp'], digest=state.digest(f['raw']) if f['raw'] is not None else None)
                            for p, f in self.observed._inputs.items()}, loads=self.observed._loads)
@@ -182,6 +194,24 @@ class Plan:
             if self.scripts is not None:
                 by_id = {r['id']: r for r in value._value['items']}
                 self.rows += [(by_id[row['name']], status, policy) for row, status, policy in self.script_plan['rows']]
+            if self.config:
+                row = self.config
+                try:
+                    data, mode, evidence, self.config_directories = state.starship.file_observation(
+                        home, row['key'], state.legacy(), state.environment.PRIVATE, ignore_pending)
+                    self.config_evidence = evidence
+                    inputs['starship_config'] = [evidence, self.config_directories, state.digest(data) if data is not None else None]
+                    if data is None:
+                        status, reason = 'missing', 'create'
+                    elif data == content(value, row) and mode == row['details']['mode']:
+                        status, reason = 'matching', 'preserve'
+                    else:
+                        status, reason = 'differing', 'target_conflict'
+                except (ValueError, OSError):
+                    status, reason = 'unverified', 'unsafe_destination'
+                if status in ('unverified', 'differing'):
+                    self.skipped.add(row['id'])
+                self.rows.append((row, status, reason))
             # A selected item owns its own outcome. Scope needs a separate
             # warning only when the source observation itself is incomplete.
             if self.observed is None or not (set(self.observed.codes) - {'unsupported_context'}):
@@ -198,8 +228,17 @@ class Plan:
             inputs['publication_order'] = list(self.writes)
         if self.skipped:
             inputs['skipped'] = sorted(self.skipped)
-        self.evidence = state.digest(json.dumps(dict(inputs, coverage=self.coverage, rows=[(r['id'], s, p) for r, s, p in self.rows],
-            writes={p: state.digest(v) for p, v in self.writes.items()}), sort_keys=True, separators=(',', ':')).encode())
+        inputs.update(coverage=self.coverage, rows=[(r['id'], s, p) for r, s, p in self.rows],
+                      writes={p: state.digest(v) for p, v in self.writes.items()})
+        def fingerprint():
+            return state.digest(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode())
+        self.evidence = fingerprint()
+        if self.starship_package and 'starship-provider' in self.provider_evidence:
+            # The only permitted difference after installing the selected formula is
+            # its previously absent keg and executable. Retain the checked layout,
+            # all other providers, startup files, configuration, rows and write bytes.
+            inputs['providers'] = {k: v for k, v in self.provider_evidence.items() if k != 'starship-provider'}
+            self.install_observation = fingerprint()
 
     def __repr__(self):
         return '<ShellFunctionPlan private>'
@@ -257,7 +296,8 @@ class Plan:
 
     def report_rows(self, *, compare):
         for row, status, reason in self.rows:
-            if status == 'matching' and row['id'] in self.pending_dependencies:
+            if status == 'matching' and (row['id'] in self.pending_dependencies or self.awaiting_install and
+                                          row['details'].get('intent', {}).get('starship_contract')):
                 status, reason = ('unverified', 'dependency_prerequisite') if compare else ('pending', 'dependency')
             if compare and row['id'] in self.observable_absences and status == 'unverified' and reason in (
                     'source_prerequisite', 'managed_source_prerequisite', 'unsafe_destination'):
@@ -356,7 +396,7 @@ class Plan:
 
     def _inspect_environment(self, existing, excluded=frozenset()):
         value, observed = self._value, self.observed
-        rows = [r for r in value._value['items'] if r['kind'] != 'script' and r['id'] not in excluded]
+        rows = [r for r in value._value['items'] if r['kind'] not in ('script', 'starship-config') and r['id'] not in excluded]
         source_paths = {s['id']: s['path'] for s in value._value['sources']}
         target_paths = {f['source']['id']: p for p, f in observed._files.items() if f['source']}
         actual = {r['id']: r for r in observed.snapshot._value['items']}
@@ -462,7 +502,7 @@ class Plan:
             try:
                 if [target for _, target in anchors] != sorted(target for _, target in anchors):
                     raise base.Invalid('source_prerequisite')
-                exact = saved_setting_offsets(original, missing, payloads, saved_sources[missing[0]['source']])
+                exact = saved_declaration_offsets(original, missing, value, saved_sources[missing[0]['source']])
                 for row in sorted(missing, key=lambda r: r['details']['span']):
                     if exact:
                         additions.setdefault(exact[row['id']], []).append(payloads[row['id']])
@@ -513,9 +553,9 @@ class Plan:
                     states[row['id']] = ('unverified', reason)
 
         projected = observe.project_appends(self._home, self.helper, observed, self.writes, self._check,
-                                            (MANAGED_PATH,), environment=True, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment) if self.writes else observed
+                                            (MANAGED_PATH,), environment=True, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship, ignore_pending=self._ignore_pending) if self.writes else observed
         if self.brew_capability:
-            self.provider_evidence['completion_route'] = projected._providers
+            self.provider_evidence['completion_route'] = {k: v for k, v in projected._providers.items() if k not in ('starship-config', 'starship-installation')}
         ambiguous = self._align_occurrences(projected) if self.writes else self._ambiguous
         projected_definitions = self._existing_definitions(projected) if self.writes else existing
         target_rows = {r['id']: r for r in projected.snapshot._value['items']}
@@ -605,6 +645,16 @@ class Plan:
                     if all(site in retained and before['raw'][slice(*site)] == file['raw'][slice(*site)]
                            for site, _, effect, _ in file.get('setting_sites', ()) if effect == 'runtime'):
                         exact_setting_sources.add(source['id'])
+        # Bind both the actual and prospective source. A proposed write alone
+        # cannot establish the position of an independently retained declaration.
+        activation = next((r for r in rows if r['details'].get('intent', {}).get('starship_contract')), None)
+        shifts = None
+        if activation:
+            source = saved_sources[activation['source']]
+            before = self._starship_layout_shift(observed, activation, source)
+            after = before if projected is observed else self._starship_layout_shift(projected, activation, source)
+            if before is not None and after is not None:
+                shifts = before, after
         for row in rows:
             self._check()
             key = row['id']
@@ -642,8 +692,15 @@ class Plan:
                 reason = None if standard and projected_definitions.get(key) == ('matching', 'preserve') else 'source_prerequisite'
             else:
                 adding = states[key][0] == 'missing'
+                equivalent_site = False
+                if (shifts and not adding and row['kind'] == 'path-operation' and found and key in actual
+                        and row['source'] == activation['source'] == found['source'] == actual[key]['source']
+                        and row['details']['span'][0] > activation['details']['span'][1]
+                        and actual[key]['loads'] == row['loads'] == found['loads']):
+                    equivalent_site = all(target['details']['span'] == [n + shift for n in row['details']['span']]
+                                          for target, shift in zip((actual[key], found), shifts))
                 reason = self._environment_context(row, projected, found, selected_ids if adding else comparison_ids,
-                                                   unsafe_bindings, anchors_by_source, adding=adding)
+                                                   unsafe_bindings, anchors_by_source, adding=adding, equivalent_site=equivalent_site)
             if key in unsafe_bindings:
                 reason = 'dependency_prerequisite'
             elif key in unordered and not reason:
@@ -717,7 +774,7 @@ class Plan:
         if blocked:
             self.writes.clear()
             self.insertions.clear()
-            if not excluded and len(blocked) == len(rows) and self.scripts is not None:
+            if not excluded and len(blocked) == len(rows) and (self.scripts is not None or self.config is not None):
                 self.skipped = blocked
             elif not excluded and len(blocked) < len(rows):
                 # Rebuild and reparse independently without the blocked bytes.
@@ -753,13 +810,44 @@ class Plan:
                     return False
         return True
 
+    def _starship_invocation(self, intent):
+        facts = {}
+        if self.starship_package:
+            layout = {}
+            prefix = providers.starship_slot(layout)
+            self.provider_evidence['starship-installation-layout'] = layout
+            slot = prefix / 'bin/starship'
+            if not os.path.lexists(slot):
+                if os.path.lexists(prefix / 'Cellar/starship') or intent['variant'].split()[0] not in ('starship', str(slot)):
+                    raise providers.Unqualified('tool_observation_prerequisite')
+                self.awaiting_install = True
+                self.provider_evidence['starship-provider'] = {'absent': str(slot)}
+                return str(slot) + ' init zsh'
+        invocation = providers.executable(intent, facts, self._home)
+        self.provider_evidence['starship-provider'] = facts
+        return invocation
+
     def _same_environment(self, row, payload, observed, found):
         if row['source'] != found['source'] or row['kind'] != found['kind']:
             return False
         if row['kind'] not in state.environment.KINDS:
             return content(observed.snapshot, found) == payload
-        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting', completion=self.completion, brew_environment=self.brew_environment)[2]
+        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting', completion=self.completion, brew_environment=self.brew_environment, starship=self.starship)[2]
         actual = found['details']['intent']
+        if actual.get('starship_contract') and expected.get('starship_contract'):
+            try:
+                local = self._starship_invocation(actual).split()[0]
+                path = next(s['path'] for s in observed.snapshot._value['sources'] if s['id'] == found['source'])
+                config = state.starship.startup_config(observed._files, path, found['details']['span'][0],
+                    self._home, bounded=observe._bounded_operations, control_parameter=state.environment.control_parameter,
+                    executable=local, bare=actual['variant'].split()[0] == 'starship',
+                    absent=lambda directory: providers.starship_absent(directory, self._home,
+                        self.provider_evidence.setdefault('starship-lookup', {})))
+                if 'starship-shellenv' in observed._providers:
+                    self.provider_evidence['starship-shellenv'] = observed._providers['starship-shellenv']
+                return expected['variant'].split()[0] == local and config == row['details']['starship_config']['path']
+            except (OSError, ValueError):
+                return False
         if row['details'].get('completion_files') != found['details'].get('completion_files'):
             return False
         if expected == actual:
@@ -830,6 +918,17 @@ class Plan:
             return None, raw
         if row['kind'] == 'initializer':
             try:
+                if intent.get('starship_contract'):
+                    requirement = row['details']['starship_config']
+                    data, mode, evidence, missing = state.starship.file_observation(
+                        self._home, requirement['path'], state.legacy(), state.environment.PRIVATE, self._ignore_pending)
+                    actual = state.digest(data) if data is not None else None
+                    if not self.config:
+                        self.provider_evidence['required-starship-config'] = [evidence, missing, actual]
+                    if actual != requirement['sha256'] and not (data is None and self.config and
+                            self.config['key'] == requirement['path'] and
+                            state.digest(content(self._archive, self.config)) == requirement['sha256']):
+                        return 'dependency_prerequisite', raw
                 if row['key'] in ('nvm', 'Cargo', 'asdf'):
                     return self._sourced_provider(row, raw)
                 if intent.get('environment_contract'):
@@ -837,6 +936,9 @@ class Plan:
                     prefix = providers.brew_environment_prefix(facts, self._home)
                     self.provider_evidence['homebrew-environment'] = facts
                     return None, state.environment.brew_environment_block(prefix, intent['guard']).encode()
+                if intent.get('starship_contract'):
+                    invocation = self._starship_invocation(dict(intent, variant='starship init zsh'))
+                    return None, state.environment.starship_activation(invocation).encode()
                 invocation = providers.executable(intent, self.provider_evidence, self._home)
                 rendered = 'eval "$(' + invocation + ')"'
                 if intent['guard']:
@@ -959,9 +1061,38 @@ class Plan:
                 key = loads[key]['parent']
         return True
 
-    def _unchanged_environment_placement(self, row, found, file, opaque, loads, original):
+    def _starship_layout_shift(self, observed, activation, source):
+        """Map positions following one archived activation by proving the entire source digest."""
+        file = observed._files.get(source['path'])
+        if not file or file['raw'] is None:
+            return None
+        raw = file['raw']
+        if file['source'] == source:
+            return 0
+        start, end = activation['details']['span']
+        saved = content(self._value, activation) + b'\n'
+        if start > len(raw) or (start and raw[start-1:start] != b'\n') or len(saved) != end - start + 1:
+            return None
+        # Only the absent line or the provider-qualified, PATH-scoped target
+        # spelling can explain a shift. Every other byte must be the archived one.
+        length = len(raw) - source['size'] + len(saved)
+        if length < 0 or start + length > len(raw):
+            return None
+        if length:
+            site = (start, start + length - 1)
+            if site not in file.get('qualified_starship', ()):
+                return None
+            intent = next((ir for _, _, ir, span in file['environment'] if tuple(span) == site), None)
+            if not intent or not intent.get('starship_contract') or raw[start:start+length] != (
+                    state.environment.starship_activation(intent['variant']) + '\n').encode():
+                return None
+        if state.digest(raw[:start] + saved + raw[start+length:]) == source['sha256']:
+            return length - len(saved)
+        return None
+
+    def _unchanged_environment_placement(self, row, found, file, opaque, loads, original, equivalent_site=False):
         """Compare bounded surrounding statements only for an existing declaration."""
-        if row['kind'] not in state.environment.KINDS or found['details']['span'] != row['details']['span']:
+        if row['kind'] not in state.environment.KINDS or (not equivalent_site and found['details']['span'] != row['details']['span']):
             return False
         visits = [v for v in loads.values() if v['source'] == file['source']['id']]
         evaluators = []
@@ -977,7 +1108,8 @@ class Plan:
                             state.load_position(loads, key, 0)[0]
                             for v in visits for key in found['loads'] if v['context'] == loads[key]['context']):
             return True
-        if (found['loads'] != row['loads'] or file['source'] not in self._value._value['sources'] or
+        if (found['loads'] != row['loads'] or (file['source'] not in self._value._value['sources'] and
+                not (equivalent_site and file['source']['id'] == row['source'])) or
                 not self._unchanged_environment_visits(file['source'], loads)):
             return False
         provider = row['kind'] == 'initializer'
@@ -1054,7 +1186,7 @@ class Plan:
                 not intent['array'] and not intent['flags'] and
                 all(part[0] == 'literal' for word in intent['words'] for part in word))
 
-    def _environment_context(self, row, observed, found, selected_ids, unsafe_bindings, anchors_by_source, *, adding):
+    def _environment_context(self, row, observed, found, selected_ids, unsafe_bindings, anchors_by_source, *, adding, equivalent_site=False):
         if not found:
             return 'source_prerequisite'
         loads = {r['id']: r for r in observed._loads}
@@ -1084,8 +1216,13 @@ class Plan:
             # Settings already qualified every active span and projected insertion
             # through setting_issue. Keep shared dependency and binding checks below.
             opaque = set() if row['kind'] == 'setting' else self._opaque_statements(file)
+            if row['details'].get('intent', {}).get('starship_contract'):
+                # The Starship route check separately validates these exact
+                # sites, including the absence of builtin/lookup shadows.
+                opaque = {site for site in opaque if site not in file.get('starship_brew', {}) and
+                          file['raw'][slice(*site)] != b'setopt interactivecomments'}
             if opaque:
-                unchanged = not adding and self._unchanged_environment_placement(row, found, file, opaque, loads, original)
+                unchanged = not adding and self._unchanged_environment_placement(row, found, file, opaque, loads, original, equivalent_site)
                 if not unchanged and not (anchored_route and self._anchored_environment_placement(
                         row, found, file, opaque, loads, anchors_by_source, owner, adding)):
                     return 'source_prerequisite'
@@ -1157,7 +1294,7 @@ class Plan:
                                         return 'tool_observation_prerequisite'
                             except (OSError, ValueError):
                                 return 'tool_observation_prerequisite'
-            controls = {'Homebrew': ('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME'), 'pyenv': ('PYENV_',),
+            controls = {'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'Homebrew': ('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME'), 'pyenv': ('PYENV_',),
                         'mise': ('MISE_',), 'fnm': ('FNM_',), 'direnv': ('DIRENV_',), 'asdf': ('ASDF_',),
                         'Cargo': ('CARGO_', 'RUSTUP_'), 'nvm': ('NVM_',)}[family]
             conventional = {'PYENV_ROOT': '/.pyenv', 'ASDF_DIR': '/.asdf', 'ASDF_DATA_DIR': '/.asdf',
@@ -1173,7 +1310,8 @@ class Plan:
                         if key in outputs and (declaration.get('form') in ('integer', 'readonly') or
                                                set(declaration.get('flags', '')) & set('riAa')):
                             return 'dependency_prerequisite'
-                        if not key.startswith(controls) or (family == 'nvm' and key == 'NVM_DIR'):
+                        if (family == 'Starship' and key in ('STARSHIP_CONFIG', 'XDG_CONFIG_HOME') or
+                                not key.startswith(controls)) or (family == 'nvm' and key == 'NVM_DIR'):
                             continue
                         words = declaration['words']
                         if declaration['form'] == 'unset':
@@ -1226,6 +1364,8 @@ class Plan:
             required.update(reads)
         required.intersection_update(reads)
         required.difference_update(('HOME', 'PATH', 'path'))
+        if row['details']['intent'].get('starship_contract') and row['details']['starship_config']['path'] == state.starship.DEFAULT:
+            required.discard('STARSHIP_CONFIG')
         if row['details']['intent'].get('environment_contract'):
             required.difference_update(('fpath', 'MANPATH', 'INFOPATH'))
         for visit in found['loads']:
@@ -1271,7 +1411,7 @@ class Plan:
                 # A changed binding must not redirect an existing source or
                 # provider lookup that was never authorized for this Restore.
                 lookup = {'PATH', 'path'} | uses
-                prefixes = {'asdf': ('ASDF_',), 'Homebrew': ('HOMEBREW_',), 'pyenv': ('PYENV_',),
+                prefixes = {'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'asdf': ('ASDF_',), 'Homebrew': ('HOMEBREW_',), 'pyenv': ('PYENV_',),
                             'nvm': ('NVM_',), 'fnm': ('FNM_',), 'mise': ('MISE_',),
                             'direnv': ('DIRENV_',), 'Cargo': ('CARGO_', 'RUSTUP_')}
                 lookup.update(name for name in writes if name.startswith(prefixes[other['key']]))
@@ -1287,7 +1427,7 @@ class Plan:
     def _inspect(self):
         # Definition conformity precedes destination planning. A qualified
         # existing declaration needs no permission to append to its source.
-        definitions = [r for r in self._value._value['items'] if r['kind'] != 'script']
+        definitions = [r for r in self._value._value['items'] if r['kind'] not in ('script', 'starship-config')]
         if any(r['condition'] == 'conditional' for r in self._value._value['loads']):
             self.rows = [(r, 'unverified', 'source_prerequisite') for r in definitions]
             return
@@ -1356,7 +1496,7 @@ class Plan:
         paths = {row['id']: row['path'] for row in value._value['sources']}
         actual_paths = {f['source']['id']: p for p, f in observed._files.items() if f['source']}
         actual = {row['key']: row for row in observed.snapshot._value['items']}
-        selected_paths = {paths[r['source']] for r in value._value['items'] if r['kind'] != 'script'}
+        selected_paths = {paths[r['source']] for r in value._value['items'] if r['kind'] not in ('script', 'starship-config')}
         present_paths = {p for p in selected_paths if observed._files.get(p, {}).get('status') in ('observed', 'partial')}
         load_order_matches = all(
             [paths[r['source']] for r in value._value['loads'] if r['context'] == context and paths[r['source']] in present_paths] ==
@@ -1372,7 +1512,7 @@ class Plan:
         try:
             ordered = state.declaration_order(value)
         except state.Invalid:
-            self.rows = [(r, 'unverified', 'source_prerequisite') for r in value._value['items'] if r['kind'] != 'script']
+            self.rows = [(r, 'unverified', 'source_prerequisite') for r in value._value['items'] if r['kind'] not in ('script', 'starship-config')]
             return
         def original_route(item):
             path = paths[item['source']]
@@ -1448,8 +1588,8 @@ class Plan:
                 grouped.setdefault(path, []).append(item)
         # Exact bytes do not prove the selected declarations retained their
         # relative order. Check matching units too, including a no-op target.
-        for path in {paths[r['source']] for r in value._value['items'] if r['kind'] != 'script'}:
-            ordered = sorted((r for r in value._value['items'] if r['kind'] != 'script' and paths[r['source']] == path),
+        for path in {paths[r['source']] for r in value._value['items'] if r['kind'] not in ('script', 'starship-config')}:
+            ordered = sorted((r for r in value._value['items'] if r['kind'] not in ('script', 'starship-config') and paths[r['source']] == path),
                              key=lambda r: r['details']['span'])
             present = [r for r in ordered if r['key'] in actual and actual_paths[actual[r['key']]['source']] == path]
             if present != sorted(present, key=lambda r: actual[r['key']]['details']['span']):
@@ -1459,7 +1599,7 @@ class Plan:
         for path, items in grouped.items():
             self._check()
             items.sort(key=lambda r: r['details']['span'])
-            ordered = sorted((r for r in value._value['items'] if r['kind'] != 'script' and paths[r['source']] == path),
+            ordered = sorted((r for r in value._value['items'] if r['kind'] not in ('script', 'starship-config') and paths[r['source']] == path),
                              key=lambda r: r['details']['span'])
             present = sorted((r for r in ordered if r['key'] in actual and actual_paths[actual[r['key']]['source']] == path),
                              key=lambda r: actual[r['key']]['details']['span'])
@@ -1514,7 +1654,7 @@ class Plan:
             # and later-override checks as post-Restore Check, before publication.
             projected = observe.project_appends(home, self.helper, observed, self.writes, self._check, (MANAGED_PATH,))
             qualified = self._existing_definitions(projected)
-            if any(qualified.get(r['id']) != ('matching', 'preserve') for r in value._value['items'] if r['kind'] != 'script'):
+            if any(qualified.get(r['id']) != ('matching', 'preserve') for r in value._value['items'] if r['kind'] not in ('script', 'starship-config')):
                 self.writes.clear()
                 self.rows = [(r, 'unverified', 'source_prerequisite') if s == 'missing' else (r, s, p)
                              for r, s, p in self.rows]
@@ -1646,9 +1786,20 @@ def plan(value, home, **options):
     return Plan(value, home, **options)
 
 
-def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=()):
-    current = plan(value, home, helper=helper, cancelled=cancelled)
-    if expected is not None and current.evidence != expected:
+def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(), install_observation=None, starship_package=False, item_state=None):
+    def recheck(*, helper=helper, ignore_pending=()):
+        observed = plan(value, home, helper=helper, cancelled=cancelled, ignore_pending=ignore_pending,
+                        starship_package=starship_package)
+        if observed.awaiting_install:
+            raise base.Invalid('tool_missing_prerequisite')
+        if install_observation is not None and observed.install_observation is not None:
+            providers.verified_starship_install(item_state)
+        return observed
+    current = recheck()
+    if install_observation is not None:
+        if not starship_package or current.install_observation != install_observation:
+            raise base.Invalid('target_changed')
+    elif expected is not None and current.evidence != expected:
         raise base.Invalid('target_changed')
     skipped = current.skipped
     if any(s not in ('matching', 'missing') and r['id'] not in skipped for r, s, _ in current.rows):
@@ -1657,23 +1808,60 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         raise base.Invalid('target_conflict')
     required = {r['id'].removeprefix('shell-script:') for r, status, _ in current.rows
                 if r['kind'] == 'script' and status == 'missing'}
+    activation = {r['id'] for r, status, _ in current.rows if (status == 'missing' or status == 'matching' and (install_observation is not None or r['id'] in current.pending_dependencies)) and
+                  r['details'].get('intent', {}).get('starship_contract')}
+    if set(activation_approvals) != activation:
+        raise base.Invalid('starship_consent_required')
     if set(approvals) != required:
         raise base.Invalid('script_consent_required')
     changed = False
     try:
+        if current.config and any(r == current.config and status == 'missing' for r, status, _ in current.rows):
+            row = current.config
+            def validate_config(ignore_pending=()):
+                if recheck(helper=current.helper, ignore_pending=ignore_pending).evidence != current.evidence:
+                    raise base.Invalid('target_changed')
+            for path in current.config_directories:
+                parents = current.config_evidence
+                created = state.legacy().create_directory(home, path, validate_config)
+                extended = [*parents, ((*parents[-1][0], created), parents[-1][1])]
+                changed = True
+                fresh = recheck(helper=current.helper)
+                if (fresh.rows != current.rows or fresh.writes != current.writes or
+                        fresh.config_directories != current.config_directories[1:] or fresh.config_evidence != extended or
+                        fresh.provider_evidence != current.provider_evidence or fresh.script_evidence != current.script_evidence or
+                        current.observed is not None and current.observed._inputs != fresh.observed._inputs):
+                    raise base.PublicationUncertain('target_changed')
+                current = fresh
+            published = []
+            sources.publish_content(home, row['key'], content(value, row), validate_config,
+                mode=row['details']['mode'], limit=state.starship.MAX_BYTES, create_only=True,
+                verify=lambda fd: published.append(base.stamp(os.fstat(fd))[:6]))
+            changed = True
+            fresh = recheck(helper=current.helper)
+            if (not any(r == row and status == 'matching' for r, status, _ in fresh.rows) or
+                    [entry for entry in fresh.rows if entry[0] != row] != [entry for entry in current.rows if entry[0] != row] or
+                    fresh.writes != current.writes or fresh.skipped != skipped or
+                    fresh.config_evidence[0] != current.config_evidence or
+                    not published or any(identity != fresh.config_evidence[1][0][:6] for identity in published) or
+                    fresh.provider_evidence != current.provider_evidence or fresh.script_evidence != current.script_evidence or
+                    current.observed is not None and current.observed._inputs != fresh.observed._inputs):
+                raise base.PublicationUncertain('target_changed')
+            current = fresh
         if current.scripts is not None:
             def validate_sources(ignore_pending=()):
                 fresh_sources = observe.observe(home, current.helper, cancelled=cancelled,
                     _ignore_pending=ignore_pending, aliases=True, independent=True, _additional_sources=(MANAGED_PATH,),
-                    environment=current.environment, settings=current.settings, completion=current.completion, brew_capability=current.brew_capability, brew_environment=current.brew_environment)
+                    environment=current.environment, settings=current.settings, completion=current.completion, brew_capability=current.brew_capability, brew_environment=current.brew_environment, starship=current.starship)
                 if fresh_sources._inputs != current.observed._inputs:
                     raise base.Invalid('target_changed')
-            changed = state.legacy().publish(current.scripts, home,
+            scripts_changed = state.legacy().publish(current.scripts, home,
                 expected=current.script_evidence, approvals=approvals,
                 source_files=current.observed._inputs if current.observed is not None else None,
                 validate_sources=validate_sources if current.observed is not None else None)
-            fresh = plan(value, home, helper=current.helper, cancelled=cancelled)
-            if fresh.provider_evidence != current.provider_evidence or (
+            changed = changed or scripts_changed
+            fresh = recheck(helper=current.helper)
+            if fresh.config_evidence != current.config_evidence or fresh.provider_evidence != current.provider_evidence or (
                     current.observed is not None and fresh.observed._inputs != current.observed._inputs):
                 raise base.PublicationUncertain('source_changed')
             current = fresh
@@ -1682,20 +1870,31 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         for path in (list(current.writes) if current.environment else sorted(current.writes)):
             if path not in current.writes:
                 raise base.Invalid('target_changed')
+            if any(r['id'].startswith('shell-starship-init:') and status == 'missing' and r['id'] not in activation
+                   for r, status, _ in current.rows):
+                raise base.Invalid('starship_consent_required')
             candidate, wanted = current.writes[path], current.evidence
             def validate(ignore_pending=()):
-                fresh = plan(value, home, helper=current.helper, cancelled=cancelled, ignore_pending=ignore_pending)
+                fresh = recheck(helper=current.helper, ignore_pending=ignore_pending)
                 if fresh.evidence != wanted:
                     raise base.Invalid('target_changed')
+            after_write = current.observed
+            if current.starship:
+                # A new runtime site changes derived placement on sibling roots.
+                # Predict it from the frozen files and this one exact candidate.
+                after_write = observe.project_appends(home, current.helper, current.observed, {path: candidate},
+                    current._check, (MANAGED_PATH,), environment=True, settings=current.settings,
+                    completion=current.completion, brew_capability=current.brew_capability,
+                    brew_environment=current.brew_environment, starship=True)
             sources.publish_content(home, path, candidate, validate, limit=state.MAX_SOURCE, tracked=True,
                                     insertions=current.insertions.get(path))
             changed = True
-            fresh = plan(value, home, helper=current.helper, cancelled=cancelled)
+            fresh = recheck(helper=current.helper)
             # Other observed sources and their metadata must remain identical.
-            if (fresh.skipped != skipped or current.provider_evidence != fresh.provider_evidence or
+            if (fresh.skipped != skipped or fresh.config_evidence != current.config_evidence or current.provider_evidence != fresh.provider_evidence or
                     fresh.observed._files.get(path, {}).get('raw') != candidate or
                     {p: f for p, f in fresh.observed._inputs.items() if p != path} !=
-                    {p: f for p, f in current.observed._inputs.items() if p != path}):
+                    {p: f for p, f in after_write._inputs.items() if p != path}):
                 raise base.PublicationUncertain('source_changed')
             current = fresh
         if current.skipped != skipped or any(s != 'matching' and r['id'] not in skipped for r, s, _ in current.rows):
@@ -1716,7 +1915,8 @@ def main():
         print('function_definition')
         return 0
     if command in ('inspect', 'compare'):
-        result = plan(value, os.environ['HOME'])
+        result = plan(value, os.environ['HOME'], starship_package=command == 'inspect' and
+                      os.environ.get('MACSEED_PREVIEW_STARSHIP_PACKAGE') == 'true')
         for item, status, reason in result.report_rows(compare=command == 'compare'):
             print(item['id'], status, reason, sep='\t')
         print('scope', result.coverage, 'activation_unknown' if result.coverage == 'information' else 'source_prerequisite', sep='\t')
@@ -1724,7 +1924,11 @@ def main():
     if command == 'apply':
         try:
             changed = publish(value, os.environ['HOME'], expected=os.environ.get('MACSEED_SHELL_EXPECTED_EVIDENCE'),
-                              approvals=json.loads(os.environ.get('MACSEED_SHELL_SCRIPT_APPROVALS', '[]')))
+                              approvals=json.loads(os.environ.get('MACSEED_SHELL_SCRIPT_APPROVALS', '[]')),
+                              activation_approvals=json.loads(os.environ.get('MACSEED_SHELL_STARSHIP_APPROVALS', '[]')),
+                              install_observation=os.environ.get('MACSEED_STARSHIP_INSTALL_OBSERVATION'),
+                              starship_package=os.environ.get('MACSEED_SHELL_STARSHIP_PACKAGE') == 'true',
+                              item_state=os.environ.get('MACSEED_ITEM_STATE_DIR'))
             print('changed' if changed else 'matching')
             return 0
         except base.PublicationUncertain:

@@ -390,7 +390,14 @@ enum RestorePreviewHierarchy {
                 ids.insert(DeveloperSelectionGroup.settingsID)
                 ids.formUnion(ShellSettingGroup.sections(settings, by: \.item.shellSettingGroup).map { $0.group.disclosureID })
             }
-            if visible.compactMap(\.sourceItemID).contains(where: { CoreCaptureInventoryRow.Item.isEnvironmentID($0) && !CoreCaptureInventoryRow.Item.isSettingID($0) }) {
+            let itemIDs = visible.compactMap(\.sourceItemID)
+            if itemIDs.contains(where: CoreCaptureInventoryRow.Item.isStarshipID) {
+                ids.formUnion([DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])
+                if visible.allSatisfy({ CoreCaptureInventoryRow.Item.isEnvironmentID($0.sourceItemID ?? "") }) {
+                    ids.remove(shell.id)
+                }
+            }
+            if itemIDs.contains(where: { CoreCaptureInventoryRow.Item.isEnvironmentID($0) && !CoreCaptureInventoryRow.Item.isSettingID($0) && !CoreCaptureInventoryRow.Item.isStarshipID($0) }) {
                 ids.insert(DeveloperSelectionGroup.environmentID)
             }
         }
@@ -416,8 +423,8 @@ enum RestorePreviewHierarchy {
     }
     static func titleInset(_ id: String) -> CGFloat {
         if id == CoreRestorePreparation.secureDomain { return CaptureChildRowGrid.leadingInset + 12 }
-        let settingsSubgroup = ShellSettingGroup.allCases.contains { $0.disclosureID == id }
-        let shellCategory = settingsSubgroup || [DeveloperSelectionGroup.environmentID, DeveloperSelectionGroup.settingsID].contains(id)
+        let settingsSubgroup = id == DeveloperSelectionGroup.starshipID || ShellSettingGroup.allCases.contains { $0.disclosureID == id }
+        let shellCategory = settingsSubgroup || [DeveloperSelectionGroup.environmentID, DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.integrationsID].contains(id)
         let group = CaptureHierarchy.group(for: shellCategory ? "shell-zsh" : id)
         guard group != .otherFindings else { return 0 }
         return CaptureChildRowGrid.leadingInset + 12 * (group == .vscode || settingsSubgroup ? 2 : 1)
@@ -500,6 +507,8 @@ struct TaskDomainList: View {
                                     summary: "Ready to Save", attention: [.attention, .unverified, .failed, .partial].contains(domain.state) ? "Needs Attention" : nil))
                             },
                             settingsItems: captureSettingsDomain.map { AnyView(captureShellSettings($0)) },
+                            integrationsStatus: captureStarship.map { AnyView(domainStatus($0)) },
+                            integrationsItems: captureStarship.map { AnyView(captureStarshipRow($0).padding(.leading, CaptureChildRowGrid.leadingInset + CaptureReviewPresentation.hierarchyStep)) },
                             shellScripts: captureShellScripts.isEmpty ? nil : AnyView(captureScripts(captureShellScripts)),
                             summary: { rows in
                                 if rows.contains(where: { [TaskRowState.attention, .unverified, .failed, .partial].contains($0.state) }) { return "Needs Attention" }
@@ -594,7 +603,8 @@ struct TaskDomainList: View {
                             let dependencyFiles = plannedShellScripts.filter { !fileIDs.contains("shell-script:" + $0.id) }
                             let declarations = rows.flatMap(\.items).filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.sourceItemID ?? "") }
                             let settings = declarations.filter { CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") }
-                            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") }
+                            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
+                            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") && !CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
                             let aliasRows = rows.map { domain in
                                 domain.id == "shell-zsh" && (!fileItems.isEmpty || !declarations.isEmpty)
                                     ? TaskDomainPresentation(id: domain.id, title: domain.title, symbol: domain.symbol,
@@ -639,6 +649,15 @@ struct TaskDomainList: View {
                                         domainContents(TaskDomainPresentation(id: parent.id, title: parent.title, symbol: parent.symbol,
                                             items: remaining, previewOnly: true))
                                     }
+                                }
+                            }
+                            if !RestorePreviewVisibility.items(integrations).isEmpty {
+                                let parent = TaskDomainPresentation(id: DeveloperSelectionGroup.integrationsID, title: DeveloperSelectionGroup.integrationsTitle,
+                                    symbol: "terminal", items: integrations, previewOnly: true)
+                                domainRow(parent, previewParentState: summary.state, containsCategories: true) {
+                                    let child = TaskDomainPresentation(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal",
+                                        items: integrations, previewOnly: true)
+                                    domainRow(child, previewParentState: parent.state, nested: true) { domainContents(child) }
                                 }
                             }
                             if !RestorePreviewVisibility.items(environment).isEmpty {
@@ -758,12 +777,38 @@ struct TaskDomainList: View {
         domain.items.filter { !$0.id.hasPrefix("shell-zsh:shell-script:") && !isEnvironmentItem($0) }
     }
 
+    private var captureStarship: TaskDomainPresentation? {
+        guard let shell = domains.first(where: { $0.id == "shell-zsh" }) else { return nil }
+        let items = shell.items.filter { $0.id.hasPrefix("shell-zsh:shell-starship-") }
+        guard !items.isEmpty else { return nil }
+        return TaskDomainPresentation(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal", items: items)
+    }
+    @ViewBuilder private func captureStarshipRow(_ domain: TaskDomainPresentation) -> some View {
+        if captureResultLayout {
+            domainRow(domain)
+        } else {
+            let expanded = WorkflowExpansion.binding(domain.id, in: treeExpansion)
+            let toggle = { expanded.wrappedValue.toggle() }
+            VStack(alignment: .leading, spacing: 0) {
+                SelectionCategoryDisclosureStyle.header(expanded: expanded.wrappedValue, toggle: toggle) {
+                    CaptureRowColumns(title: HStack(spacing: 8) {
+                        Button(action: toggle) {
+                            WorkspaceCategoryTitle(id: domain.id, title: domain.title, fallbackSymbol: domain.symbol)
+                        }.buttonStyle(.plain)
+                        ContextualHelpButton(id: "capture.scope." + domain.id, title: domain.title,
+                            description: ShellCommandPresentation.starshipCaptureInfo, hint: "Shows the saved scope without changing selection.")
+                    }, status: domainStatus(domain))
+                }
+                if expanded.wrappedValue { domainContents(domain).padding(.trailing, 26) }
+            }.padding(.horizontal, 16)
+        }
+    }
     private var captureEnvironmentDomain: TaskDomainPresentation? { captureDeclarations(settings: false) }
     private var captureSettingsDomain: TaskDomainPresentation? { captureDeclarations(settings: true) }
 
     private func captureDeclarations(settings: Bool) -> TaskDomainPresentation? {
         guard let shell = domains.first(where: { $0.id == "shell-zsh" }) else { return nil }
-        let items = shell.items.filter { isEnvironmentItem($0) && $0.id.hasPrefix("shell-zsh:shell-setting:") == settings }
+        let items = shell.items.filter { isEnvironmentItem($0) && !$0.id.hasPrefix("shell-zsh:shell-starship-") && $0.id.hasPrefix("shell-zsh:shell-setting:") == settings }
         guard !items.isEmpty else { return nil }
         return TaskDomainPresentation(id: settings ? DeveloperSelectionGroup.settingsID : DeveloperSelectionGroup.environmentID,
             title: settings ? DeveloperSelectionGroup.settingsTitle : "Variables & PATH", symbol: settings ? "slider.horizontal.3" : "list.bullet.rectangle",
@@ -798,6 +843,7 @@ struct TaskDomainList: View {
         var ids = CaptureHierarchy.disclosureIDs(domains.map(\.id) + settingsCategories.map(\.id)
             + (shell ? [ShellCommandPresentation.commandsID] : [])
             + settingIDs
+            + (captureStarship == nil ? [] : [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])
             + (captureEnvironmentDomain == nil ? [] : [DeveloperSelectionGroup.environmentID])
             + (captureShellScripts.isEmpty ? [] : [ShellCommandPresentation.scriptsID]), scope: scope)
         if captureResultLayout, let domain = domains.first(where: { $0.id == "shell-zsh" }),

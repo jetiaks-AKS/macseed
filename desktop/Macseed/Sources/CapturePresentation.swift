@@ -8,6 +8,7 @@ enum ShellCommandPresentation {
     static let commandsID = "presentation.shell.commands"
     static let aliasesID = "presentation.shell.aliases"
     static let scriptsID = "presentation.shell.scripts"
+    static let starshipCaptureInfo = "Selected Starship requirements are saved as plaintext in the Bundle."
     static let captureConsent = "Script files are saved unencrypted."
     static let restoreConsent = "Restore trusted scripts only. They may run later."
     static let captureHelp = "Selecting a script authorizes inspection and unencrypted saving. Secret checks are not exhaustive. Scripts are copied without execution; dependencies may be unknown, and restored code may run later. Restore requires separate consent."
@@ -96,11 +97,14 @@ enum DeveloperSelectionGroup: String, CaseIterable, Identifiable {
         return allCases.first { $0.domains.contains(id) }
     }
     // Styling includes synthetic group headers without changing domain selection.
+    static let integrationsTitle = "Shell Integrations"
+    static let integrationsID = "shell-integrations"
+    static let starshipID = "shell-starship"
     static let settingsTitle = "Shell Settings"
     static let settingsID = "shell-settings"
     static let environmentID = "shell-environment"
     static func categoryGroup(for id: String) -> Self? {
-        if [ShellCommandPresentation.commandsID, ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID, environmentID, settingsID].contains(id)
+        if [ShellCommandPresentation.commandsID, ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID, environmentID, settingsID, integrationsID, starshipID].contains(id)
             || ShellSettingGroup.allCases.contains(where: { $0.disclosureID == id }) { return .shell }
         return allCases.first { $0.id == id } ?? group(for: id)
     }
@@ -133,7 +137,7 @@ enum DeveloperSelectionGroup: String, CaseIterable, Identifiable {
         if ids.contains(ShellCommandPresentation.commandsID) { result.insert(ShellCommandPresentation.commandsID) }
         if ids.contains(ShellCommandPresentation.scriptsID) { result.insert(ShellCommandPresentation.scriptsID) }
         if ids.contains(environmentID) { result.insert(environmentID) }
-        result.formUnion(Set(ids).intersection([settingsID] + ShellSettingGroup.allCases.map(\.disclosureID)))
+        result.formUnion(Set(ids).intersection([settingsID, integrationsID, starshipID] + ShellSettingGroup.allCases.map(\.disclosureID)))
         return result
     }
     static func state(_ children: [SelectionState]) -> SelectionState {
@@ -605,7 +609,7 @@ enum ShellDeclarationHelp {
                 "Removes this variable", "This setting has shell-owned behavior", "Declares this variable",
                 "Makes this variable available", "Saves all variables in this declaration"
             ].contains(where: detail.explanation.hasPrefix)
-            if detail.captureOnly || variableEffect || item.itemID.hasPrefix("shell-initializer:") ||
+            if detail.captureOnly || variableEffect || item.itemID.hasPrefix("shell-initializer:") || item.itemID.hasPrefix("shell-starship-init:") ||
                 item.label.contains("Replace command search path") || item.label.contains("Initialize with search directory") ||
                 detail.explanation.contains("first occurrence") {
                 var line = item.label + " — " + detail.explanation
@@ -653,6 +657,19 @@ enum ShellDeclarationHelp {
         let provenance = [setting?.declaration, detail.provenance].compactMap { $0 }.joined(separator: "\n")
         return CaptureItemSelectionRow(title: title, included: Binding(
             get: { selected.contains(item.itemID) }, set: { select([item.itemID], $0) }), provenance: provenance)
+    }
+    func starshipRows(expanded: Binding<Set<String>>) -> AnyView? {
+        guard !items.isEmpty else { return nil }
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
+            CaptureGroupHeader(title: "Starship", statusContent: AnyView(groupStatus(items)), symbol: "terminal",
+                iconCategoryID: DeveloperSelectionGroup.starshipID, nested: true, selection: checkbox(items, title: "Starship"),
+                expanded: WorkflowExpansion.binding(DeveloperSelectionGroup.starshipID, in: expanded))
+            if expanded.wrappedValue.contains(DeveloperSelectionGroup.starshipID) {
+                ForEach(items, id: \.itemID) { item in
+                    if let detail = item.environment { row(for: item, detail: detail) }
+                }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep)
+            }
+        }.padding(.leading, CaptureReviewPresentation.hierarchyStep))
     }
     func rows(expanded: Binding<Set<String>>) -> AnyView? {
         guard !items.isEmpty else { return nil }
@@ -760,6 +777,9 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
     var settingsStatus: AnyView? = nil
     var settingsSelection: AnyView? = nil
     var settingsItems: AnyView? = nil
+    var integrationsStatus: AnyView? = nil
+    var integrationsSelection: AnyView? = nil
+    var integrationsItems: AnyView? = nil
     var shellCommandsSelection: AnyView? = nil
     var shellScripts: AnyView? = nil
     let summary: ([Row]) -> String
@@ -875,6 +895,10 @@ struct CaptureGroupedContent<Row: Identifiable, RowContent: View>: View where Ro
                 if group == .shell, let settingsItems {
                     shellCategory(id: DeveloperSelectionGroup.settingsID, title: DeveloperSelectionGroup.settingsTitle, symbol: "slider.horizontal.3",
                         statusContent: settingsStatus, selection: settingsSelection) { settingsItems }
+                }
+                if group == .shell, let integrationsItems {
+                    shellCategory(id: DeveloperSelectionGroup.integrationsID, title: DeveloperSelectionGroup.integrationsTitle,
+                        symbol: "terminal", statusContent: integrationsStatus, selection: integrationsSelection) { integrationsItems }
                 }
                 if group == .ssh, let secureTransferGroup {
                     if !children.isEmpty { Divider().padding(.horizontal, 16) }

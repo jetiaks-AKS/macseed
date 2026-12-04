@@ -7813,7 +7813,8 @@ private struct CaptureRefinementHost: View {
         for (count, mixed, blocked) in [(0, false, false), (2, false, false), (24, false, false), (2, true, false), (2, false, true)] {
             let plan = try preparation(scripts: count, mixed: mixed, blocked: blocked)
             var cancelled = false
-            let consentReady = count != 24
+            let authorizedScripts = Set(count == 24 ? [] : (plan.shellScripts ?? []).map(\.id))
+            let consentReady = Set((plan.shellScripts ?? []).map(\.id)).isSubset(of: authorizedScripts)
             try await render(RestoreConfirmationSheet(plan: plan, scriptConsentReady: consentReady,
                 cancel: { cancelled = true }, rebuild: {}))
             let nodes = elements(host)
@@ -7826,6 +7827,7 @@ private struct CaptureRefinementHost: View {
                 + (blocked ? ["Some selected work is blocked and will remain unchanged."] : [])
             precondition(lines == expected, "Unexpected confirmation text: " + accessibleText(host) + " roles: " + nodes.map { $0.accessibilityRole?()?.rawValue ?? "-" }.joined(separator: ", "))
             let buttons = nodes.filter { $0.accessibilityRole?() == .button }
+            precondition(!nodes.contains { $0.accessibilityRole?() == .checkBox })
             precondition(buttons.map { $0.accessibilityLabel?() ?? "" } == ["Cancel", "Rebuild"])
             precondition(buttons[1].isAccessibilityEnabled?() == consentReady)
             precondition(buttons[0].accessibilityPerformPress?() == true && cancelled)

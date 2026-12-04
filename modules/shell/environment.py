@@ -378,12 +378,22 @@ def brew_environment_block(prefix, guard=None):
         'fi'))
 
 
-def classify(text, *, settings=False, completion=False, brew_environment=False):
+def starship_activation(invocation):
+    # Starship itself looks up its executable when emitting Zsh hooks.
+    directory = invocation.split(' ', 1)[0].rsplit('/', 1)[0]
+    return 'eval "$(PATH=' + directory + ' ' + invocation + ')"'
+
+
+def classify(text, *, settings=False, completion=False, brew_environment=False, starship=False):
     """Return (kind, binding, intent) for one complete parser-bounded outer sublist."""
     if len(text.encode()) > 4096:
         raise Excluded('resource_limit')
     if PRIVATE.search(text):
         raise Excluded('restricted_content')
+    if starship:
+        init = re.fullmatch(r'eval "\$\((?:PATH=([/A-Za-z0-9_.-]+) )?((?:(?:/[A-Za-z0-9_.-]+){1,9}/bin/)?starship init zsh)\)"', text)
+        if init and (init[1] is None or init[2].startswith('/') and text == starship_activation(init[2])):
+            return 'initializer', 'Starship', dict(provider='Starship', variant=init[2], guard=None, starship_contract=1)
     if brew_environment and text.startswith('if [['):
         head = re.match(r'if (?:\[\[ -o (interactive|login) \]\] && )?\[\[ "\$\{path\[1\]-\}" != "([^"]+)/bin"', text)
         if head:
@@ -517,6 +527,8 @@ def parameter_uses(name, intent):
         if intent.get('environment_contract'):
             return {'HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY', 'path', 'PATH', 'fpath',
                     'FPATH', 'MANPATH', 'INFOPATH'}, {'PATH', 'path', 'fpath', 'MANPATH', 'INFOPATH'}
+        if intent.get('starship_contract'):
+            return set(), {'STARSHIP_CONFIG'}
         if intent['provider'] == 'nvm':
             return set(), {'NVM_DIR'}
         return set(), {'HOME'} if intent['variant'] in SOURCED else set()
@@ -565,6 +577,9 @@ def presentation(row, contexts, source):
     elif kind == 'initializer':
         label = name + ' — Initialize shell environment'
         detail = 'Configures ' + name + ' for new shell sessions. It must be available on the destination Mac.'
+        if ir.get('starship_contract'):
+            label = 'Initialize Starship'
+            detail = 'New Zsh sessions run hooks supplied by the target installation, including after updates.'
         if ir.get('environment_contract'):
             label = 'Homebrew — Shell environment'
             detail = 'Restores Homebrew paths with Zsh declarations, without using eval.'
@@ -628,6 +643,11 @@ def presentation(row, contexts, source):
     return result
 
 
+def starship_file_presentation():
+    return dict(label='Prompt configuration', explanation='Saves the selected configuration as plaintext.',
+                origin='Starship', context='Interactive shells', capture_only=False)
+
+
 def requirement_details(snapshot):
     loads = {r['id']: r['context'] for r in snapshot._value['loads']}
     sources = {r['id']: r['path'] for r in snapshot._value['sources']}
@@ -635,6 +655,8 @@ def requirement_details(snapshot):
                      '.zshrc': 'the interactive Zsh startup file', '.zlogin': 'the Zsh login file'}
     details = {}
     for row in snapshot._value['items']:
+        if row['kind'] == 'starship-config':
+            details[row['id']] = starship_file_presentation()
         if row['kind'] in KINDS:
             intent = row['details']['intent']
             info = presentation(row, {loads[k] for k in row['loads']}, sources[row['source']])

@@ -6,7 +6,9 @@ enum CoreCaptureCounts {
     static func shell(items: Set<String>, scripts: Set<String>) -> [String: Int] {
         let environment = items.filter(CoreCaptureInventoryRow.Item.isEnvironmentID).count
         let settings = items.filter(CoreCaptureInventoryRow.Item.isSettingID).count
-        var counts = ["aliases_functions": items.count - environment, "scripts": scripts.count, "variables_path": environment - settings]
+        let integrations = items.filter(CoreCaptureInventoryRow.Item.isStarshipID).count
+        var counts = ["aliases_functions": items.count - environment, "scripts": scripts.count, "variables_path": environment - settings - integrations]
+        if integrations > 0 { counts["integrations"] = integrations }
         if settings > 0 { counts["settings"] = settings }
         return counts
     }
@@ -344,7 +346,7 @@ struct CoreCapturePublication: Decodable {
         var shellScriptCandidates: [CoreShellScript]? = nil
         var shellFunctionalCounts: [String: Int]? = nil
         var restoreSupported: Bool? = nil
-        var typedShell: Bool { [1, 2, 3, 4].contains(requiredFeatures?["shell-state"] ?? 0) }
+        var typedShell: Bool { [1, 2, 3, 4, 5].contains(requiredFeatures?["shell-state"] ?? 0) }
         enum CodingKeys: String, CodingKey {
             case formatVersion = "format_version", selectedCategories = "selected_categories"
             case selectedItemCounts = "selected_item_counts", secureComponent = "secure_component"
@@ -380,7 +382,8 @@ struct CoreCapturePublication: Decodable {
         let shellCounts = CoreCaptureCounts.shell(items: Set(preparation.publicationSelection?.items["shell-zsh"] ?? []),
             scripts: Set(preparation.shellScriptSelection ?? []))
         let settings = (shellCounts["settings"] ?? 0) > 0
-        let selectedEnvironment = settings || (shellCounts["variables_path"] ?? 0) > 0
+        let integrations = (shellCounts["integrations"] ?? 0) > 0
+        let selectedEnvironment = settings || integrations || (shellCounts["variables_path"] ?? 0) > 0
         let selectedIDs = Set(preparation.publicationSelection?.items["shell-zsh"] ?? [])
         let completion = preparation.inventory.flatMap(\.items).contains { selectedIDs.contains($0.itemID) && $0.environment?.settingGroup == .completion }
         let homebrew = preparation.inventory.flatMap(\.items).contains {
@@ -389,9 +392,11 @@ struct CoreCapturePublication: Decodable {
         let captureOnly = preparation.inventory.flatMap(\.items).contains { selectedIDs.contains($0.itemID) && $0.environment?.captureOnly == true }
         guard CoreRestoreInspection.supportsBundleFeatures(bundle.requiredFeatures),
               homebrew == (bundle.requiredFeatures?["homebrew-environment"] == 1),
-              completion == (bundle.requiredFeatures?["shell-state"] == 4),
-              settings == [3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
-              selectedEnvironment == ([2, 3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
+              integrations == (bundle.requiredFeatures?["starship"] == 1),
+              integrations == (bundle.requiredFeatures?["shell-state"] == 5),
+              integrations || completion == (bundle.requiredFeatures?["shell-state"] == 4),
+              integrations || settings == [3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
+              selectedEnvironment == ([2, 3, 4, 5].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
               bundle.shellFunctionalCounts == (selectedEnvironment ? shellCounts : nil),
               !selectedEnvironment || bundle.restoreSupported == !captureOnly else { throw CoreRuntimeError.malformedEvent }
         guard bundle.requiredFeatures?["shell-state"] == nil || bundle.typedShell,

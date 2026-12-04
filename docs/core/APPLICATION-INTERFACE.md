@@ -202,7 +202,7 @@ Core also advertises `shell_settings` version 1 with `required_feature: {"shell-
 and `restore_supported: true`. Clients opt into Settings with `shell_settings: true`
 alongside `shell_environment: true` in Capture Prepare and Execute. Each selected
 `shell-setting:<digest>` requires the same explicit plaintext consent. A selection
-containing B6A Settings emits v3 unless it also contains Completion.
+containing B6A Settings emits v3 unless Completion or Starship requires a newer schema.
 Settings inventory adds `environment.setting_group` (`options`, `history` or `keymaps`).
 Verify and Check use `setting_declaration`. The v2 item-local skip contract also
 applies to v3 setting IDs.
@@ -211,8 +211,8 @@ applies to v3 setting IDs.
 and `restore_supported: true`. Capture Prepare and Execute require the additional
 `shell_completion: true` opt-in alongside both existing flags to expose the
 `completion` setting group. The same item IDs, plaintext consent, Settings counts,
-item-local skips and declaration predicates apply. Only a selection containing
-Completion emits v4. The [Completion contract](../toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
+item-local skips and declaration predicates apply. Selecting Completion emits v4 unless the
+selection also requires Starship v5. The [Completion contract](../toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
 owns the declaration grammar and installed-file prerequisites. Version 1 exposes
 no completion-file selection IDs or payloads. A declaration's plaintext approval
 does not authorize publication of a function into the target `fpath`.
@@ -222,11 +222,27 @@ Core advertises `homebrew_environment` version 1 with
 Capture Prepare and Execute accept `homebrew_environment: true` alongside
 `shell_environment: true`. Inventory marks the declarative Homebrew initializer
 with `environment.homebrew_environment: true`. Selecting it adds the corresponding
-Bundle requirement alongside Shell state v2, v3 or v4. The item uses the existing
+Bundle requirement alongside the applicable typed Shell schema. The item uses the existing
 plaintext consent and initializer declaration predicate. Native validates the
 feature against the inventory and the reader's capabilities. Omitting the opt-in
 preserves the historical initializer contract. See the
 [Homebrew qualification contract](../toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification).
+
+The `starship` version 1 capability advertises `required_feature: {"starship": 1}`,
+`explicit_activation: true` and `restore_supported: true`. Capture opts in with
+`starship: true` alongside `shell_environment: true`. Selecting either
+`shell-starship-init:<digest>` or `shell-starship-config:<digest>` requires its
+plaintext ID and produces typed Shell v5. Both contribute to the functional
+`integrations` count. Capture Execute requires the selected activation ID in
+`starship_activation_ids`. Restore Prepare returns that field for a planned
+activation. After the ordinary Rebuild confirmation the client passes those exact
+IDs and the prepared plan ID to Restore Execute. The activation field binds
+that decision to the selected requirements. It requires no additional user
+prompt. Execute rechecks plan identity, provider evidence and the activation
+set before publication. Scripts and SSH authorizations remain independent.
+Check reports `initializer_declaration` and
+`starship_configuration` separately. The [Starship contract](../toolkit/CONFIGURATION.md#starship-prompt-recovery-b6b2)
+owns file admission and executable trust.
 
 For Variables & PATH, the Restore selection inventory also carries the saved
 declaration's sanitized `environment` detail (explanation, startup context and

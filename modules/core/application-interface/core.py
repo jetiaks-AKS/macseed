@@ -177,6 +177,11 @@ def restore_signals():
         signal.signal(signal.SIGTERM, previous_term)
 
 
+def planned_starship_install(records):
+    return any(row['domain'] == 'homebrew-packages' and row['item_id'] == 'starship' and
+               row['action'] == 'install' and row['disposition'] == 'planned' for row in records)
+
+
 def restore_prepare(path, disabled_groups, include_secure, selection=None, installer_preparations=None, destinations=None, ssh_approvals=None, shell_script_selection=None):
     with restore_signals(), prepared_restore(path, disabled_groups, include_secure, selection, installer_preparations, workspace_preview=True, destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (summary, _stage, _source, _staged):
         return summary
@@ -343,6 +348,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             topology_files = files
             preview_blueprint = private / 'preview.blueprint'
         requested_selection = restore_selection.canonical(stage)
+        starship_package = restore_selection.identity('homebrew-packages', 'starship') in requested_selection['items'].get('homebrew-packages', ())
         shell_value = None
         shell_evidence = None
         function_value = None
@@ -350,7 +356,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         if 'shell-zsh' in requested_selection['items']:
             function_value = bundle.typed_shell_load(stage / 'generated/shell/zshrc.snapshot')
             if function_value is not None:
-                typed_plan = bundle.shell_functions_contract().plan(function_value, os.environ['HOME'])
+                typed_plan = bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], starship_package=starship_package)
                 shell_evidence = typed_plan.evidence
             shell_value = bundle.shell_load(stage / 'generated/shell/zshrc.snapshot')
             if shell_value is not None and shell_value['version'] in (2, 3, 4, 5):
@@ -419,6 +425,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                            BLUEPRINT_GENERATED_DIR=str(stage / "generated"),
                            BUNDLE_RESTORE_PREVIEW="true", MACSEED_PERFORMANCE_SCOPE="preview", PREVIEW_SUMMARY_FILE=str(summary_file),
                            MACSEED_APPLICATION_EXECUTION="true", PREVIEW_PLAN_FILE=str(plan_file), MACSEED_ITEM_STATE_DIR=str(private))
+        environment['MACSEED_PREVIEW_STARSHIP_PACKAGE'] = 'true' if starship_package else 'false'
         try:
             preview_status = bounded_read(["./bootstrap.sh", "--dry-run"], PHASE_SECONDS,
                                           cwd=ROOT, env=environment).returncode
@@ -535,7 +542,9 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         if categories['shell-zsh'] and shell_path.is_file():
             aliases = bundle.shell_load(shell_path)
             if function_value is not None:
-                labels = {row['id']: row['key'] for row in function_value._value['items']}
+                labels = {row['id']: ('Prompt configuration' if row['kind'] == 'starship-config' else
+                          'Initialize Starship' if row['details'].get('intent', {}).get('starship_contract') else row['key'])
+                          for row in function_value._value['items']}
                 for row in records:
                     if row['domain'] == 'shell-zsh' and row['item_id'] in labels:
                         row['display_name'] = labels[row['item_id']]
@@ -657,6 +666,15 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                     and row['disposition'] in ('blocked', 'conflict', 'unknown'))
         if shell_script_selection is not None:
             summary['shell_script_selection'] = sorted(shell_script_selection)
+        if function_value is not None and starship_package and not planned_starship_install(records):
+            # A selected formula may already match or be blocked. Only a preceding
+            # install action can supply a missing provider in this operation.
+            contract = bundle.shell_functions_contract()
+            if contract.plan(function_value, os.environ['HOME'], starship_package=True).evidence != shell_evidence:
+                raise PreviewFailed()
+            starship_package = False
+            typed_plan = contract.plan(function_value, os.environ['HOME'])
+            shell_evidence = typed_plan.evidence
         if function_value is not None:
             contract = bundle.shell_functions_contract()
             scripts = contract.state.script_value(function_value)
@@ -680,9 +698,13 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             summary['selected_item_counts']['shell-zsh'] = len(requested_selection['items']['shell-zsh'])
         if not requirements['ready'] or summary['error_count']:
             for row in records:
-                if row['domain'] == 'shell-zsh' and row['item_id'].startswith(('shell-alias:', 'shell-script:', 'shell-function:', 'shell-variable:', 'shell-path-operation:', 'shell-initializer:', 'shell-setting:')) and row['disposition'] == 'planned':
+                if row['domain'] == 'shell-zsh' and row['item_id'].startswith(('shell-alias:', 'shell-script:', 'shell-function:', 'shell-variable:', 'shell-path-operation:', 'shell-initializer:', 'shell-starship-init:', 'shell-starship-config:', 'shell-setting:')) and row['disposition'] == 'planned':
                     row.update(action='none', disposition='blocked', reason='prerequisite_unmet')
             summary['has_executable_changes'] = any(row['disposition'] == 'planned' for row in records) or include_secure
+        activation_ids = [r['item_id'] for r in records if r['domain'] == 'shell-zsh' and
+                          r['item_id'].startswith('shell-starship-init:') and r['disposition'] == 'planned']
+        if activation_ids:
+            summary['starship_activation_ids'] = activation_ids
         dependencies = ((ssh_resolution.dependencies.projection(resolved['dependencies']), resolved['dependency_digest'])
                         if resolved else ssh_dependencies(stage, requested_selection))
         if (private / 'ssh-original.snapshot').exists():
@@ -709,7 +731,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                 raise PreviewFailed()
             identity['ssh_observation'] = ssh_evidence
         if shell_evidence is not None:
-            current_shell_evidence = (bundle.shell_functions_contract().plan(function_value, os.environ['HOME']).evidence
+            current_shell_evidence = (bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], starship_package=starship_package).evidence
                 if function_value is not None else bundle.shell_contract().evidence(shell_value, os.environ['HOME']))
             if current_shell_evidence != shell_evidence:
                 raise PreviewFailed()
@@ -916,7 +938,7 @@ def restore_graceful_result(state, owned, failure):
     return failure('cancelled', 130)
 
 
-def restore_execute(operation_id, path, disabled_groups, include_secure, expected_id, channel=None, selection=None, secure_comparison=None, destinations=None, ssh_approvals=None, shell_script_ids=(), shell_script_selection=None):
+def restore_execute(operation_id, path, disabled_groups, include_secure, expected_id, channel=None, selection=None, secure_comparison=None, destinations=None, ssh_approvals=None, shell_script_ids=(), shell_script_selection=None, starship_activation_ids=()):
     sequence = 1  # started has already been emitted by main().
     state = {"prepared_plan_id": None, "execution_status": "not_started",
              "unknown_consequences": False,
@@ -1034,6 +1056,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 if not plan["has_executable_changes"] and any(
                         row.get("scope") == "item" for row in plan["readiness"]["conditions"]):
                     raise ExecuteFailed("no_executable_work")
+                if set(starship_activation_ids) != set(plan.get('starship_activation_ids', [])):
+                    raise ExecuteFailed('starship_consent_required')
                 if set(shell_script_ids) != {row['id'] for row in plan.get('shell_scripts', [])}:
                     raise ExecuteFailed('script_consent_required')
                 sections, categories = bundle.parse_blueprint((stage / "blueprint.conf").read_bytes())
@@ -1070,13 +1094,18 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 if categories.get('shell-zsh'):
                     function_value = bundle.typed_shell_load(stage / 'generated/shell/zshrc.snapshot')
                     if function_value is not None:
-                        current_functions = bundle.shell_functions_contract().plan(function_value, os.environ['HOME'])
+                        starship_package = 'starship' in sections.get('homebrew-packages', ()) and planned_starship_install(plan['plan'])
+                        current_functions = bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], starship_package=starship_package)
                         if bundle.checked_file(stage.parent / 'shell-observation').decode() != current_functions.evidence:
                             raise ExecuteFailed('stale_plan')
                         if (current_functions.skipped != set(plan.get('shell_skipped_items', ())) or
                                 any(status not in ('matching', 'missing') and row['id'] not in current_functions.skipped
                                     for row, status, _ in current_functions.rows)):
                             raise ExecuteFailed('preview_observation_failed')
+                        shell_environment['MACSEED_SHELL_STARSHIP_APPROVALS'] = json.dumps(starship_activation_ids)
+                        shell_environment['MACSEED_SHELL_STARSHIP_PACKAGE'] = 'true' if starship_package else 'false'
+                        if current_functions.awaiting_install and current_functions.install_observation:
+                            shell_environment['MACSEED_STARSHIP_INSTALL_OBSERVATION'] = current_functions.install_observation
                         shell_environment['MACSEED_SHELL_EXPECTED_EVIDENCE'] = current_functions.evidence
                         shell_environment['MACSEED_SHELL_SCRIPT_APPROVALS'] = json.dumps(shell_script_ids)
                     shell_value = bundle.shell_load(stage / 'generated/shell/zshrc.snapshot')
@@ -1517,7 +1546,7 @@ def environment_compare(operation_id, parameters):
                         environment_labels = bundle.shell_state_contract().environment.requirement_labels(typed_functions)
                         if environment_labels:
                             presentation['shell_environment_labels'] = {i: environment_labels[i] for i, p in owners
-                                if i in environment_labels and p in ('variable_declaration', 'path_operation', 'initializer_declaration', 'setting_declaration')}
+                                if i in environment_labels and p in ('variable_declaration', 'path_operation', 'initializer_declaration', 'setting_declaration', 'starship_configuration')}
                         for kind, predicate in (('alias', 'alias_definition'), ('function', 'function_definition'), ('script', 'script_file')):
                             presentation['shell_' + kind + '_labels'] = {row['id']: row['key'] for row in typed_functions._value['items']
                                 if row['kind'] == kind and (row['id'], predicate) in owners}
@@ -1595,6 +1624,8 @@ def dispatch(version, channel=None):
                  "MACSEED_SECURE_ATTEMPT", "MACSEED_SECURE_EXIT", "MACSEED_REPORT_FD",
                  "MACSEED_REPORT_COUNT", "MACSEED_REPORT_INVALID", "MACSEED_APPLICATION_CAPTURE",
                  "MACSEED_SHELL_SCRIPT_APPROVALS", "MACSEED_SHELL_EXPECTED_EVIDENCE",
+                 "MACSEED_PREVIEW_STARSHIP_PACKAGE", "MACSEED_SHELL_STARSHIP_PACKAGE",
+                 "MACSEED_SHELL_STARSHIP_APPROVALS", "MACSEED_STARSHIP_INSTALL_OBSERVATION",
                  "MACSEED_CAPTURE_INVENTORY", "MACSEED_ITEM_STATE_DIR", pkg_preparation.CONTEXT):
         os.environ.pop(name, None)
     try:
@@ -1649,12 +1680,14 @@ def dispatch(version, channel=None):
             parameters = value['parameters']
             expected = ({'external_identities'} if operation == 'capture_identity_inspect' else
                         {'selection'} if operation == 'capture_prepare' else {'selection', 'destination', 'expected_prepared_capture_id'})
-            optional = {'external_identities'} | ({'shell_script_selection', 'shell_script_policy', 'shell_script_paths', 'shell_environment', 'shell_plaintext_ids', 'shell_settings', 'shell_completion', 'homebrew_environment'} if operation != 'capture_identity_inspect' else set()) | ({'replacement_sha256', 'shell_script_ids'} if operation == 'capture_execute' else set())
+            optional = {'external_identities'} | ({'shell_script_selection', 'shell_script_policy', 'shell_script_paths', 'shell_environment', 'shell_plaintext_ids', 'shell_settings', 'shell_completion', 'homebrew_environment', 'starship'} if operation != 'capture_identity_inspect' else set()) | ({'replacement_sha256', 'shell_script_ids', 'starship_activation_ids'} if operation == 'capture_execute' else set())
             replacement = 'replacement_sha256' in parameters
             if 'shell_environment' in parameters and parameters['shell_environment'] is not True:
                 raise ValueError('invalid shell capability')
             if 'homebrew_environment' in parameters and (parameters['homebrew_environment'] is not True or not parameters.get('shell_environment')):
                 raise ValueError('invalid Homebrew environment capability')
+            if 'starship' in parameters and (parameters['starship'] is not True or not parameters.get('shell_environment')):
+                raise ValueError('invalid_request')
             if 'shell_completion' in parameters and (parameters['shell_completion'] is not True or not parameters.get('shell_settings')):
                 raise ValueError('invalid Shell Completion capability')
             if 'shell_settings' in parameters and (parameters['shell_settings'] is not True or not parameters.get('shell_environment')):
@@ -1662,7 +1695,7 @@ def dispatch(version, channel=None):
             if 'shell_plaintext_ids' in parameters:
                 ids = parameters['shell_plaintext_ids']
                 if (not parameters.get('shell_environment') or type(ids) is not list or len(ids) > 512
-                        or any(type(i) is not str or not re.fullmatch(r'shell-(?:variable|path-operation|initializer|setting):[0-9a-f]{64}', i) for i in ids)
+                        or any(type(i) is not str or not re.fullmatch(r'shell-(?:variable|path-operation|initializer|starship-init|starship-config|setting):[0-9a-f]{64}', i) for i in ids)
                         or len(set(ids)) != len(ids)):
                     raise ValueError('invalid shell selection')
             if 'shell_script_policy' in parameters and parameters['shell_script_policy'] not in ('opaque-file-v4', 'opaque-file-v5'):
@@ -1708,7 +1741,7 @@ def dispatch(version, channel=None):
             if operation in ("restore_execute", "secure_restore_compare"):
                 expected = expected | {"expected_prepared_plan_id"}
             optional = ({'selection', 'installer_preparations'} if operation == 'restore_prepare' else
-                        {'selection', 'secure_comparison', 'shell_script_ids'} if operation == 'restore_execute' else
+                        {'selection', 'secure_comparison', 'shell_script_ids', 'starship_activation_ids'} if operation == 'restore_execute' else
                         {'selection'} if operation == 'secure_restore_compare' else set())
             if operation != 'bundle_inspect':
                 optional |= {'custom_destinations', 'ssh_approvals', 'shell_script_selection'}
@@ -1750,6 +1783,11 @@ def dispatch(version, channel=None):
                     or any(not isinstance(path, str) or not path.startswith('/') or len(path.encode()) > 1024
                            or any(ord(c) < 32 or ord(c) == 127 for c in path) for path in paths)):
                 raise ValueError('invalid manual script paths')
+        if operation in ('capture_execute', 'restore_execute') and 'starship_activation_ids' in parameters:
+            ids = parameters['starship_activation_ids']
+            if (type(ids) is not list or len(ids) > 1 or
+                    any(type(key) is not str or not re.fullmatch(r'shell-starship-init:[0-9a-f]{64}', key) for key in ids)):
+                raise ValueError('invalid_request')
         if operation in ('capture_execute', 'restore_execute') and 'shell_script_ids' in parameters:
             script_ids = parameters['shell_script_ids']
             if (not isinstance(script_ids, list) or len(script_ids) > (128 if operation == 'restore_execute' or parameters.get('shell_script_policy') == 'opaque-file-v5' else 16)
@@ -1848,7 +1886,7 @@ def dispatch(version, channel=None):
                                                "publication_occurred": False,
                                                "target_mutation_may_have_started": False})
             return 2
-        return restore_execute(operation_id, path, disabled_groups, include_secure, expected_id, channel, parameters.get("selection"), parameters.get("secure_comparison"), destinations, ssh_approvals, parameters.get("shell_script_ids", []), parameters.get('shell_script_selection'))
+        return restore_execute(operation_id, path, disabled_groups, include_secure, expected_id, channel, parameters.get("selection"), parameters.get("secure_comparison"), destinations, ssh_approvals, parameters.get("shell_script_ids", []), parameters.get('shell_script_selection'), parameters.get('starship_activation_ids', []))
     if operation == "capabilities":
         result = {
             "protocol_version": PROTOCOL_VERSION,
@@ -1859,6 +1897,7 @@ def dispatch(version, channel=None):
         result['features']['shell_script_transfer'] = dict(version=5, policy='opaque-file-v5', legacy_policies=['opaque-file-v4'], inspection='capture_script_inspect', max_files=128, max_file_bytes=1048576, max_content_bytes=16777216, max_manifest_bytes=262144, request_manifest='shell-scripts-request.json')
         result['features']['secure_check'] = dict(version=1, inventory='secure_check_inventory', compare='secure_check_compare', selection_version=2, max_items=32, read_only=True)
         result['features']['homebrew_environment'] = dict(version=1, required_feature={'homebrew-environment': 1}, restore_supported=True)
+        result['features']['starship'] = dict(version=1, required_feature={'starship': 1}, explicit_activation=True, restore_supported=True)
         result['features']['shell_completion'] = dict(version=1, required_feature={'shell-state': 4}, restore_supported=True)
         result['features']['shell_settings'] = dict(version=1, required_feature={'shell-state': 3}, restore_supported=True)
         result['features']['shell_environment_capture'] = dict(version=2, restore_supported=True, explicit_plaintext=True)

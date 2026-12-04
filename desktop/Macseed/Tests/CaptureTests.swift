@@ -28,6 +28,34 @@ import Vision
         model.editSelection()
     }
 
+    @MainActor static func starshipConfirmationCheck(core: URL, root: URL, python: URL) async throws {
+        let isolated = root.appendingPathComponent("starship-confirmation-core")
+        try FileManager.default.copyItem(at: core, to: isolated)
+        let ids = ["shell-starship-init:", "shell-starship-config:", "shell-variable:"].map { $0 + String(repeating: "a", count: 64) }
+        let labels = ["Initialize Starship", "Prompt configuration", "EDITOR"]
+        let items: [Object] = zip(ids, labels).map { id, label in
+            ["item_id": id, "label": label, "environment": ["context": "Interactive shells", "origin": ".zshrc",
+                "explanation": "Fixture", "capture_only": false]]
+        }
+        let rows: [Object] = [["domain": "shell-zsh", "selection_mode": "items", "status": "present", "reason": NSNull(), "items": items]]
+        try JSONSerialization.data(withJSONObject: rows).write(to: isolated.appendingPathComponent("inventory.json"))
+        try write("starship", isolated.appendingPathComponent("mode"))
+        let runtime = CoreRuntime(operationLogs: nil)
+        let location = CoreLocation(root: isolated, python: python, home: root, temporaryBase: root, toolDirectories: [])
+        let model = CaptureModel(runtime: runtime, location: location)
+        runtime.start(CoreRequest(.capabilities), location: location); await runtime.waitForCompletion()
+        precondition(runtime.starshipSupported)
+        model.scan(); await model.waitForCompletion()
+        precondition(model.starshipItems.count == 2 && model.selectedItemCount == 0)
+        model.selectDeveloperGroup(.shell, included: true)
+        precondition(Set(model.selection.items["shell-zsh"] ?? []) == Set(ids))
+        model.prepare(destination: root.appendingPathComponent("starship.mbt")); await model.waitForCompletion()
+        precondition(model.state == .confirmation && model.preparation?.summary.selectedItems == 3)
+        let tree = DeveloperSelectionGroup.disclosureIDs(["shell-zsh", DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])
+        try render(model, runtime, state: "starship-confirmation", tree: tree)
+        print("PASS: mixed Starship Capture Confirmation")
+    }
+
     @MainActor static func environmentSelectionCheck(model: CaptureModel, core: URL, root: URL) async throws {
         let inventory = core.appendingPathComponent("inventory.json")
         let original = try Data(contentsOf: inventory)
@@ -935,10 +963,11 @@ import Vision
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
-        if state == "environment-confirmation" { NSApp.accessibilitySetValue(true, forAttribute: enhanced) }
-        defer { if state == "environment-confirmation" { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) } }
+        let inspectAccessibility = ["environment-confirmation", "starship-confirmation"].contains(state)
+        if inspectAccessibility { NSApp.accessibilitySetValue(true, forAttribute: enhanced) }
+        defer { if inspectAccessibility { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) } }
         for (width, viewportHeight) in (state.hasPrefix("shell-custom") || state.hasPrefix("consistency") || state.hasPrefix("environment-") ? [(580, 900), (985, 900)] : [(785, 660), (985, 760), (1385, 1010)]) {
-            let height = state == "environment-alignment" ? 1250 : settingsOnly ? 1120 : viewportHeight
+            let height = state == "starship-confirmation" ? 1060 : state == "environment-alignment" ? 1250 : settingsOnly ? 1120 : viewportHeight
             let content = VStack(spacing: 0) {
                 WorkflowContentViewport(pinned: !settingsOnly && [.review, .confirmation, .result].contains(model.state)) {
                     VStack(alignment: .leading, spacing: 20) {
@@ -964,7 +993,7 @@ import Vision
             window.isReleasedWhenClosed = false
             window.contentView = host
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
-            if state == "environment-confirmation" { window.makeKeyAndOrderFront(nil) }
+            if inspectAccessibility { window.makeKeyAndOrderFront(nil) }
             host.layoutSubtreeIfNeeded()
             func checkboxes(_ view: NSView) -> [NSButton] {
                 if let button = view as? NSButton, button.target is NativeSelectionCheckbox.Coordinator { return [button] }
@@ -1066,6 +1095,40 @@ import Vision
             host.displayIfNeeded()
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { preconditionFailure("Native Capture render unavailable") }
             host.cacheDisplay(in: host.bounds, to: bitmap)
+            if state == "starship-confirmation" {
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(cgImage: bitmap.cgImage!, options: [:]).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                for expected in ["Save this environment?", "Shell Integrations", "Initialize Starship", "Prompt configuration", "Ready to Save"] {
+                    precondition(text.localizedCaseInsensitiveContains(expected), "Missing \(expected): \(text)")
+                }
+                for rejected in ["plaintext", "separate authorization", "including after updates", "inherited PATH", "Needs Attention"] {
+                    precondition(!text.localizedCaseInsensitiveContains(rejected), "Unexpected standalone guidance: \(text)")
+                }
+                if width == 985 {
+                    func nodes(_ node: AnyObject, depth: Int = 0) -> [AnyObject] {
+                        guard depth < 40 else { return [] }
+                        return [node] + (node.accessibilityChildren?() ?? []).flatMap { nodes($0 as AnyObject, depth: depth + 1) }
+                    }
+                    let elements = nodes(host)
+                    let buttons = elements.filter { $0.accessibilityLabel?() == "About Starship" }
+                    precondition(buttons.count == 1, "Expected one Starship group Info")
+                    for leaf in ["Initialize Starship", "Prompt configuration"] {
+                        precondition(!elements.contains { $0.accessibilityLabel?() == "About " + leaf })
+                    }
+                    precondition(buttons[0].accessibilityPerformPress?() == true)
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+                    let popovers = NSApp.windows.filter { $0 !== window && $0.isVisible }
+                    precondition(popovers.compactMap(\.contentView).contains { popup in
+                        nodes(popup).contains { node in
+                            if node.accessibilityLabel?() == ShellCommandPresentation.starshipCaptureInfo { return true }
+                            let value = #selector(NSAccessibilityProtocol.accessibilityValue)
+                            guard let object = node as? NSObject, object.responds(to: value) else { return false }
+                            return object.perform(value)?.takeUnretainedValue() as? String == ShellCommandPresentation.starshipCaptureInfo
+                        }
+                    }, "Group Info must disclose plaintext")
+                }
+            }
             if state.hasPrefix("environment-") {
                 let expected = [
                     "environment-mixed": ["Custom Commands", "Variables & PATH", "1 of 1 selected", "Preferred text editor"],
@@ -1263,7 +1326,7 @@ import Vision
         let scratch = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
         let lifecycle = CommandLine.arguments.contains("--completion-only") || CommandLine.arguments.contains("--settings-colors-only") || CommandLine.arguments.contains("--settings-scan-only") || CommandLine.arguments.contains("--settings-only") || CommandLine.arguments.contains("--environment-lifecycle-only") || CommandLine.arguments.contains("--environment-function-preview-only")
         let lifecycleRoot = URL(fileURLWithPath: scratch.path.hasPrefix("/var/") ? "/private" + scratch.path : scratch.path)
-        let root = (lifecycle ? lifecycleRoot : !Set(["--shell-ui-only", "--confirmation-ui-only", "--ssh-confirmation-only", "--environment-only"]).isDisjoint(with: CommandLine.arguments) ? scratch : URL(fileURLWithPath: "/private/tmp"))
+        let root = (lifecycle ? lifecycleRoot : !Set(["--shell-ui-only", "--confirmation-ui-only", "--starship-confirmation-only", "--ssh-confirmation-only", "--environment-only"]).isDisjoint(with: CommandLine.arguments) ? scratch : URL(fileURLWithPath: "/private/tmp"))
             .appendingPathComponent("macseed-desktop-capture-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1323,7 +1386,8 @@ import Vision
         signal.signal(signal.SIGTERM, stop)
         emit('started')
         if request['operation'] == 'capabilities':
-            features = {} if mode == 'legacy_capture' else dict(shell_environment_capture=dict(version=2, restore_supported=mode == 'environment_recovery', explicit_plaintext=True))
+            features = {} if mode == 'legacy_capture' else dict(shell_environment_capture=dict(version=2, restore_supported=mode in ('environment_recovery', 'starship'), explicit_plaintext=True))
+            if mode == 'starship': features['starship'] = dict(version=1, restore_supported=True, explicit_activation=True, required_feature={'starship':1})
             emit('result', dict(protocol_version=1, product_version='3.4.0', operations=['capture_prepare','capture_execute'], features=features))
             emit('completed'); sys.exit(0)
         if mode == 'legacy_capture':
@@ -1369,6 +1433,8 @@ import Vision
                 env = {item['item_id'] for row in rows for item in row['items'] if 'environment' in item}
                 assert set(params['shell_plaintext_ids']) == selected & env
                 if selected & env and selected - env: summary['selected_domains'] += 1
+                if mode == 'starship' and any(i.startswith('shell-starship-') for i in selected) and any(i.startswith('shell-variable:') for i in selected):
+                    summary['selected_domains'] += 1
             if mode == 'environment_excluded':
                 result['shell_functions'] = dict(status='unsupported', codes=['unsupported_context'])
                 result['shell_environment'] = dict(available=True, explanations=['Unsupported Shell initializers are outside the saved scope.'])
@@ -1434,6 +1500,10 @@ import Vision
         """, core.appendingPathComponent("fixture.py"))
         let runtime = CoreRuntime(operationLogs: nil)
         let model = CaptureModel(runtime: runtime, location: CoreLocation(root: core, python: python, home: root, temporaryBase: root, toolDirectories: []))
+        if CommandLine.arguments.contains("--starship-confirmation-only") || CommandLine.arguments.dropFirst(3).allSatisfy({ $0 == "--no-renders" }) {
+            try await starshipConfirmationCheck(core: core, root: root, python: python)
+            if CommandLine.arguments.contains("--starship-confirmation-only") { return }
+        }
         if CommandLine.arguments.dropFirst(3).allSatisfy({ $0 == "--no-renders" }) {
             let environmentCore = root.appendingPathComponent("environment-core")
             try FileManager.default.copyItem(at: core, to: environmentCore)

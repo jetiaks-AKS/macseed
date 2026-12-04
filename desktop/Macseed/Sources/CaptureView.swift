@@ -191,6 +191,9 @@ struct CaptureView: View {
                         settingsStatus: AnyView(shellSettings.parentStatus),
                         settingsSelection: shellSettings.checkbox(model.settingItems, title: DeveloperSelectionGroup.settingsTitle),
                         settingsItems: shellSettings.rows(expanded: treeExpansion),
+                        integrationsStatus: AnyView(integrations.parentStatus),
+                        integrationsSelection: integrations.checkbox(model.starshipItems, title: DeveloperSelectionGroup.integrationsTitle),
+                        integrationsItems: integrations.starshipRows(expanded: treeExpansion),
                         shellCommandsSelection: AnyView(NativeSelectionCheckbox("", state: model.developerGroupState(.shell, commandsOnly: true),
                             accessibilityTitle: "Select Custom Commands", mixedSelectsAll: false) { model.selectShellParent(included: $0) }
                             .disabled(!model.customCommandsAvailable || runtime.isActive)),
@@ -338,6 +341,9 @@ struct CaptureView: View {
             panel.begin { response in if response == .OK, let url = panel.url { model.addSSHIdentity(url) } }
         }
     }
+    private var integrations: ShellSettingsSelection {
+        ShellSettingsSelection(items: model.starshipItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: [])
+    }
     var shellSettings: ShellSettingsSelection {
         ShellSettingsSelection(items: model.settingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: model.environmentItems.isEmpty ? model.environmentNotes : [])
     }
@@ -357,7 +363,7 @@ struct CaptureView: View {
         }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep).padding(.trailing, 16)
     }
     private func disclosureIDs(in scope: CaptureSelectionScope) -> Set<String> {
-        let ids = model.reviewCategories.map(\.id) + [CaptureHierarchy.secureTransferID] + shellSettings.disclosureIDs
+        let ids = model.reviewCategories.map(\.id) + [CaptureHierarchy.secureTransferID] + (shellSettings.disclosureIDs + (model.starshipItems.isEmpty ? [] : [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID]))
             + (model.showsCustomCommands ? [ShellCommandPresentation.commandsID] : [])
             + (model.environmentItems.isEmpty && !model.environmentInspectionFailed ? [] : [DeveloperSelectionGroup.environmentID])
             + (model.supportsManualScripts || !model.shellScriptCandidates.isEmpty ? [ShellCommandPresentation.scriptsID] : [])
@@ -528,15 +534,28 @@ struct CaptureActionsView: View {
             }
         }
     }
-    private func chooseDestination() {
+    static func destinationPanel(for selection: CoreCaptureSelection) -> NSSavePanel {
         let panel = NSSavePanel()
         panel.title = "Save Environment"
         panel.prompt = "Choose Destination"
-        panel.message = "Choose a file. Confirm Replace to replace an existing saved environment."
+        let shell = selection.items["shell-zsh"] ?? []
+        let instruction: String
+        if shell.contains(where: { $0.hasPrefix("shell-starship-init:") }) {
+            instruction = "Choose a file to save the selected Shell requirements as plaintext, including the executable Starship initializer."
+        } else if shell.contains(where: CoreCaptureInventoryRow.Item.isStarshipID) {
+            instruction = "Choose a file to save the selected Shell requirements as plaintext."
+        } else {
+            instruction = "Choose a file."
+        }
+        panel.message = instruction + " Confirm Replace to replace an existing saved environment."
         panel.nameFieldStringValue = "Saved Environment"
         panel.allowedContentTypes = [UTType(filenameExtension: "mbt", conformingTo: .data)!]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
+        return panel
+    }
+    private func chooseDestination() {
+        let panel = Self.destinationPanel(for: model.selection)
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window) { response in
                 if response == .OK, let url = panel.url { model.prepare(destination: url, replacementConfirmed: CaptureDestination.normalized(url) == url) }
