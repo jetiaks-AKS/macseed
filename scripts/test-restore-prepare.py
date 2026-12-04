@@ -71,7 +71,7 @@ class RestorePrepareTests(unittest.TestCase):
             bundle.write_file(self.stage / "secure.age", b"age-encryption.org/v1\nprivate-ciphertext")
         bundle.pack(self.stage, self.archive, "/Users/source")
 
-    def invoke(self, *, groups=(), secure=False, path=None, selection=None, installer_preparations=None, shell_script_selection=None):
+    def invoke(self, *, groups=(), secure=False, path=None, selection=None, installer_preparations=None, shell_script_selection=None, timeout=None):
         request = {"protocol_version": 1, "operation_id": "prepare-1",
                    "operation": "restore_prepare",
                    "parameters": {"path": str(path or self.archive),
@@ -85,7 +85,7 @@ class RestorePrepareTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(self.project / "modules/core/application-interface/core.sh")],
             input=json.dumps(request).encode(), cwd=self.project, env=self.environment,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=timeout,
         )
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(sum(event["type"] in ("completed", "failed") for event in events), 1)
@@ -93,7 +93,7 @@ class RestorePrepareTests(unittest.TestCase):
         self.assertFalse(list(self.private_temp.glob("mbt-bundle-*")))
         return result, events
 
-    def execute(self, plan_id, *, groups=(), secure=False, path=None, selection=None, shell_script_ids=None, shell_script_selection=None):
+    def execute(self, plan_id, *, groups=(), secure=False, path=None, selection=None, shell_script_ids=None, shell_script_selection=None, timeout=None):
         request = {"protocol_version": 1, "operation_id": "execute-1",
                    "operation": "restore_execute",
                    "parameters": {"path": str(path or self.archive),
@@ -108,7 +108,7 @@ class RestorePrepareTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(self.project / "modules/core/application-interface/core.sh")],
             input=json.dumps(request).encode(), cwd=self.project, env=self.environment,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=timeout)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(sum(event["type"] in ("completed", "failed") for event in events), 1)
         self.assertIn(events[-1]["type"], ("completed", "failed"))

@@ -7,7 +7,6 @@ import json
 import os
 import plistlib
 from pathlib import Path
-import select
 import shutil
 import signal
 import socket
@@ -27,9 +26,33 @@ fixtures = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixtures)
 bundle = fixtures.bundle
 sys.path.insert(0, str(ROOT / 'modules/migration'))
-from secret_input import receive, valid_challenge
+from secret_input import SecureError, receive, unique_fields, valid_challenge
 spec = importlib.util.spec_from_file_location('parser_test_contract', ROOT / 'scripts/test-shell-parser.py')
 parser_tests = importlib.util.module_from_spec(spec); spec.loader.exec_module(parser_tests)
+
+
+# Capture Prepare and Execute each run fresh Discovery. CI #132/#186/#188/#189
+# exhausted 30s on these paths. Restore and Check also perform target inspection.
+CORE_OPERATION_SECONDS = 60
+INSPECTION_SECONDS = 30
+# Local response delivery, cancellation acknowledgement, process exit and cleanup.
+CONTROL_SECONDS = 10
+
+
+def stop_core(child):
+    """Let Core unwind owned workers and private staging before a forced exit."""
+    try:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=CONTROL_SECONDS)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=CONTROL_SECONDS)
+    finally:
+        for stream in (child.stdin, child.stdout, child.stderr):
+            if stream is not None:
+                stream.close()
 
 
 class CaptureTests(unittest.TestCase):
@@ -89,7 +112,7 @@ _Task._launch = _fixture_ignored_constraint
             self.assertEqual([(c.args[0], c.args[2]) for c in transport.call_args_list], [('/usr/bin/true', b'')] * 2)
         original = (self.home / '.zshrc').read_bytes()
         # The initial inventory runs all Discovery collectors before Shell preflight.
-        scan = self.prepare(timeout=60)
+        scan = self.prepare()
         self.assertEqual(scan['shell_functions']['status'], 'unavailable')
         self.assertEqual(scan['shell_functions']['codes'], ['functions_unavailable'])
         row = next(r for r in scan['inventory'] if r['domain'] == 'shell-zsh')
@@ -108,7 +131,7 @@ _Task._launch = _fixture_ignored_constraint
             saved = self.prepare(legacy)
             target = self.root / 'legacy.mbt'
             # Historical publication repeats Discovery and validates the selected Blueprint.
-            result, events = self.execute(saved['prepared_capture_id'], legacy, target, timeout=60)
+            result, events = self.execute(saved['prepared_capture_id'], legacy, target)
             self.assertEqual(result.returncode, 0, events)
             files = bundle.validate_archive(target)
             self.assertNotIn(bundle.shell_state_contract().DEFINITIONS, files)
@@ -1090,8 +1113,7 @@ case "$*" in'''))
             ('environment_compare', dict(bundle_path=str(target))),
             ('environment_compare', dict(generated_dir=str(reference / 'generated'), blueprint_path=str(reference / 'blueprint.conf')))]:
             request = dict(protocol_version=1, operation_id='typed-runtime', operation=operation, parameters=parameters)
-            run = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-                cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=30)
+            run = self.run_core(request)
             records = [json.loads(line) for line in run.stdout.splitlines()]
             if operation == 'bundle_inspect':
                 self.assertEqual(run.returncode, 0, records)
@@ -1238,8 +1260,7 @@ case "$*" in'''))
         if approvals is not None: parameters['shell_script_ids'] = approvals
         if activations is not None: parameters['starship_activation_ids'] = activations
         request = dict(protocol_version=1, operation_id='function-e2e', operation=operation, parameters=parameters)
-        result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-            cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=60)
+        result = self.run_core(request)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertNotIn(b'private literal', result.stdout + result.stderr)
         self.assertNotIn(b'.zshrc', result.stdout + result.stderr)
@@ -1257,7 +1278,7 @@ case "$*" in'''))
         script_bytes = b'#!/bin/sh\ntouch "$HOME/must-not-run"\n'
         script.write_bytes(script_bytes); script.chmod(0o600)
         quarantine = b'0083;00000000;Fixture;'
-        subprocess.run(['/usr/bin/xattr', '-w', 'com.apple.quarantine', quarantine.decode(), str(script)], check=True)
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.apple.quarantine', quarantine.decode(), str(script)], check=True, timeout=10)
         policy = dict(shell_script_policy='opaque-file-v5', shell_script_paths=[str(script)])
         result, events = self.invoke_capture('capture_script_inspect', extra=dict(policy, scripts={}))
         self.assertEqual(result.returncode, 0, events)
@@ -1299,7 +1320,7 @@ case "$*" in'''))
         self.assertEqual(target_script.read_bytes(), script_bytes)
         self.assertEqual(target_script.stat().st_mode & 0o777, 0o600)
         self.assertEqual(subprocess.run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', str(target_script)],
-                                        check=True, capture_output=True).stdout.rstrip(b'\n'), quarantine)
+                                        check=True, capture_output=True, timeout=10).stdout.rstrip(b'\n'), quarantine)
         self.assertEqual((self.home / '.zshrc').read_bytes(), source.read_bytes())
         result, events = self.function_core('environment_compare', archive)
         self.assertEqual(result.returncode, 0, events)
@@ -1907,12 +1928,12 @@ _Task._launch = _fixture_ignored_constraint
             while not marker.exists() and process.poll() is None and time.monotonic() < deadline: time.sleep(.02)
             self.assertTrue(marker.exists())
             process.send_signal(signal.SIGTERM)
-            stdout, stderr = process.communicate(timeout=10)
+            stdout, stderr = process.communicate(timeout=CONTROL_SECONDS)
             self.assertEqual(process.returncode, 130, stdout + stderr)
             self.assertEqual(json.loads(stdout.splitlines()[-1])['data']['code'], 'cancelled')
             self.assertNotIn(str(self.home).encode(), stdout + stderr)
         finally:
-            if process.poll() is None: process.kill(); process.communicate()
+            stop_core(process)
             marker.unlink(missing_ok=True)
         self.assertEqual(source.read_bytes(), b'# safe\n')
         self.assertFalse((self.home / 'executed').exists())
@@ -2019,8 +2040,7 @@ _Task._launch = _fixture_ignored_constraint
         def invoke(body, mode=0o600):
             control.write_bytes(body); control.chmod(mode)
             request['parameters']['script_manifest'] = hashlib.sha256(body).hexdigest()
-            result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-                cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=30)
+            result = self.run_core(request)
             return result, [json.loads(line) for line in result.stdout.splitlines()]
         raw = json.dumps(dict(version=5, operation_id=request['operation_id'], parameters=fields)).encode()
         self.assertGreater(len(raw), 4096)
@@ -2045,8 +2065,7 @@ _Task._launch = _fixture_ignored_constraint
         result, events = invoke(raw, 0o644)
         self.assertEqual(result.returncode, 2, events)
         control.unlink(); control.symlink_to(directory / 'file-000.sh')
-        result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-            cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=30)
+        result = self.run_core(request)
         self.assertEqual(result.returncode, 2)
 
     def setUp(self):
@@ -2094,30 +2113,42 @@ esac
                 and not (shell and name == 'discover_zsh')) + '\n'))
         self.selection = {'categories': ['homebrew-packages'], 'items': {}, 'secure_identities': []}
 
-    def invoke_capture(self, operation='capture_prepare', selection=None, extra=None, channel=None, timeout=30):
+    def invoke_capture(self, operation='capture_prepare', selection=None, extra=None, channel=None):
         request = {'protocol_version': 1, 'operation_id': 'capture-test', 'operation': operation,
                    'parameters': {'selection': selection}}
         request['parameters'].update(extra or {})
         if operation == 'capture_script_inspect': request['parameters'].pop('selection')
+        result = self.run_core(request, channel)
+        return result, [json.loads(line) for line in result.stdout.splitlines()]
+
+    def run_core(self, request, channel=None):
+        timeout = (INSPECTION_SECONDS if request['operation'] in ('bundle_inspect', 'capture_script_inspect')
+                   else CORE_OPERATION_SECONDS)
         command = ['bash', str(self.project / 'modules/core/application-interface/core.sh')]
         kwargs = {}
         if channel is not None:
             command += ['--secure-fd', str(channel)]
             kwargs['pass_fds'] = (channel,)
-        result = subprocess.run(command, cwd=self.project, env=self.environment, input=json.dumps(request).encode(),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **kwargs)
-        return result, [json.loads(line) for line in result.stdout.splitlines()]
+        child = subprocess.Popen(command, cwd=self.project, env=self.environment, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+        try:
+            stdout, stderr = child.communicate(json.dumps(request).encode(), timeout=timeout)
+            return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f"{request['operation']} exceeded its {timeout}s test deadline") from None
+        finally:
+            stop_core(child)
 
-    def prepare(self, selection=None, *, timeout=30):
-        status, events = self.invoke_capture(selection=selection, timeout=timeout)
+    def prepare(self, selection=None):
+        status, events = self.invoke_capture(selection=selection)
         self.assertEqual(status.returncode, 0, events)
         self.assertEqual(sum(row['type'] in ('completed', 'failed') for row in events), 1)
         return events[-2]['data']
 
-    def execute(self, prepared, selection=None, destination=None, timeout=30):
+    def execute(self, prepared, selection=None, destination=None):
         return self.invoke_capture('capture_execute', selection or self.selection,
                                    {'expected_prepared_capture_id': prepared,
-                                    'destination': str(destination or self.root / 'captured.mbt')}, timeout=timeout)
+                                    'destination': str(destination or self.root / 'captured.mbt')})
 
     def ssh_fixture(self, suffix=b''):
         self.fixture(ssh=True)
@@ -2208,8 +2239,7 @@ esac
                 self.assertEqual(bundle.shell_contract().recovery_contract().plan(snapshot, str(self.home))['reason'], 'source_prerequisite')
             before = target.stat()
             request = dict(protocol_version=1, operation_id='alias-check', operation='environment_compare', parameters=dict(bundle_path=str(archive)))
-            checked = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')], cwd=self.project,
-                                     env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=30)
+            checked = self.run_core(request)
             self.assertEqual(checked.returncode, 0, checked.stdout)
             data = next(json.loads(line)['data'] for line in checked.stdout.splitlines() if json.loads(line)['type'] == 'result')
             self.assertEqual([r['comparison_kind'] for r in data['comparison_records']], [expected])
@@ -2397,7 +2427,7 @@ esac
             path = directory / name; path.write_bytes(raw); path.chmod(0o600 if name == "two.zsh" else 0o755 if index % 2 else 0o700)
         quarantine = b'0083;12345678;MacseedFixture;'
         quarantined = directory / 'one.sh'
-        subprocess.run(['/usr/bin/xattr', '-w', 'com.apple.quarantine', quarantine.decode(), str(quarantined)], check=True)
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.apple.quarantine', quarantine.decode(), str(quarantined)], check=True, timeout=10)
         before = {path.name: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) for path in directory.iterdir()}
         paths = [str(directory / name) for name in contents]
         policy = dict(shell_script_policy='opaque-file-v5', shell_script_paths=paths)
@@ -2426,7 +2456,7 @@ esac
         self.assertEqual(result.returncode, 2, events)
         self.assertFalse(target.exists())
         (directory / 'one.sh').write_bytes(contents['one.sh'])
-        result, events = self.invoke_capture(selection=chosen, extra=selected, timeout=60)
+        result, events = self.invoke_capture(selection=chosen, extra=selected)
         self.assertEqual(result.returncode, 0, events)
         execute['expected_prepared_capture_id'] = events[-2]['data']['prepared_capture_id']
         result, events = self.invoke_capture('capture_execute', chosen, dict(execute, shell_script_ids=ids))
@@ -2455,13 +2485,13 @@ esac
         shutil.copy2(ROOT / 'scripts/install-bs.sh', self.project / 'scripts/install-bs.sh')
         (self.root / 'bin/bs').symlink_to(self.project / 'bin/bs')
         self.environment['BS_INSTALL_DIR'] = str(self.root / 'bin')
-        result, events = fixtures.RestorePrepareTests.invoke(self, shell_script_selection=ids)
+        result, events = fixtures.RestorePrepareTests.invoke(self, shell_script_selection=ids, timeout=CORE_OPERATION_SECONDS)
         self.assertEqual(result.returncode, 0, events)
         plan = next(e['data'] for e in events if e['type'] == 'result')
-        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids)
+        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids, timeout=CORE_OPERATION_SECONDS)
         self.assertEqual(result.returncode, 2, events)
         self.assertFalse((self.home / 'Scripts').exists())
-        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids, shell_script_ids=ids)
+        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids, shell_script_ids=ids, timeout=CORE_OPERATION_SECONDS)
         self.assertEqual(result.returncode, 0, events)
         for name, raw in contents.items():
             restored = self.home / 'Scripts' / name
@@ -2469,13 +2499,12 @@ esac
             self.assertEqual(restored.stat().st_mode & 0o777, before[name][1] & 0o777)
             self.assertEqual((source / 'Scripts' / name).read_bytes(), raw)
         for selected in [quarantined, self.home / 'Scripts/one.sh']:
-            attribute = subprocess.run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', str(selected)], check=True, capture_output=True).stdout.rstrip(b'\n')
+            attribute = subprocess.run(['/usr/bin/xattr', '-p', 'com.apple.quarantine', str(selected)], check=True, capture_output=True, timeout=10).stdout.rstrip(b'\n')
             self.assertEqual(attribute, quarantine)
         self.assertFalse((self.home / '.zshrc').exists())
         self.assertFalse((self.home / 'must-not-run').exists())
         request = dict(protocol_version=1, operation_id='manual-check', operation='environment_compare', parameters=dict(bundle_path=str(target)))
-        checked = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')], cwd=self.project,
-            env=self.environment, input=json.dumps(request).encode(), capture_output=True, timeout=30)
+        checked = self.run_core(request)
         self.assertEqual(checked.returncode, 0, checked.stdout)
         report = next(json.loads(line)['data'] for line in checked.stdout.splitlines() if json.loads(line)['type'] == 'result')
         self.assertEqual(report['comparison']['counts']['matching'], 4)
@@ -2486,10 +2515,10 @@ esac
         self.assertEqual(len(verified), 4)
         self.assertTrue(all(row['predicate'] == 'script_file' and row['conformity'] == 'verified' for row in verified))
         stamps = {name: (self.home / 'Scripts' / name).stat().st_mtime_ns for name in contents}
-        result, events = fixtures.RestorePrepareTests.invoke(self, shell_script_selection=ids)
+        result, events = fixtures.RestorePrepareTests.invoke(self, shell_script_selection=ids, timeout=CORE_OPERATION_SECONDS)
         plan = next(e['data'] for e in events if e['type'] == 'result')
         self.assertFalse(plan['has_executable_changes'])
-        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids)
+        result, events = fixtures.RestorePrepareTests.execute(self, plan['prepared_plan_id'], shell_script_selection=ids, timeout=CORE_OPERATION_SECONDS)
         self.assertEqual(result.returncode, 0, events)
         self.assertEqual(stamps, {name: (self.home / 'Scripts' / name).stat().st_mtime_ns for name in contents})
 
@@ -2575,9 +2604,7 @@ esac
         script.unlink()
         request = dict(protocol_version=1, operation_id='source-check', operation='environment_compare',
                        parameters=dict(bundle_path=str(self.root / 'captured.mbt')))
-        checked = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-                                 cwd=self.project, env=self.environment, input=json.dumps(request).encode(),
-                                 capture_output=True, timeout=30)
+        checked = self.run_core(request)
         self.assertEqual(checked.returncode, 0, checked.stdout)
         data = next(json.loads(line)['data'] for line in checked.stdout.splitlines() if json.loads(line)['type'] == 'result')
         self.assertEqual(data['comparison']['counts']['matching'], 0)
@@ -2613,8 +2640,7 @@ esac
         before = target.stat()
         request = dict(protocol_version=1, operation_id='ssh-check', operation='environment_compare',
                        parameters=dict(bundle_path=str(archive)))
-        result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-                                cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True)
+        result = self.run_core(request)
         self.assertEqual(result.returncode, 0, result.stdout)
         checked = [json.loads(line) for line in result.stdout.splitlines()]
         rows = [row for row in checked[-2]['data']['comparison_records'] if row['domain'] == 'ssh-configuration']
@@ -3024,9 +3050,7 @@ if __name__ == '__main__':'''))
             self.assertNotIn(contract.TOPOLOGY, files)
         request = dict(protocol_version=1, operation_id='inspect-role-overlap', operation='bundle_inspect',
                        parameters=dict(path=str(destination)))
-        inspected = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-            cwd=self.project, env=self.environment, input=json.dumps(request).encode(),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        inspected = self.run_core(request)
         self.assertEqual(inspected.returncode, 0)
         inspected_events = [json.loads(line) for line in inspected.stdout.splitlines()]
         self.assertEqual(inspected_events[-1]['type'], 'completed')
@@ -3034,7 +3058,7 @@ if __name__ == '__main__':'''))
         self.assertEqual(inspected_events[-2]['data']['selected_item_counts']['git-repositories'], int(git))
         if git:
             # Execute still requires the exact freshly prepared identity.
-            result, events = fixtures.RestorePrepareTests.execute(self, '0' * 64, path=destination)
+            result, events = fixtures.RestorePrepareTests.execute(self, '0' * 64, path=destination, timeout=CORE_OPERATION_SECONDS)
             self.assertEqual(result.returncode, 2)
             self.assertEqual(events[-1]['data']['code'], 'stale_plan')
             self.assertFalse(events[-1]['data']['publication_started'])
@@ -3243,9 +3267,7 @@ if __name__ == '__main__':'''))
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
         request = {'protocol_version': 1, 'operation_id': 'restore-test', 'operation': 'restore_prepare',
                    'parameters': {'path': str(destination), 'disabled_groups': [], 'include_secure': False}}
-        restored = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
-                                  cwd=self.project, env=self.environment, input=json.dumps(request).encode(),
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        restored = self.run_core(request)
         self.assertEqual(restored.returncode, 0, restored.stdout)
         result, events = self.execute(prepared['prepared_capture_id'])
         self.assertEqual(events[-1]['data']['code'], 'invalid_destination')
@@ -3387,9 +3409,6 @@ esac
 
     def test_macos_included_settings_are_effective_value_free_metadata(self):
         self.fixture(real=True)
-        # Prepare and Execute each run fresh production discovery. The 30 s test
-        # limit expired during Execute in CI #132 and during Prepare in CI #186.
-        discovery_timeout = 60
         defaults = self.root / 'bin/defaults'
         defaults.write_text('''#!/bin/bash
 case "$*" in
@@ -3413,7 +3432,7 @@ esac
                     'macos-keyboard': ('KeyRepeat', 'Key repeat'),
                     'macos-trackpad': ('Clicking', 'Tap to click'),
                     'macos-screenshots': ('location', 'Save location')}
-        prepared = self.prepare(timeout=discovery_timeout)
+        prepared = self.prepare()
         for row in prepared['inventory']:
             if row['domain'] not in expected:
                 self.assertNotIn('included_settings', row)
@@ -3431,10 +3450,10 @@ esac
         self.assertNotIn('PRIVATE_LOCATION', json.dumps(prepared))
         self.assertNotIn('unsupported-position', json.dumps(prepared))
         selection = {'categories': sorted(expected), 'items': {}, 'secure_identities': []}
-        selected = self.prepare(selection, timeout=discovery_timeout)
+        selected = self.prepare(selection)
         self.assertEqual(selected['selection'], selection)
         self.assertEqual(selected['summary']['selected_items'], 0)
-        status, events = self.execute(selected['prepared_capture_id'], selection=selection, timeout=discovery_timeout)
+        status, events = self.execute(selected['prepared_capture_id'], selection=selection)
         self.assertEqual(status.returncode, 0, events)
         self.assertTrue(events[-2]['data']['publication_occurred'])
         self.assertEqual(set(events[-2]['data']['bundle']['selected_categories']), set(expected))
@@ -3444,7 +3463,7 @@ esac
             cases = '|'.join('"read-type com.apple.screencapture ' + key + '"' for key in absent_keys)
             defaults.write_text(present_defaults.replace('case "$*" in',
                 'case "$*" in\n ' + cases + ') echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1 ;;', 1))
-            row = next(row for row in self.prepare(timeout=discovery_timeout)['inventory'] if row['domain'] == 'macos-screenshots')
+            row = next(row for row in self.prepare()['inventory'] if row['domain'] == 'macos-screenshots')
             self.assertEqual(row['status'], 'present')
             self.assertEqual(row['included_settings'], [setting for setting in [
                 {'id': 'location', 'label': 'Save location'},
@@ -3453,7 +3472,7 @@ esac
                 if setting['id'] not in absent_keys])
         # A qualified implicit Desktop is a requirement even without native keys.
         defaults.write_text('#!/bin/bash\necho "The domain/default pair of ($2, $3) does not exist" >&2\nexit 1\n')
-        for row in self.prepare(timeout=discovery_timeout)['inventory']:
+        for row in self.prepare()['inventory']:
             if row['domain'] in expected:
                 if row['domain'] == 'macos-screenshots':
                     self.assertEqual(row['included_settings'], [{'id': 'location', 'label': 'Save location'}])
@@ -3462,21 +3481,21 @@ esac
                     self.assertEqual(row['included_settings'], [])
                     self.assertEqual(row['status'], 'unavailable')
         selection = {'categories': ['macos-screenshots'], 'items': {}, 'secure_identities': []}
-        prepared = self.prepare(selection, timeout=discovery_timeout)
+        prepared = self.prepare(selection)
         destination = self.root / 'desktop.mbt'
-        status, events = self.execute(prepared['prepared_capture_id'], selection=selection, destination=destination, timeout=discovery_timeout)
+        status, events = self.execute(prepared['prepared_capture_id'], selection=selection, destination=destination)
         self.assertEqual(status.returncode, 0, events)
         self.assertEqual(bundle.validate_archive(destination)['generated/macos/screenshots.conf'],
                          b'com.apple.screencapture|location|string|~/Desktop\n')
         (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 27.0\n')
-        row = next(row for row in self.prepare(timeout=discovery_timeout)['inventory'] if row['domain'] == 'macos-screenshots')
+        row = next(row for row in self.prepare()['inventory'] if row['domain'] == 'macos-screenshots')
         self.assertEqual(row['status'], 'present')
         self.assertEqual(row['included_settings'], [{'id': 'location', 'label': 'Save location'}])
         # A read failure is never the implicit Desktop on either native backend.
         defaults.write_text('#!/bin/bash\nexit 2\n')
         for version in ('26.7.1', '27.0'):
             (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho ' + version + '\n')
-            for row in self.prepare(timeout=discovery_timeout)['inventory']:
+            for row in self.prepare()['inventory']:
                 if row['domain'] in expected:
                     self.assertEqual(row['included_settings'], [])
                     self.assertEqual(row['status'], 'observation_error')
@@ -3491,13 +3510,14 @@ esac
         child = subprocess.Popen(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
                                  cwd=self.project, env=self.environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(stop_core, child)
         child.stdin.write(json.dumps(request).encode()); child.stdin.close(); child.stdin = None
         deadline = time.monotonic() + 10
-        while not (self.root / 'started').exists() and time.monotonic() < deadline:
+        while not (self.root / 'started').exists() and child.poll() is None and time.monotonic() < deadline:
             time.sleep(.05)
         self.assertTrue((self.root / 'started').exists())
         child.send_signal(signal.SIGTERM)
-        output, _ = child.communicate(timeout=10)
+        output, _ = child.communicate(timeout=CONTROL_SECONDS)
         events = [json.loads(line) for line in output.splitlines()]
         self.assertEqual(child.returncode, 130, events)
         self.assertEqual(sum(row['type'] in ('completed', 'failed') for row in events), 1)
@@ -3514,7 +3534,7 @@ esac
         ssh = self.home / '.ssh'
         ssh.mkdir(mode=0o700)
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', 'disposable-key-secret' if protected else '',
-                        '-f', str(ssh / 'id_fixture')], check=True)
+                        '-f', str(ssh / 'id_fixture')], check=True, timeout=INSPECTION_SECONDS)
         prepared = self.prepare()
         self.assertEqual(prepared['secure_identities']['status'], 'present')
         self.selection['secure_identities'] = [prepared['secure_identities']['items'][0]['item_id']]
@@ -3547,11 +3567,99 @@ esac
         self.assertEqual(events[-1]['data']['code'], 'secure_bridge_required')
         self.assertFalse((self.root / 'captured.mbt').exists())
 
-    def secure_execute(self, protected=False, cancel=False):
+    def delay_discovery(self):
+        # Hold the disposable scan until 31s have elapsed, including its actual
+        # work. A busy runner doesn't pay another fixed delay on top of Discovery.
+        with (self.project / 'modules/core/application-interface/capture.py').open('a') as stream:
+            stream.write("""
+import time
+_fixture_scan = scan
+def scan(root, stage, event):
+    deadline = time.monotonic() + 31
+    result = _fixture_scan(root, stage, event)
+    time.sleep(max(0, deadline - time.monotonic()))
+    return result
+""")
+
+    def answer_capture_challenge(self, channel, operation_id, kind, seen, identity, cancel):
+        phase = 'Discovery and initial challenge' if not seen else 'subsequent challenge'
+        try:
+            frame = receive(channel, time.monotonic() + CORE_OPERATION_SECONDS)
+            challenge = json.loads(frame, object_pairs_hook=unique_fields)
+        except (SecureError, ValueError, OSError) as exc:
+            reason = exc.code if isinstance(exc, SecureError) else type(exc).__name__
+            message = f'{phase}: could not receive required {kind} ({reason})'
+            if reason == 'secure_channel_timeout':
+                raise TimeoutError(message) from None
+            self.fail(message)
+        self.assertTrue(valid_challenge(challenge, operation_id, {kind}), f'{phase}: invalid {kind} challenge')
+        self.assertEqual(challenge['attempt'], 1, f'{kind}: unexpected retry')
+        self.assertNotIn(challenge['challenge_id'], seen, 'reused secure challenge ID')
+        seen.add(challenge['challenge_id'])
+        if kind == 'ssh_key_unlock':
+            expected = dict(name=identity['label'], key_type=identity['key_type'],
+                            fingerprint=identity['fingerprint'], position=1, total=1)
+            self.assertTrue(challenge['identity'] == expected, 'unlock challenge for unexpected identity')
+        if cancel:
+            response = b'C'
+        elif kind == 'ssh_key_unlock':
+            response = b'Sdisposable-key-secret'
+        else:
+            response = b'Sdisposable-bundle-secret'
+        body = bytes.fromhex(challenge['challenge_id']) + response
+        channel.settimeout(CONTROL_SECONDS)
+        try:
+            channel.sendall(struct.pack('!I', len(body)) + body)
+        except socket.timeout:
+            raise TimeoutError(f'{kind}: response delivery timed out') from None
+
+    def test_secure_challenge_rejections_send_no_response(self):
+        channel, peer = socket.socketpair()
+        with channel, peer:
+            challenge = dict(type='challenge', protocol_version=1, operation_id='capture-secure',
+                             challenge_id='a' * 32, kind='bundle_encrypt', attempt=1)
+            for change, seen, reason in (
+                (dict(operation_id='other'), set(), 'invalid bundle_encrypt'),
+                (dict(type='result'), set(), 'invalid bundle_encrypt'),
+                (dict(kind='bundle_unlock'), set(), 'invalid bundle_encrypt'),
+                (dict(challenge_id='bad'), set(), 'invalid bundle_encrypt'),
+                (dict(attempt=2), set(), 'unexpected retry'),
+                ({}, {challenge['challenge_id']}, 'reused secure challenge ID'),
+            ):
+                with self.subTest(change=change, reason=reason):
+                    frame = json.dumps(dict(challenge, **change)).encode()
+                    peer.sendall(struct.pack('!I', len(frame)) + frame)
+                    with self.assertRaisesRegex(AssertionError, reason):
+                        self.answer_capture_challenge(channel, 'capture-secure', 'bundle_encrypt', seen, None, False)
+            identity = dict(name='id_other', key_type='ssh-ed25519', fingerprint='SHA256:' + 'A' * 43,
+                            position=1, total=1)
+            unlock = dict(challenge, kind='ssh_key_unlock', protocol_version=2, identity=identity)
+            frame = json.dumps(unlock).encode()
+            peer.sendall(struct.pack('!I', len(frame)) + frame)
+            selected = dict(label='id_fixture', key_type=identity['key_type'], fingerprint=identity['fingerprint'])
+            with self.assertRaisesRegex(AssertionError, 'unexpected identity'):
+                self.answer_capture_challenge(channel, 'capture-secure', 'ssh_key_unlock', set(), selected, False)
+            # A partial subsequent frame must exhaust its own deadline without a response.
+            peer.sendall(struct.pack('!I', 20) + b'{')
+            with patch.object(sys.modules[__name__], 'CORE_OPERATION_SECONDS', 0.05):
+                with self.assertRaisesRegex(TimeoutError, 'subsequent challenge.*bundle_encrypt'):
+                    self.answer_capture_challenge(channel, 'capture-secure', 'bundle_encrypt', {'a' * 32}, None, False)
+            peer.shutdown(socket.SHUT_WR)
+            with self.assertRaisesRegex(AssertionError, 'could not receive required ssh_key_unlock'):
+                self.answer_capture_challenge(channel, 'capture-secure', 'ssh_key_unlock', set(), None, False)
+            peer.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                peer.recv(1)
+
+    def secure_execute(self, protected=False, cancel=False, delayed_discovery=False):
         prepared = self.secure_fixture(protected)
         baseline = {str(p) for pattern in ('ssh-migrate-*', 'macseed-evidence-*', 'macseed-capture-*')
                     for p in Path('/private/tmp').glob(pattern)}
+        if delayed_discovery:
+            self.delay_discovery()
         parent, endpoint = socket.socketpair()
+        self.addCleanup(parent.close)
+        self.addCleanup(endpoint.close)
         original_socket = os.fstat(endpoint.fileno())
         self.environment['CAPTURE_SECRET_SOCKET'] = str(original_socket.st_dev) + ':' + str(original_socket.st_ino)
         age_path = self.root / 'bin/age'
@@ -3568,48 +3676,44 @@ esac
         request = {'protocol_version': 1, 'operation_id': 'capture-secure', 'operation': 'capture_execute',
                    'parameters': {'selection': self.selection, 'destination': str(self.root / 'captured.mbt'),
                                   'expected_prepared_capture_id': prepared['prepared_capture_id']}}
-        child = subprocess.Popen(command, cwd=self.project, env=self.environment, pass_fds=(endpoint.fileno(),),
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        endpoint.close()
-        child.stdin.write(json.dumps(request).encode()); child.stdin.close(); child.stdin = None
-        kinds = []
-        # Execute repeats Discovery and dry-run validation before asking for the bundle secret.
-        deadline = time.monotonic() + (60 if cancel else 25)
-        try:
-            while child.poll() is None and time.monotonic() < deadline:
-                if not select.select([parent], [], [], .1)[0]:
-                    continue
-                if not parent.recv(1, socket.MSG_PEEK):
-                    break
-                challenge = json.loads(receive(parent, deadline))
-                if cancel:
-                    self.assertTrue(valid_challenge(challenge, request['operation_id'], {'bundle_encrypt'}))
-                action = b'C' if cancel else b'S'
-                secret = b'' if cancel else (b'disposable-key-secret' if challenge['kind'] == 'ssh_key_unlock' else b'disposable-bundle-secret')
-                body = bytes.fromhex(challenge['challenge_id']) + action + secret
-                parent.sendall(struct.pack('!I', len(body)) + body)
-                kinds.append(challenge['kind'])
-                if cancel:
-                    break
-            if cancel:
-                self.assertEqual(kinds, ['bundle_encrypt'], 'Execute did not deliver the cancellation challenge')
-            # Keep the socket open until Core exits so EOF cannot stand in for the cancel frame.
-            output, errors = child.communicate(timeout=10)
-        finally:
-            parent.close()
-            if child.poll() is None:
-                child.terminate()
+        identity, = prepared['secure_identities']['items']
+        # Unlinked private streams keep both outputs draining independently of the
+        # challenge socket, including while Core is still doing Discovery.
+        with tempfile.TemporaryFile(dir=self.private_temp) as stdout, tempfile.TemporaryFile(dir=self.private_temp) as stderr:
+            started = time.monotonic()
+            child = subprocess.Popen(command, cwd=self.project, env=self.environment, pass_fds=(endpoint.fileno(),),
+                                     stdin=subprocess.PIPE, stdout=stdout, stderr=stderr)
+            try:
+                endpoint.close()
+                with child.stdin:
+                    child.stdin.write(json.dumps(request).encode())
+                seen = set()
+                first = 'ssh_key_unlock' if protected else 'bundle_encrypt'
+                self.answer_capture_challenge(parent, request['operation_id'], first, seen, identity, cancel)
+                if delayed_discovery:
+                    self.assertGreaterEqual(time.monotonic() - started, 31, 'Discovery delay was bypassed')
+                if protected and not cancel:
+                    self.answer_capture_challenge(parent, request['operation_id'], 'bundle_encrypt', seen, identity, False)
+                # Core closes its endpoint after Capture returns. Data here is an
+                # unexpected challenge. Keep our endpoint open through process exit.
+                parent.settimeout(CONTROL_SECONDS if cancel else CORE_OPERATION_SECONDS)
                 try:
-                    child.communicate(timeout=10)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=10)
+                    self.assertTrue(parent.recv(1) == b'', 'extra secure challenge after final response')
+                except socket.timeout:
+                    phase = 'secure cancellation' if cancel else 'encryption/publication'
+                    raise TimeoutError(f'{phase} timed out') from None
+                child.wait(timeout=CONTROL_SECONDS)
+            finally:
+                parent.close()
+                stop_core(child)
+            stdout.seek(0)
+            stderr.seek(0)
+            output, errors = stdout.read(), stderr.read()
         self.assertEqual(baseline, {str(p) for pattern in ('ssh-migrate-*', 'macseed-evidence-*', 'macseed-capture-*')
                                     for p in Path('/private/tmp').glob(pattern)})
         events = [json.loads(line) for line in output.splitlines()]
-        self.assertNotIn(b'disposable-bundle-secret', output + errors)
-        self.assertNotIn(b'disposable-key-secret', output + errors)
-        self.assertNotIn(b'PRIVATE KEY', output + errors)
+        for private in (b'disposable-bundle-secret', b'disposable-key-secret', b'PRIVATE KEY'):
+            self.assertFalse(private in output + errors, 'secure output exposed private fixture data')
         self.assertEqual(sum(row['type'] in ('completed', 'failed') for row in events), 1)
         if cancel:
             self.assertEqual(child.returncode, 130, events)
@@ -3621,18 +3725,17 @@ esac
             self.assertEqual(child.returncode, 0, events)
             files = bundle.validate_archive(self.root / 'captured.mbt')
             self.assertIn('secure.age', files)
-            self.assertIn('bundle_encrypt', kinds)
-            if protected:
-                self.assertIn('ssh_key_unlock', kinds)
+            self.assertEqual(events[-1]['type'], 'completed')
+            self.assertIs(events[-2]['data']['publication_occurred'], True)
 
     def test_secure_capture_and_protected_unlock(self):
-        self.secure_execute(protected=True)
+        self.secure_execute(protected=True, delayed_discovery=True)
 
     def test_secure_capture_without_key_unlock(self):
         self.secure_execute()
 
     def test_secure_cancel_does_not_publish(self):
-        self.secure_execute(cancel=True)
+        self.secure_execute(cancel=True, delayed_discovery=True)
 
 
 if __name__ == '__main__':
