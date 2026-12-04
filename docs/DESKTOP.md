@@ -1905,7 +1905,9 @@ of their selected requirements. Missing operation receipts alone are not failure
 Verification confirms final state, not which client performed a mutation. Auxiliary
 macOS process restarts are execution steps, not final-state requirements: complete
 `stored_preference` evidence must cover every selected setting, without requiring
-restart receipts. Other auxiliary actions require execution evidence or a clean
+restart receipts. The Screenshots location preference and its destination directory
+have distinct requirement identities. Result checks the directory against its
+`directory` verification record. Other auxiliary actions require execution evidence or a clean
 authoritative outcome. Insufficient final evidence is **Unverified**; **Awaiting
 Verification** is reserved for running work.
 A structured `stale_plan` with `failed_before_mutation`, explicit no target mutation,

@@ -7883,6 +7883,62 @@ private struct CaptureRefinementHost: View {
         print("PASS: rendered universal Rebuild confirmation and evidence-qualified B4 Result, including independent mismatch and unresolved coverage")
     }
 
+    @MainActor static func screenshotDestinationResultChecks(runtime: CoreRuntime, planID: String) throws {
+        let screenshots = "macos-screenshots", shell = "shell-zsh", location = "com.apple.screencapture/location"
+        let initID = "shell-starship-init:" + String(repeating: "a", count: 64)
+        let configID = "shell-starship-config:" + String(repeating: "b", count: 64)
+        let ids = [initID, configID]
+        let catalog = CoreRestoreInspection.Inventory(groups: [.init(id: "macOS Settings", domains: [screenshots]), .init(id: "Shell", domains: [shell])],
+            inventory: [.init(domain: screenshots, label: "Screenshots", selectionMode: "category", availability: "available", reason: nil, items: []),
+                        .init(domain: shell, label: "Shell", selectionMode: "items", availability: "available", reason: nil,
+                              items: ids.map { .init(itemID: $0, label: $0) })])
+        let rows = ["destination", location].map { ["domain": screenshots, "item_id": $0, "disposition": "satisfied", "action": "none"] }
+            + ids.map { ["domain": shell, "item_id": $0, "disposition": "planned", "action": "create"] }
+        let raw: [String: Any] = ["prepared_plan_id": planID, "selection": ["categories": [screenshots], "items": [shell: ids]],
+            "selected_categories": [screenshots], "selected_groups": ["macOS Settings", "Shell"], "selected_item_counts": [shell: 2],
+            "include_secure": false, "secure_restore_status": "not_selected", "plan": rows, "starship_activation_ids": [initID],
+            "readiness": ["ready": true, "ready_scope": "environment", "reentry": "restore_prepare", "conditions": []],
+            "has_planned_changes": true, "warning_count": 0, "error_count": 0]
+        let plan = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: raw))
+        try plan.validate(expected: plan.selection, catalog: catalog)
+        let preview = RestorePreviewPresentation(plan, catalog: catalog)
+        let projected = RestoreTaskPresentation(preview: preview, plan: plan)
+        let items = projected.automaticDomains.flatMap(\.items)
+        precondition(Set(items.filter { $0.state == .planned }.compactMap(\.sourceItemID)) == Set(ids))
+        precondition(Set(items.filter { $0.state == .matching }.compactMap(\.sourceItemID)) == ["destination", location])
+        precondition(projected.automaticAttentionCount == 0)
+
+        func fact(_ domain: String, _ id: String, _ predicate: String, _ conformity: String) -> [String: String] {
+            ["domain": domain, "item_id": id, "predicate": predicate, "conformity": conformity, "support": "supported"]
+        }
+        for (dir, pref) in [("verified", "verified"), ("mismatch", "verified"), ("unverified", "verified"), ("verified", "unverified")] {
+            let facts = [fact(shell, initID, "initializer_declaration", "verified"), fact(shell, configID, "starship_configuration", "verified"),
+                         fact(screenshots, location, "stored_preference", pref), fact(screenshots, "destination", "directory", dir)]
+            let problem = dir != "verified" || pref != "verified"
+            let verification: [String: Any] = ["status": "complete", "verdict": problem ? "selected_requirements_incomplete" : "selected_requirements_verified",
+                "selected_count": 4, "verified_count": problem ? 3 : 4, "mismatch_count": dir == "mismatch" ? 1 : 0,
+                "unverified_count": [dir, pref].filter { $0 == "unverified" }.count, "unresolved_count": 0,
+                "warning_count": problem ? 1 : 0, "error_count": 0,
+                "details": ["status": "complete", "verification_records": facts]]
+            let payload: [String: Any] = ["prepared_plan_id": planID, "execution_status": "completed", "verification": verification,
+                "target_mutation_may_have_started": true, "unknown_consequences": false, "warning_count": problem ? 1 : 0, "error_count": 0]
+            let result = RestoreExecutionPresentation(runtime: runtime, payload: try JSONDecoder().decode([String: CoreJSON].self,
+                from: JSONSerialization.data(withJSONObject: payload)), expectedID: planID)
+            let final = RestoreTaskPresentation(preview: preview, plan: plan, result: result, executing: true, operationProgress: true)
+            let summary = RestoreResultSummary(domains: final.automaticDomains, result: result, appStore: nil)
+            precondition(summary.verifiedRestorationCount == 2 && summary.automaticAttentionCount == (problem ? 1 : 0),
+                         "Directory \(dir), preference \(pref): \(summary.verifiedRestorationCount) verified changes, issues \(summary.issues.map(\.id))")
+            let affected = final.automaticDomains.flatMap(\.items).filter(RestoreResultDetails.needsAttention).compactMap(\.sourceItemID)
+            precondition(affected == (problem ? [dir == "verified" ? location : "destination"] : []))
+        }
+        let destination = plan.plan[0]
+        for (id, predicate) in [(location, "directory"), ("destination", "stored_preference")] {
+            let wrong = try JSONDecoder().decode([String: CoreJSON].self, from: JSONEncoder().encode(fact(screenshots, id, predicate, "verified")))
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [destination], observations: [wrong], operations: []))
+        }
+        print("PASS: mixed Shell restore counts two verified changes and independently verifies screenshot preference and directory")
+    }
+
     @MainActor static func rebuildResultStabilizationChecks() async throws {
         _ = NSApplication.shared
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
@@ -7982,6 +8038,7 @@ private struct CaptureRefinementHost: View {
         await runtime.waitForCompletion()
         precondition(runtime.state == .completed)
         let result = RestoreExecutionPresentation(runtime: runtime, payload: payload, expectedID: planID)
+        try screenshotDestinationResultChecks(runtime: runtime, planID: planID)
         try await finalShellUIChecks(runtime: runtime, planID: planID, elements: { elements($0) }, accessibleText: text)
         let summary = RestoreResultSummary(domains: resultRows, result: result, appStore: nil)
         let verification = RestoreVerificationSummary(payload: result.structuredEvidence)

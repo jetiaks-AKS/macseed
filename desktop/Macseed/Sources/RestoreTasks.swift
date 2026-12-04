@@ -638,7 +638,12 @@ struct RestoreTaskPresentation {
                 return observed.count == 1 && observed[0]["predicate"]?.string == predicate && observed[0]["support"]?.string == "supported"
                     && observed[0]["conformity"]?.string == "verified"
             }
-            return !observed.isEmpty && (!entry.domain.hasPrefix("macos-") || observed.contains { $0["predicate"]?.string == "stored_preference" }) && observed.allSatisfy { $0["conformity"]?.string == "verified" }
+            if entry.domain.hasPrefix("macos-") {
+                let expected = entry.domain == "macos-screenshots" && entry.itemID == "destination"
+                    ? "directory" : "stored_preference"
+                guard observed.contains(where: { $0["predicate"]?.string == expected }) else { return false }
+            }
+            return !observed.isEmpty && observed.allSatisfy { $0["conformity"]?.string == "verified" }
         }
     }
     static func executionState(_ items: [TaskItemPresentation], activity: TaskRowState?) -> TaskRowState {
