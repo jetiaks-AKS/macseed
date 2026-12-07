@@ -212,7 +212,7 @@ and `restore_supported: true`. Capture Prepare and Execute require the additiona
 `shell_completion: true` opt-in alongside both existing flags to expose the
 `completion` setting group. The same item IDs, plaintext consent, Settings counts,
 item-local skips and declaration predicates apply. Selecting Completion emits v4 unless the
-selection also requires Starship v5. The [Completion contract](../toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
+selection also requires Starship v5 or fzf/zoxide v6. The [Completion contract](../toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
 owns the declaration grammar and installed-file prerequisites. Version 1 exposes
 no completion-file selection IDs or payloads. A declaration's plaintext approval
 does not authorize publication of a function into the target `fpath`.
@@ -232,7 +232,7 @@ The `starship` version 1 capability advertises `required_feature: {"starship": 1
 `explicit_activation: true` and `restore_supported: true`. Capture opts in with
 `starship: true` alongside `shell_environment: true`. Selecting either
 `shell-starship-init:<digest>` or `shell-starship-config:<digest>` requires its
-plaintext ID and produces typed Shell v5. Both contribute to the functional
+plaintext ID and requires at least typed Shell v5. Both contribute to the functional
 `integrations` count. Capture Execute requires the selected activation ID in
 `starship_activation_ids`. Restore Prepare returns that field for a planned
 activation. After the ordinary Rebuild confirmation the client passes those exact
@@ -243,6 +243,19 @@ set before publication. Scripts and SSH authorizations remain independent.
 Check reports `initializer_declaration` and
 `starship_configuration` separately. The [Starship contract](../toolkit/CONFIGURATION.md#starship-prompt-recovery-b6b2)
 owns file admission and executable trust.
+
+The `shell_integrations` version 1 capability accepts `shell_integrations: true`
+alongside `shell_environment: true`. An fzf or zoxide initializer adds required
+features `shell-state: 6` and `shell-integrations: 1`. Its identity is
+`shell-fzf-init:<digest>` or `shell-zoxide-init:<digest>`. The existing
+`starship_activation_ids` wire field carries the exact selected or planned
+initializers, at most one per provider across the portable set. A narrowed v6
+Bundle containing only comparison witnesses for fzf or zoxide uses
+`shell-integration-placement: 1` in place of `shell-integrations: 1`.
+These witnesses carry no initializer payload or activation ID authorization.
+Ordinary variables keep their existing
+identities and plaintext consent. Historical Bundles retain their original
+schema and feature requirements.
 
 For Variables & PATH, the Restore selection inventory also carries the saved
 declaration's sanitized `environment` detail (explanation, startup context and

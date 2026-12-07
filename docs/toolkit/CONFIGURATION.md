@@ -227,7 +227,7 @@ distinguishes the mixed Native run from the subsequent disposable accounting rep
 
 Completion uses the B6A Settings item identity, explicit plaintext selection,
 startup routes, candidate reparse and protected publication. A selected Completion
-item requires typed Shell state v4, or v5 when also saving Starship. Selection containing only earlier item kinds
+item requires typed Shell state v4, or a later schema when also saving Shell Integrations. Selection containing only earlier item kinds
 still emits the applicable v1, v2 or v3 format.
 
 | Selectable requirement | Accepted declarations on a qualified interactive route |
@@ -402,7 +402,7 @@ the prompt. Macseed does not render a preset to validate it.
 Saving the activation requires explicit selection and plaintext consent. For
 recognized, bounded initialization, requirement selection, a prepared Preview
 and final Rebuild confirmation authorize the qualified target-local provider.
-This contract also applies to future qualified fzf and zoxide initializers.
+The same authorization applies to qualified fzf and zoxide initializers.
 Arbitrary imported code, custom commands, unqualified providers and unsupported
 configuration are outside its scope. Scripts and SSH keep their independent
 authorization. New interactive shells run the installed provider's hooks;
@@ -421,7 +421,7 @@ installation to exercise Applications verification before Shell publication.
 A separate isolated Zsh session with the installed Starship 1.26.0 registered
 both standard prompt hooks from the restored declaration. The [December 4 mixed
 Native acceptance](../qualification/SHELL-STARSHIP-B6B2-2026-12-04.md) covers the operator
-workflow and final cleanup. Hosted CI remains open.
+workflow and final cleanup. Hosted [CI #190](https://github.com/jetiaks-AKS/macseed/actions/runs/47420609546) passed at `3f326ac`.
 
 The practical compatibility replay qualified the operator's login route. Its
 non-login route reached the bare initializer before any observed PATH producer.
@@ -445,6 +445,84 @@ the inherited PATH contained Starship. Six further isolated Zsh sessions with
 Starship 1.26.0 exercised
 login and non-login activation with the provider present, absent or shadowed
 on ambient PATH. Both hooks registered, and the prompt used the stable launcher in every case.
+
+### fzf and zoxide recovery (B6B.3)
+
+Shell Integrations discovers standalone `source <(fzf --zsh)` and
+`eval "$(zoxide init zsh)"` in the observed interactive Zsh startup routes.
+An explicit stable Homebrew bin path is also eligible. For zoxide, `--cmd NAME`
+or `--no-cmd` and `--hook pwd|prompt|none` may appear before or after `zsh`.
+Each option may occur once. A command prefix matches `[a-z][a-z0-9_-]{0,23}`.
+Both the prefix and its interactive counterpart must be available. Reserved names,
+hooks, aliases, functions and known external commands can conflict. The documented
+`--cmd cd` may replace the ordinary builtin. Existing declarations keep their
+spelling. Recovery writes the qualified stable target launcher. Standard Completion,
+when configured, precedes initialization. A qualified completion directory and a
+supported static `zstyle` can coexist with the providers.
+
+Variables & PATH owns literal assignments and exports for `FZF_DEFAULT_OPTS`,
+`FZF_CTRL_T_OPTS`, `FZF_CTRL_R_OPTS`, `FZF_ALT_C_OPTS`, `FZF_COMPLETION_OPTS`
+and `_ZO_FZF_OPTS`. Examples include `--height 40%`, `--layout=reverse`,
+`--exact`, basic colors and `--bind=ctrl-j:down,ctrl-k:up`. Only recognized
+display, search and navigation actions are eligible. An empty `FZF_CTRL_T_COMMAND`
+or `FZF_ALT_C_COMMAND` disables the widget starting with fzf 0.48.1. Empty
+`FZF_CTRL_R_COMMAND` requires fzf 0.66.0. Set switches before initialization for
+startup binding changes. Other supported zoxide preferences are `_ZO_ECHO`,
+`_ZO_DOCTOR`, `_ZO_RESOLVE_SYMLINKS` (0 or 1) and a positive decimal
+`_ZO_MAXAGE` of up to eight digits. Custom commands, executable bindings, previews,
+options files and database locations are outside the integration contract.
+Historical Variables & PATH Bundles keep their original declaration rules.
+The widget switches follow the [fzf 0.48.1 changelog](https://github.com/junegunn/fzf/blob/0.48.1/CHANGELOG.md)
+and [fzf 0.66.0 release](https://github.com/junegunn/fzf/releases/tag/v0.66.0).
+
+Core checks the stable Homebrew receipt against its installed keg, native launcher
+and code signature. The standard recipes require fzf 0.48.0 or later and zoxide
+0.9.0 or later. zoxide startup can qualify with its interactive chooser unavailable.
+The chooser requires a separately resolved fzf of at least 0.51.0. fzf lookup
+includes the standard widget helpers, including `mktemp`. Applications & Tools
+can supply a selected missing formula. Execute checks its installation ledger,
+current provider evidence and the prepared scope before Shell publication.
+A changed installed provider requires fresh Preview. The [zoxide configuration
+reference](https://github.com/ajeetdsouza/zoxide#configuration) describes its
+interactive commands and chooser prerequisite.
+
+The Core process PATH supplies no evidence for interactive Zsh lookup. Recovery
+requires a recognized startup PATH producer on both login and non-login routes,
+with the target provider ahead of any unknown inherited tail. Core checks later
+startup PATH changes, known earlier hits and local helper availability. Quoted
+literal tildes remain literal. A missing absolute generator or one absent from a
+fully known route can be isolated from other providers. A bare command that
+could resolve to an unknown generator keeps shared routes uncertain.
+
+An ordinary `eval "$(/opt/homebrew/bin/brew shellenv)"` in `.zprofile` can
+establish login PATH. For this retained invocation Core checks the shared
+Homebrew layout, the reviewed parent-detecting shellenv implementation and
+the Apple-signed `/bin/ps` parent lookup. The reviewed implementation preserves
+already-leading bin and sbin or emits the Zsh prefix when it detects its caller.
+Core gives no credit to a fallback shell guess or a redirected Homebrew PATH.
+The linked Intel launcher calls bare `readlink` before resetting PATH, so its
+argumentless invocation currently supplies no automatic PATH proof.
+A non-login child can inherit the login result. An independently launched
+non-login shell skips `.zprofile`, so initializer recovery still requires a
+qualified producer on its own route. Only selecting the Homebrew environment
+item can restore its [declarative block](#homebrew-installation-and-shellenv-qualification).
+
+An existing declaration may qualify conditionally
+when a route inherits PATH. Saved declaration conformity does not establish
+future inherited variables, helper precedence, active bindings or hooks in a
+particular Terminal. Those require an observation in that interactive environment.
+
+When Capture or Rebuild narrows the selection, v6 can retain hashes and saved
+line positions for neighboring initializers. This evidence permits independent
+PATH comparison and ordered recovery alongside a previously restored canonical
+launcher. Changed surrounding bytes or an ambiguous slot block insertion.
+Only selected initializer IDs enter the authorization and publication scope.
+
+The Homebrew `shell/key-bindings.zsh` and `shell/completion.zsh` files are
+separate executable inputs. Their individual source statements and generated
+`~/.fzf.zsh` wrappers are outside the embedded-initializer contract. Shell
+Integrations transfers no provider scripts, plugins, shell history, caches or
+zoxide navigation database.
 
 ### Structural parser foundation
 
@@ -695,8 +773,8 @@ No optional extension bags, saved `qualified`/`eligible` flags or target write
 permissions exist. Unknown fields, kinds, versions/profiles, duplicate JSON keys,
 non-integer numbers and malformed required contracts fail closed. Variables & PATH
 uses the [v2 contracts](#variables--path-capture-b5b). B6A Settings uses the
-[v3 contract](#shell-settings-b6a). [Completion](#native-zsh-completion-b6b1) adds v4
-and [Starship](#starship-prompt-recovery-b6b2) adds v5.
+[v3 contract](#shell-settings-b6a). [Completion](#native-zsh-completion-b6b1) adds v4,
+[Starship](#starship-prompt-recovery-b6b2) adds v5 and [fzf and zoxide](#fzf-and-zoxide-recovery-b6b3) add v6.
 Changes to shared
 semantics or limits require an explicitly supported profile version.
 Kind contract `script: 1` versions the new descriptor, not the legacy transfer
@@ -1302,6 +1380,8 @@ created implicitly. Added declarations preserve selected order; the exact existi
 bytes remain an immutable prefix, with a required newline boundary if necessary.
 Conflicting definitions are never replaced. Older capability-1 snapshots still use
 absent-`.zshrc` creation only; they do not silently acquire insertion semantics.
+
+Preview checks atomic publication support on the destination volume before proposing a source write. For missing parent directories, it qualifies the existing parent where creation would begin.
 
 Core binds private source-file observation digests into fresh Prepare/Execute identity,
 including comments and inode changes. Publication rechecks source evidence and pinned

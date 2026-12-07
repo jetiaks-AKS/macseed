@@ -21,6 +21,8 @@ The subsequent optimization checkpoint remains **HOSTED NOT YET VERIFIED**.
 
 ## Reports
 
+- [B6B.3 fzf and zoxide](SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) records real-provider qualification, accepted full mixed Native recovery, guarded cleanup and ordinary Capture.
+
 - [B6B.2 Starship](SHELL-STARSHIP-B6B2-2026-12-04.md) records mixed Native acceptance, the Screenshots Result follow-up and verified cleanup.
 
 - [B6B.1 Zsh Completion](SHELL-COMPLETION-B6B1-2026-11-30.md) records the accepted mixed Native run, exact restoration and cleanup, the subsequent accounting replay and the completion-file transfer decision.

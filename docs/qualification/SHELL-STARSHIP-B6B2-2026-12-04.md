@@ -2,7 +2,7 @@
 
 **Functionally accepted** on the development patch based on `33e867e`. The operator used
 the Debug app with an isolated Core runtime in the existing macOS account. The same
-mixed Bundle and saved selection were used throughout. Hosted CI for this patch is open.
+mixed Bundle and saved selection were used throughout. Hosted [CI #190](https://github.com/jetiaks-AKS/macseed/actions/runs/47420609546) passed on attempt 1 at `3f326ac`, qualifying the published B6B.1/B6B.2 baseline.
 
 ## Controlled Native run
 

@@ -259,11 +259,9 @@ through the [typed Shell contract](toolkit/CONFIGURATION.md#shell-settings-b6a).
 B6B.1 covers native Zsh Completion declarations with qualified installed functions.
 Automatic transfer of user-owned completion files is deferred until external user
 feedback justifies implementation. Shell Integrations includes qualified Starship
-initialization and prompt configuration. B6B.3 covers fzf and zoxide. Evaluate the
-[B5 initializer support](toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
-and B6A startup placement before considering new mechanisms. Use the same
-activation and placement behavior for fzf and zoxide where practical. Preserve
-accepted B4/B5/B6A behavior, Native presentation and historical Bundle recovery.
+initialization and prompt configuration, plus [fzf and zoxide initialization](toolkit/CONFIGURATION.md#fzf-and-zoxide-recovery-b6b3).
+Variables & PATH owns the supported provider preferences. All three integrations
+use the shared startup placement, selection and publication contracts.
 
 Custom Commands contains **Aliases & Functions** and optional **Scripts** in
 Capture/Rebuild Selection.
@@ -344,9 +342,9 @@ and obtain missing real-Mac, Native and packaged evidence at their respective ga
 
 ## 7. Next action
 
-The next functional checkpoint is B6B.3 fzf and zoxide.
+B6B.3 fzf and zoxide recovery is implemented. Full mixed Native recovery and guarded cleanup passed. Hosted qualification is the closing gate for planned Shell functional development.
 [Roadmap](../ROADMAP.md#current-practical-execution-order) owns the sequence through
-1.0. [TODO](../TODO.md#shell--zsh-functional-completion--current) tracks the open
+1.0. [TODO](../TODO.md#shell-functional-completion) tracks the open
 Shell work, including the separate hosted CI gates for B5 and B6A.
 
 Fast CI / Full CI separation is deferred. Keep mandatory Full CI, its registered

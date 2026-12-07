@@ -11,6 +11,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Added
 
+* Shell Integrations can recover qualified fzf and zoxide Zsh initialization, including
+  static zoxide command and hook options. Variables & PATH carries supported finder
+  preferences. Check verifies each selected declaration independently.
+
 * Shell Integrations discovers the standard Starship Zsh initializer and supported
   prompt configuration at the default or a qualified custom path. Rebuild can
   restore exact TOML bytes for presentation settings across 102 standard modules

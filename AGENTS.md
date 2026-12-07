@@ -46,7 +46,8 @@ B6B.1 Completion declaration recovery is functionally accepted with qualified
 installed dependencies. Hosted CI #187 passed on attempt 3. Automatic user-owned completion
 file transfer is deferred until external user feedback justifies it.
 B6B.2 Starship passed controlled mixed Native acceptance and guarded cleanup.
-Hosted CI remains open. B6B.3 fzf and zoxide is next. The remaining Shell work precedes
+Hosted CI #190 passed on attempt 1 at `3f326ac`. B6B.3 passed controlled mixed Native recovery and guarded cleanup.
+A successful B6B.3 hosted run closes planned Shell functional development before
 SSH Configuration Completion, Git Configuration Completion and Developer
 Environment Integration before Stage 3C
 Recovery. Obtain the product owner's decision before deferring an approved
@@ -281,7 +282,7 @@ mandatory full-suite cycle after every correction or checkpoint.
   Keep provider-specific explanations out of the sheet. For standard Shell Integrations, requirement selection, the
   prepared Preview and final Rebuild confirmation authorize the exact planned
   initializers for qualified target-local providers. Apply this boundary to
-  Starship and to future fzf and zoxide qualification. Recheck scope and provider
+  Starship, fzf and zoxide. Recheck scope and provider
   evidence at Execute. Keep Scripts and SSH approvals independent. Keep routine
   explanations out of Preview rows and reserve Needs Attention for specific problems.
 - **Reuse prior PASS evidence:** record its command, scope, revision/patch context
@@ -328,6 +329,8 @@ These rules are mandatory for every future Macseed Codex task:
 
 - Create a unique task-owned directory under `$TMPDIR` for disposable work;
   prefer temporary locations outside the repository.
+- Each Native QA session must start from its own verified baseline, manifest and rollback data. Reuse the documented guard implementation without depending on an earlier session's temporary files.
+- Run Native rendering suites through `scripts/desktop_test_runner.py` so a parent owns their disposable output through exit or cancellation. Use a task-owned `MACSEED_UI_ARTIFACTS` directory for renders that need retention. Preserve existing case deadlines.
 - Automatically remove task-owned disposable files on completion. Use ordinary
   lifecycle cleanup (`defer` or exit/signal traps) for failures and interruptions;
   preserve necessary unfinished evidence and report anything that remains.

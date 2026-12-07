@@ -33,3 +33,6 @@ config/.bundle-blueprint-new
 # Archived old documentation versions
 
 docs/old vers/
+
+# Local operator guard for the closed Native acceptance session
+/scripts/qa-b6b3-native.py

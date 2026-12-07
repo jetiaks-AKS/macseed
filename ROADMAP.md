@@ -29,7 +29,7 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
   upgrades. Automatic completion-file transfer is deferred pending external user
   feedback. Hosted CI #187 passed all nine jobs on attempt 3 at `33e867e`.
   **B6B.2 Starship is functionally accepted.** The [December 4 mixed Native run](docs/qualification/SHELL-STARSHIP-B6B2-2026-12-04.md)
-  verified both Starship requirements and completed guarded cleanup. Hosted CI remains open.
+  verified both Starship requirements and completed guarded cleanup. Hosted [CI #190](https://github.com/jetiaks-AKS/macseed/actions/runs/47420609546) passed on attempt 1 at `3f326ac`.
 - **Aliases & Scripts v5 — Implemented / Real GUI E2E Accepted (2026-11-15):** independent Add Script
   selection and alias-linked discovery, executable/non-executable Shell/Python
   transfer in Bundle V1, bounded resources, quarantine preservation, protected parent creation and file-level
@@ -250,8 +250,8 @@ The [Shell contract](docs/toolkit/CONFIGURATION.md#shell--zsh-configuration)
 defines the implemented recovery behavior. Retain its [qualification tasks](TODO.md#shell-qualification)
 alongside the following functional and release sequence.
 
-1. **Shell functional completion.** B6B.3 fzf and zoxide is the next functional checkpoint.
-   Assess shared activation and placement using the accepted Shell Integrations contract.
+1. **Shell functional completion.** B6B.3 fzf and zoxide recovery is implemented in the development checkout.
+   Full mixed Native recovery and guarded cleanup passed. A successful hosted B6B.3 run closes planned Shell functional development. Packaged clean-Mac qualification belongs to Stage 17.
 2. **SSH Configuration Completion.** Evaluate everyday Host settings, defaults,
    includes and connection relationships against the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
    Preserve OpenSSH precedence and the accepted Secure Transfer and SSH Keys flows.

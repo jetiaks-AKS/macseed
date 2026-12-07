@@ -1581,9 +1581,9 @@ selection. The checkboxes authorize the exact selected IDs. Capture Confirmation
 discloses plaintext storage before publication, including any capture-only limitation.
 Existing native help retains declaration provenance and full paths where needed.
 Adding executable Scripts requires a separate decision. Shell Integrations contains
-a populated Starship subgroup with separate startup and configuration items,
+populated Starship, fzf and zoxide subgroups. Starship has separate startup and configuration items,
 accepted in the [B6B.2 mixed Native run](qualification/SHELL-STARSHIP-B6B2-2026-12-04.md).
-For Starship, the destination panel discloses plaintext storage before publication.
+For selected integrations, the destination panel discloses plaintext storage before publication.
 Starship group Info retains this guidance in Capture Confirmation. Selecting a
 recognized initializer, reviewing the prepared Preview and confirming Rebuild
 authorize its qualified target-local provider. Native sends the planned activation
@@ -1610,9 +1610,10 @@ do not become disclosure levels. There is no extra Zsh Configuration wrapper.
 Names are display metadata; Swift never decodes command bodies or resolves source
 paths. Check/Preview count each Alias/Function once, with independent **Shell coverage**
 evidence. Core's `shell_activation_unknown` informational record does not add an
-attention badge or requirement. Check keeps this explanation in category help.
-It describes matching definitions or Variables & PATH only when the corresponding
-items match. Preview keeps matching rows in its counts and hides fully satisfied Shell child branches.
+attention badge or requirement. Check retains category-specific help for definitions
+and scripts. Variables & PATH and Shell Settings omit routine activation Info.
+Preview shows populated Shell subgroups in the same order as Capture, Rebuild Selection
+and Check. It keeps matching rows in its counts and hides fully satisfied Shell child branches.
 A blocked Variables & PATH prerequisite uses declaration or startup-order guidance.
 File prerequisites retain the Scripts guidance. Runtime activation and dynamic startup remain unverified.
 Other scope warnings and unresolved selected requirements retain Needs Attention.
@@ -1663,7 +1664,7 @@ file item. An independently selected v4/v5 file without selected aliases has one
 Core-qualified file identity in the same Shell module. Its Preview row stays under
 Scripts. Rebuild Progress keeps a flat execution row. Rebuild Result groups visible
 requirements under Shell, with Aliases & Functions and Scripts under Custom Commands,
-Variables & PATH, the populated Shell Settings subgroups and Starship under Shell
+Variables & PATH, the populated Shell Settings subgroups and populated providers under Shell
 Integrations. Check reports file conformity.
 Capture Scripts Info explains inspection, unencrypted saving, the limits of secret
 checks, possible later execution and separate Restore consent. Rebuild retains

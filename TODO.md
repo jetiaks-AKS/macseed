@@ -15,8 +15,7 @@ and Check can establish when only part of the environment is supported.
 
 ## Shell functional completion
 
-- [ ] Evaluate B6B.3 fzf and zoxide together for shared activation and placement. Keep
-  accepted B4/B5/B6A behavior, GUI and historical Bundle handling throughout B6B.
+- [ ] Qualify the [Native-accepted fzf and zoxide recovery](docs/qualification/SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) in hosted CI and close planned Shell functional development on success.
 
 ## Shell qualification
 
@@ -24,11 +23,8 @@ Automatic completion-file transfer is deferred until external user feedback
 justifies implementation. The [Completion contract](docs/toolkit/CONFIGURATION.md#native-zsh-completion-b6b1)
 retains the lookup-order collision and required safeguards.
 
-- [ ] Qualify the [accepted B6B.2 Starship patch](docs/qualification/SHELL-STARSHIP-B6B2-2026-12-04.md) in hosted CI.
 - [ ] Include the [declarative Homebrew environment](docs/toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification)
-  in broader Native qualification for conflict disclosure, target-local exports,
-  independent Check and repeat Preview. The accepted B6B.1 mixed run used a
-  user-owned completion directory.
+  in a conflict-disclosure scenario when the relevant target is available. The B6B.3 mixed Native run covered recovery, independent Check and repeat Preview.
 - [ ] Assess separated fpath setup, executable prefix substitutions and styles
   before initialization as possible later Shell forms.
 - [ ] Qualify the B6A patch in hosted CI, including the [symbolic source
