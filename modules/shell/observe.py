@@ -1,5 +1,6 @@
 """Read-only, private Shell definition evidence; never evaluates user source."""
 import importlib.util
+import os
 import json
 from bisect import bisect_left
 from pathlib import Path
@@ -265,7 +266,7 @@ def _equivalent(candidates, files, loads, context):
 
 
 def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: False, _ignore_pending=(), aliases=False,
-            independent=False, _additional_sources=(), environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False):
+            independent=False, _additional_sources=(), environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, integrations=False, packages=()):
     """Observe only an explicit HOME and trusted Parser; never ambient ZDOTDIR.
 
     Contexts are hypothetical standard startup sequences. System startup files,
@@ -284,7 +285,7 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         parser.preflight(cancelled=cancelled)
         with base.home_directory(home) as (_, stable):
             result = _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, _additional_sources,
-                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, ignore_pending=_ignore_pending)
+                              lambda path: sources.file_state(home, path, _ignore_pending, limit=state.MAX_SOURCE), environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, integrations=integrations, packages=packages, ignore_pending=_ignore_pending)
             stable()
             return result
     except (Invalid, client.Invalid):
@@ -293,17 +294,17 @@ def observe(home, parser, *, zdotdir=None, contexts=CONTEXTS, cancelled=lambda: 
         raise Invalid('source_changed' if str(exc) == 'target_changed' else 'observation_failed') from None
 
 
-def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, ignore_pending=()):
+def project_appends(home, parser, observed, appends, cancelled, additional_sources, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, integrations=False, packages=(), ignore_pending=()):
     """Reparse proposed original-source appends against the frozen, already observed startup graph."""
     def read(path):
         if path not in observed._inputs:
             raise Invalid('source_changed')
         file = observed._inputs[path]
         return appends.get(path, file['raw']), file['stamp']
-    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, ignore_pending=ignore_pending)
+    return _observe(home, parser, None, CONTEXTS, cancelled, True, True, additional_sources, read, environment=environment, settings=settings, completion=completion, brew_capability=brew_capability, brew_environment=brew_environment, starship=starship, integrations=integrations, packages=packages, ignore_pending=ignore_pending)
 
 
-def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, ignore_pending=()):
+def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, additional_sources, read_state, *, environment=False, settings=False, completion=False, brew_capability=True, brew_environment=False, starship=False, integrations=False, packages=(), ignore_pending=()):
     contexts = [c for c in CONTEXTS if c in contexts]
     deadline = time.monotonic() + OBSERVATION_SECONDS
     provider_evidence = {}
@@ -385,8 +386,16 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         record['boundaries'].add((first, last))
                         text = state.utf8(raw[first:last])
                         try:
-                            kind, key, intent = state.environment.classify(text, settings=settings, completion=completion, brew_environment=brew_environment, starship=starship)
+                            kind, key, intent = state.environment.classify(text, settings=settings, completion=completion, brew_environment=brew_environment, starship=starship, integrations=integrations)
                         except state.environment.Excluded as exc:
+                            if integrations:
+                                # A single literal alias can shadow a provider command even
+                                # when it is outside the portable B4 alias spelling.
+                                alias = re.fullmatch(r'alias[ \t]+([A-Za-z][A-Za-z0-9_-]*)=[A-Za-z][A-Za-z0-9_-]*', text)
+                                if alias:
+                                    record.setdefault('integration_aliases', {})[first, last] = alias[1]
+                                    if alias[1] not in alias_names:
+                                        alias_names.append(alias[1])
                             record['all_outer_known'] = False
                             if completion and re.search(r'\b(?:compinit|autoload|fpath|FPATH|zstyle|compdef)\b', text):
                                 record.setdefault('environment_exclusions', set()).add('unqualified_completion')
@@ -647,9 +656,38 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         file.setdefault('completion_shellenv', set()).add(tuple(bounds))
                     except (ValueError, OSError):
                         continue
-        if starship and any(ir.get('starship_contract') for f in files.values()
+        if (starship or integrations) and any(ir.get('starship_contract') or ir.get('integration_contract') for f in files.values()
                             for _, _, ir, _ in f.get('environment', ())):
-            _starship_shellenv_sites(files, home, provider_evidence)
+            _starship_shellenv_sites(files, home, provider_evidence, integrations=integrations)
+        if integrations:
+            for path, file in files.items():
+                for _, key, intent, bounds in file.get('environment', ()):
+                    if intent.get('integration_contract'):
+                        try:
+                            visits = [v for v in loads if v['source'] == file['source']['id']]
+                            if ({v['context'] for v in visits} != {'interactive', 'interactive-login'} or len(visits) != 2 or
+                                    any(v['id'] not in user_loads or v['condition'] == 'conditional' for v in visits)):
+                                raise ValueError('source_prerequisite')
+                            installation, lookup = {}, {}
+                            try:
+                                executable = providers.activation_executable(intent, installation, home, packages, {}).split()[0]
+                            except providers.Unqualified as exc:
+                                if str(exc) != 'tool_missing_prerequisite':
+                                    raise
+                                executable = None
+                            bound, collision = qualify_integration(files, path, bounds[0], intent, home, executable, lookup, packages, provider_evidence,
+                                                                  installation.get('formula-version:fzf'))
+                            if bound or intent['variant'].startswith('/'):
+                                file.setdefault('recognized_integrations', set()).add(tuple(bounds))
+                            if executable is None:
+                                file.setdefault('absent_integrations', set()).add(tuple(bounds))
+                            if executable and not collision:
+                                file.setdefault('qualified_integrations', set()).add(tuple(bounds))
+                                if bound:
+                                    file.setdefault('recovery_integrations', set()).add(tuple(bounds))
+                            provider_evidence['integration-' + key] = dict(installation=installation, lookup=lookup)
+                        except (OSError, ValueError):
+                            pass
         provider_completion = brew_capability and any(
             f.get('completion_shellenv') or any(kind == 'path-operation' or
                 kind == 'setting' and intent.get('directory') and not intent['directory'].startswith('~/')
@@ -672,6 +710,9 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                     continue
                 if (reads | writes) & private:
                     file.setdefault('environment_exclusions', set()).add('restricted_content')
+                    continue
+                if integrations and kind == 'variable' and not state.environment.integration_variables(key, intent):
+                    file.setdefault('environment_exclusions', set()).add('external_initializer')
                     continue
                 if kind == 'setting':
                     commands_used = set()  # Settings qualify command ownership per active route below.
@@ -706,7 +747,7 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         # qualified terminal activation. Do not infer hook effects.
                         try:
                             facts = {}
-                            local = providers.executable(intent, facts, home).split()[0]
+                            local = providers.activation_executable(intent, facts, home, packages, {}).split()[0]
                             state.starship.startup_config(files, path, bounds[0], home, bounded=_bounded_operations,
                                 control_parameter=state.environment.control_parameter, executable=local,
                                 bare=intent['variant'].split()[0] == 'starship',
@@ -756,11 +797,25 @@ def _observe(home, parser, zdotdir, contexts, cancelled, aliases, independent, a
                         used_loads.add(load['id'])
                         used_sources.add(load['source'])
                         load = load_map.get(load['parent'])
+        reachable_sources = {v['source'] for v in loads if v['id'] in user_loads and v['context'] in ('interactive', 'interactive-login')}
+        if integrations:
+            unresolved = {(path, tuple(site)) for path, file in files.items()
+                          if file['source'] and file['source']['id'] in reachable_sources
+                          for _, _, ir, site in file.get('environment', ())
+                          if (ir.get('starship_contract') or ir.get('integration_contract')) and tuple(site) not in
+                          file.get('qualified_starship' if ir.get('starship_contract') else 'recognized_integrations', ())}
+            # An inherited-only declaration can describe itself, but its unknown generator
+            # cannot establish safety for another provider that shares these routes.
+            for path, file in files.items():
+                for group in ('qualified_integrations', 'qualified_starship', 'recovery_integrations'):
+                    if group in file:
+                        file[group] = {site for site in file[group] if not unresolved - {(path, site)}}
     check()
     try:
         snapshot = state.assemble([f['source'] for f in files.values() if f['source'] and f['source']['id'] in used_sources] +
                                   ([config_source] if environment and config_source is not None else []),
-                                  [r for r in loads if r['id'] in used_loads], items, state.parameter_dependencies(items, loads), contents)
+                                  [r for r in loads if r['id'] in used_loads], items, state.parameter_dependencies(items, loads), contents,
+                                  activation_layouts=state.activation_layouts(files, items) if integrations else None)
     except state.Invalid as exc:
         raise Invalid('resource_limit' if str(exc) == 'shell_state_resource_limit' else 'observation_failed') from None
     check()
@@ -784,7 +839,160 @@ def _completion_spans(raw, bounds):
     return result
 
 
-def _starship_shellenv_sites(files, home, evidence):
+def integration_path(intent, inherited, home):
+    spec = intent['path']
+    if intent['guard'] or spec['action'] not in ('prefix', 'suffix', 'replace'):
+        return ['']
+    entries = []
+    for parts in spec['components']:
+        if len(parts) == 1 and parts[0][0] == 'literal':
+            entries.append(parts[0][1])
+        elif len(parts) == 1 and parts[0][0] == 'reference' and parts[0][1] in ('path', 'PATH') and parts[0][2] is None:
+            entries.extend(inherited)
+        elif (len(parts) == 2 and parts[0] in (['home', 'HOME'], ['reference', 'HOME', None, None, 'quoted'],
+                ['reference', 'HOME', None, None, 'bare']) and parts[1][0] == 'literal' and parts[1][1].startswith('/')):
+            entries.append(home + parts[1][1])
+        else:
+            entries.append('')
+    return entries if len(entries) <= 128 else ['']
+
+
+def qualify_integration(files, init_path, site, intent, home, executable, facts, packages, companions, fzf_version):
+    """Prove provider lookup at initialization and throughout the remaining startup route."""
+    name = intent['provider']
+    args = intent['variant'].split()
+    if (os.environ.get('ZDOTDIR', home) != home or 'FPATH' in os.environ or
+            os.environ.get('SHELL', '/bin/sh') not in ('/bin/sh', '/bin/bash', '/bin/zsh') or
+            any(k.startswith(('LD_', 'DYLD_')) for k in os.environ)):
+        raise ValueError('source_prerequisite')
+    controls = ('FZF_', '__fzf', '_fzf', 'fzf_', 'PERL') if name == 'fzf' else ('_ZO_', 'FZF_', '__zoxide')
+    if any(not state.environment.integration_setting(k, v) for k, v in os.environ.items() if k.startswith(controls)):
+        raise ValueError('source_prerequisite')
+    conflicts = state.starship.SHADOWS | {'fzf', 'zoxide', 'bindkey', 'compdef', 'compinit', 'compadd', '_cd', '_files', 'emulate',
+        'set', 'printf', 'echo', 'read', 'type', 'local', 'history', 'fc', 'cat', 'sed', 'awk', 'sort', 'find',
+        'command_not_found_handler', 'declare', 'which', '.', 'exec', 'shift', 'return', 'test', '['} | providers.FZF_HELPERS
+    prefix_names = set()
+    if name == 'zoxide' and '--no-cmd' not in args:
+        command = args[args.index('--cmd') + 1] if '--cmd' in args else 'z'
+        conflicts |= {command, command + 'i'}
+        prefix_names = {command, command + 'i'} - {'cd'}
+    switches = state.environment.FZF_WIDGET_SWITCHES
+    if name == 'fzf' and not providers.widget_switches_supported(fzf_version, switches.intersection(os.environ)):
+        raise ValueError('tool_observation_prerequisite')
+    all_bound, collision = True, False
+    for login in (False, True):
+        active = False
+        leading = [None]
+        brew_prefix = None
+        shellenv_override = False
+        checked_routes = set()
+        for path, file, span, shadow, decl in state.starship.route_statements(files, login, _bounded_operations):
+            if span in file.get('starship_brew', {}):
+                if span not in file.get('integration_brew', ()):
+                    raise ValueError('completion_prerequisite')
+                directory = file['starship_brew'][span]
+                prefix = Path(directory).parent
+                if decl and decl[2]['variant'].endswith(' shellenv'):
+                    if shellenv_override:
+                        raise ValueError('source_prerequisite')
+                    # The early return proves PATH order but emits no exports.
+                    if brew_prefix != str(prefix):
+                        brew_prefix = None
+                else:
+                    brew_prefix = str(prefix)
+                leading = [directory, str(prefix / 'sbin'), *leading]
+            elif not decl:
+                if name == 'zoxide' and '--no-cmd' not in args and shadow in (command, command + 'i'):
+                    collision = True
+                    continue
+                if shadow and shadow not in conflicts and not shadow.startswith(('TRAP', '_fzf', '__fzf', 'fzf-', '__zoxide', 'zle-', 'prompt_')):
+                    continue
+                if file['raw'][slice(*span)] != b'setopt interactivecomments':
+                    raise ValueError('source_prerequisite')
+            else:
+                kind, key, ir = decl
+                if kind == 'initializer':
+                    if key == name:
+                        if active or path != init_path or span[0] != site:
+                            raise ValueError('source_prerequisite')
+                        active = True
+                    elif name == 'fzf' and key == 'zoxide':
+                        arguments = ir['variant'].split()
+                        if '--cmd' in arguments and arguments[arguments.index('--cmd') + 1] in providers.FZF_HELPERS:
+                            raise ValueError('source_prerequisite')
+                    elif not (ir.get('integration_contract') or ir.get('starship_contract')):
+                        raise ValueError('source_prerequisite')
+                elif kind == 'path-operation':
+                    leading = integration_path(ir, leading, home)
+                elif kind == 'setting' and ir.get('group') == 'completion':
+                    if key == 'COMPLETION_INIT':
+                        if active:
+                            raise ValueError('source_prerequisite')
+                        directory = ir.get('directory')
+                        if directory and directory not in companions:
+                            if directory.startswith('~/'):
+                                inventory = sources.completion_inventory(home, directory)
+                                if any(providers.shadows_integration_autoload(k) for k in inventory[1][1]):
+                                    raise ValueError('completion_prerequisite')
+                                companions[directory] = inventory
+                            else:
+                                completion_facts = {}
+                                prefix = providers.brew_completions(directory, completion_facts)
+                                providers.check_hook_site(Path(prefix) / 'share/zsh/site-functions', completion_facts, integration=True)
+                                completion_facts['resolved_prefix'] = prefix
+                                companions[directory] = completion_facts
+                        if directory == state.environment.BREW_PREFIX_COMPLETIONS and brew_prefix != companions[directory]['resolved_prefix']:
+                            raise ValueError('completion_prerequisite')
+                        file.setdefault('integration_fpath', set()).add(span)
+                elif kind == 'variable':
+                    writes, _ = state.environment.parameter_uses(key, ir)
+                    if writes & {'HOMEBREW_BREW_FILE', 'HOMEBREW_PATH', 'HOMEBREW_XDG_CONFIG_HOME', 'XDG_CONFIG_HOME'}:
+                        # The shared layout check covers the conventional user brew.env.
+                        # A nested brew can instead test its saved PATH for the early return.
+                        assignment = re.fullmatch(r'(?:export )?XDG_CONFIG_HOME=(.+)', state.utf8(file['raw'][slice(*span)]))
+                        if not assignment or sources.reference(assignment[1], home) != '.config':
+                            shellenv_override = True
+                    if 'HOMEBREW_PREFIX' in writes:
+                        brew_prefix = None
+                        if (key == 'HOMEBREW_PREFIX' and ir.get('form') in ('assignment', 'export') and
+                                ir.get('operator') == '=' and not ir.get('guard') and not ir.get('flags') and
+                                len(ir['words']) == 1 and len(ir['words'][0]) == 1 and ir['words'][0][0][0] == 'literal'):
+                            brew_prefix = ir['words'][0][0][1]
+                    if name == 'fzf' and not active and not providers.widget_switches_supported(fzf_version, switches & writes):
+                        raise ValueError('tool_observation_prerequisite')
+                    if (not state.environment.integration_variables(key, ir) or
+                            any(state.environment.control_parameter(k) or k.startswith(('__fzf', '_fzf', 'fzf_', '__zoxide', 'PERL')) or
+                                k in ('HOME', 'ZDOTDIR', 'fpath', 'path', 'PATH', 'SHELL', 'TMUX_PANE') for k in writes)):
+                        raise ValueError('source_prerequisite')
+            if active and tuple(leading) not in checked_routes:
+                if prefix_names and providers.prefix_command_present(prefix_names, leading, facts):
+                    collision = True
+                if executable is None:
+                    token = args[0]
+                    if token.startswith('/'):
+                        candidates = [Path(token)]
+                    else:
+                        if None in leading or not all(Path(entry).is_absolute() for entry in leading):
+                            raise ValueError('source_prerequisite')
+                        candidates = [Path(entry) / token for entry in leading]
+                    for candidate in candidates:
+                        try:
+                            providers._lookup_directory(candidate.parent, facts)
+                            candidate.lstat()
+                        except FileNotFoundError:
+                            facts['absent:' + str(candidate)] = 'absent'
+                        else:
+                            raise ValueError('tool_observation_prerequisite')
+                else:
+                    bound = providers.hook_lookup(leading, executable, home, name, facts, packages=packages, companions=companions)
+                    all_bound &= bound
+                checked_routes.add(tuple(leading))
+        if not active:
+            raise ValueError('source_prerequisite')
+    return all_bound, collision
+
+
+def _starship_shellenv_sites(files, home, evidence, *, integrations):
     qualified = {}
     for file in files.values():
         for span in file.get('boundaries', ()):
@@ -800,9 +1008,13 @@ def _starship_shellenv_sites(files, home, evidence):
                     continue
                 if key not in qualified:
                     facts = {}
-                    qualified[key] = providers.starship_shellenv_bin(intent, facts, home)
+                    qualified[key] = providers.starship_shellenv_bin(intent, facts, home, integrations=integrations)
                     evidence.setdefault('starship-shellenv', {})[key] = facts
                 file.setdefault('starship_brew', {})[span] = qualified[key]
+                if integrations:
+                    site = Path(qualified[key]).parent / 'share/zsh/site-functions'
+                    providers.check_hook_site(site, evidence['starship-shellenv'][key], integration=True)
+                    file.setdefault('integration_brew', set()).add(span)
             except (OSError, ValueError):
                 continue
 
@@ -1034,7 +1246,13 @@ def setting_issue(row, observed, *, capturing=False, adding=False, exact_sources
     if {v['id'] for v in visits.values() if v['source'] == row['source']} != set(row['loads']):
         return 'source_prerequisite'
     def subsequent_activation(file, site):
-        return (tuple(site) in file.get('qualified_starship', ()) and
+        if group == 'completion' and key != 'COMPLETION_INIT' and (tuple(site) in file.get('qualified_integrations', ()) or
+                tuple(site) in file.get('qualified_starship', ())):
+            # An independently recognized generator can precede a literal zstyle;
+            # only compinit and declarations of this style determine its placement.
+            return True
+        return (tuple(site) in file.get('absent_integrations', ()) or
+                (tuple(site) in file.get('qualified_starship', ()) or tuple(site) in file.get('qualified_integrations', ())) and
                 all(state.load_position(visits, visit['id'], site[0]) > points[visit['context']]
                     for visit in active[file['source']['id']]))
     shadowed = {name for f in files for name in f['names'] + f['alias_names']}

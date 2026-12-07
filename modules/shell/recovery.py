@@ -157,7 +157,7 @@ def expand_request(value, *, max_declarations):
             if (value['operation'] not in ('restore_prepare', 'restore_execute', 'secure_restore_compare')
                     or len(items) > max_declarations + MAX_FILES
                     or not all(isinstance(item, str) and base.re.fullmatch(
-                        r'shell-(?:alias|function|variable|path-operation|initializer|starship-init|starship-config|setting|script):[0-9a-f]{64}', item)
+                        r'shell-(?:alias|function|variable|path-operation|initializer|fzf-init|zoxide-init|starship-init|starship-config|setting|script):[0-9a-f]{64}', item)
                                for item in items) or len(set(items)) != len(items)):
                 raise base.Invalid('invalid_script_request')
             files = sum(item.startswith('shell-script:') for item in items)
@@ -938,7 +938,10 @@ def safe_destination(home, path, *, managed_prerequisite=False):
                 try:
                     info = os.stat(name, dir_fd=directory, follow_symlinks=False)
                 except FileNotFoundError:
+                    sources.swap_supported(directory)
                     check(); return True
+                if index == len(parts) - 1:
+                    sources.swap_supported(directory)
                 if index < len(parts) - 1:
                     if not stat.S_ISDIR(info.st_mode):
                         return False
@@ -1175,7 +1178,7 @@ def _group_plan(value, home, observed_scripts=None, *, source_files=None):
                     raise base.Invalid('source_prerequisite')
                 if raw is not None:
                     with sources.parent(home, path) as (fd, name, _):
-                        sources.mutable_file(fd, name, tracked=bounded)
+                        sources.publication_source(fd, name, tracked=bounded)
                 writes[path] = (candidate, 0o600)
         scripts = {row['path']: row for row in value['scripts']}
         dependencies = sources.dependency_states(value, home)

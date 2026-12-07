@@ -52,6 +52,77 @@ def launch_enforced(test, client, requirement):
 
 class ShellStateTests(unittest.TestCase):
     """Pure codec tests share the Shell harness; no helper build or HOME access."""
+    def test_integration_grammar_and_preferences(self):
+        env = state.environment
+        for line, name in [('source <(fzf --zsh)', 'fzf'), ('source <(/opt/homebrew/bin/fzf --zsh)', 'fzf'),
+                ('eval "$(zoxide init zsh)"', 'zoxide'), ('eval "$(zoxide init zsh --cmd jump_to)"', 'zoxide'), ('eval "$(zoxide init --cmd cd zsh --hook prompt)"', 'zoxide'),
+                ('eval "$(zoxide init --no-cmd --hook none zsh)"', 'zoxide')]:
+            self.assertEqual(env.classify(line, integrations=True)[:2], ('initializer', name))
+            with self.assertRaises(env.Excluded):
+                env.classify(line)
+        for text in ('source "$HOME/.fzf.zsh"', 'source <(fzf --zsh; echo bad)',
+                'eval "$(zoxide init zsh --cmd if)"', 'eval "$(zoxide init zsh --cmd nocorrect)"', 'eval "$(zoxide init zsh --cmd eval)"', 'eval "$(zoxide init zsh --cmd j --no-cmd)"',
+                'eval "$(zoxide init zsh --hook pwd --hook none)"', 'eval "$(zoxide init bash)"'):
+            with self.assertRaises(env.Excluded):
+                env.classify(text, integrations=True)
+        for key, value, valid in [('FZF_DEFAULT_OPTS', '--height=40% --layout=reverse --exact --bind=ctrl-j:down,ctrl-k:up', True),
+                ('FZF_CTRL_T_COMMAND', '', True), ('FZF_ALT_C_COMMAND', '', True), ('FZF_CTRL_R_COMMAND', '', True),
+                ('FZF_CTRL_T_COMMAND', 'ls', False), ('FZF_CTRL_R_OPTS', '--no-sort --border', True), ('FZF_DEFAULT_OPTS', '--height 40% --color=fg:#eeeeee', True), ('_ZO_ECHO', '1', True), ('_ZO_MAXAGE', '5000', True),
+                ('FZF_DEFAULT_OPTS', '--color=fg:256', False), ('FZF_DEFAULT_OPTS', '--preview=cat', False), ('FZF_DEFAULT_OPTS', '--bind=start:reload(ls)', False),
+                ('__fzf_awk', 'other', False), ('fzf_default_completion', 'other', False), ('FZF_DEFAULT_COMMAND', 'ls', False), ('FZF_DEFAULT_OPTS_FILE', 'opts', False),
+                ('_ZO_FZF_OPTS', '--bind=enter:execute(ls)', False), ('_ZO_DATA_DIR', 'somewhere', False)]:
+            _, name, ir = env.classify(f"export {key}='{value}'")
+            self.assertEqual(env.integration_variables(name, ir), valid, key)
+
+    def test_integration_formula_capabilities(self):
+        providers = functions.providers
+        for name, old, minimum, newer in [('fzf', '0.47.0', '0.48.0', '0.74.4'), ('zoxide', '0.8.0', '0.9.0', '0.9.9')]:
+            for version in (minimum, newer, '1.0.0'):
+                self.assertEqual(providers.integration_version(name, dict(versions=dict(stable=version)), version + '_2'), version)
+            for receipt, keg in [(dict(versions=dict(stable=old)), old), ({}, newer),
+                                 (dict(versions=dict(stable=newer)), old)]:
+                with self.assertRaises(providers.Unqualified):
+                    providers.integration_version(name, receipt, keg)
+        old = providers.integration_version('fzf', dict(versions=dict(stable='0.47.0')), '0.47.0', chooser=True)
+        self.assertFalse(providers.chooser_capability({'formula-version:fzf': old}))
+        self.assertFalse(providers.chooser_capability({}))
+        self.assertFalse(providers.chooser_capability({'formula-version:fzf': '0.50.0'}))
+        self.assertTrue(providers.chooser_capability({'formula-version:fzf': '0.51.0'}))
+        self.assertIn('mktemp', providers.FZF_HELPERS)
+        self.assertFalse(providers.widget_switches_supported('0.48.0', {'FZF_ALT_C_COMMAND'}))
+        self.assertTrue(providers.widget_switches_supported('0.48.1', {'FZF_CTRL_T_COMMAND'}))
+        self.assertFalse(providers.widget_switches_supported('0.65.2', {'FZF_CTRL_R_COMMAND'}))
+        self.assertTrue(providers.widget_switches_supported('0.66.0', {'FZF_CTRL_R_COMMAND'}))
+
+    def test_formula_completion_install_evidence(self):
+        site = '/opt/homebrew/share/zsh/site-functions'
+        keg = '/opt/homebrew/Cellar/zoxide/1'
+        before = {site: [1, 2, 0, 0, 0o755, 10], site + '/_brew': [1, 3, 10, 'fixture'],
+                  'completion_entries': ['_brew']}
+        after = dict(before)
+        after.update({site: [*before[site][:-1], 20], site + '/_zoxide':
+                      [1, 4, 20, '../../../Cellar/zoxide/1/share/zsh/site-functions/_zoxide'],
+                      keg: [1, 5], keg + '/share/zsh/site-functions/_zoxide': [1, 6, 'content'],
+                      'completion_entries': ['_brew', '_zoxide']})
+        def project(value):
+            return functions.providers.install_inputs({'homebrew-environment': value}, {'zoxide'})
+        self.assertEqual(project(before), project(after))
+        for changed in [{site + '/_brew': [1, 3, 21, 'different']}, {site: [9, *after[site][1:]]},
+                        {'completion_entries': ['_brew', '_other', '_zoxide']},
+                        {site + '/_zoxide': [1, 4, 20, '../../../Cellar/other/1/share/zsh/site-functions/_zoxide']}]:
+            self.assertNotEqual(project(before), project(dict(after, **changed)))
+
+    def test_missing_starship_configuration_volume_preflight(self):
+        recovery = state.legacy()
+        with tempfile.TemporaryDirectory() as directory:
+            home = str(Path(directory).resolve())
+            args = home, '.config/starship.toml', recovery, state.environment.PRIVATE
+            with patch.object(recovery.sources, 'swap_supported', side_effect=ValueError('publication_unavailable')):
+                self.assertIsNone(state.starship.file_observation(*args)[0])
+                with self.assertRaisesRegex(ValueError, 'publication_unavailable'):
+                    state.starship.file_observation(*args, qualify_creation=True)
+            self.assertEqual(list(Path(home).iterdir()), [])
+
     def test_starship_configuration_boundary(self):
         admitted = lambda raw: state.starship.admitted(raw, state.environment.PRIVATE)
         good = b'format = "$directory$character"\nadd_newline = false\npalette = "night"\n[palettes.night]\nblue = "#336699"\n[directory]\nstyle = "blue"\n[character]\nsuccess_symbol = "[>](green)"\n'
@@ -778,6 +849,240 @@ class ShellParser(unittest.TestCase):
         for key in list(os.environ):
             if key in ('ZDOTDIR', 'FPATH', 'STARSHIP_CONFIG') or key.startswith(('DYLD_', 'LD_')):
                 del os.environ[key]
+
+    def integration_runtime(self, name):
+        self.isolate_starship_startup()
+        args = '--zsh' if name == 'fzf' else 'init zsh'
+        home = self.observation_home()
+        try:
+            local = functions.providers.executable(dict(variant=name + ' ' + args), {}, str(home)).split()[0]
+        except functions.providers.Unqualified as exc:
+            if str(exc) != 'tool_missing_prerequisite':
+                raise
+            self.skipTest(name + ' formula unavailable for isolated runtime qualification')
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        runtime_path = str(Path(local).parent) + ':/usr/bin:/bin:/usr/sbin:/sbin'
+        env = dict(HOME=str(home), ZDOTDIR=str(home), XDG_DATA_HOME=str(home / 'data'),
+                   XDG_CACHE_HOME=str(home / 'cache'), PATH='/usr/bin:/bin', TERM='xterm-256color')
+        path_source = f'export PATH="{runtime_path}"\n'.encode()
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        with patch.dict(os.environ, env, clear=True):
+            raw = state.environment.integration_activation(name + ' ' + args).encode() + b'\n'
+            startup_env = self.source_file(home, '.zshenv', path_source)
+            rc = self.source_file(home, '.zshrc', raw)
+            def observe():
+                return functions.observe.observe(str(home), helper, aliases=True, independent=True,
+                    environment=True, settings=True, completion=True, integrations=True, starship=True)
+            observed = observe()
+            self.assertIn((0, len(raw)-1), observed._files['.zshrc'].get('qualified_integrations', ()))
+            saved = functions.state.select(observed.snapshot, [r['id'] for r in observed.snapshot._value['items'] if r['key'] == name])
+            rc.unlink()
+            plan = functions.plan(saved, str(home), helper=helper)
+            self.assertEqual([status for _, status, _ in plan.rows], ['missing'])
+            functions.publish(saved, str(home), helper=helper, expected=plan.evidence, activation_approvals=[plan.rows[0][0]['id']])
+            self.assertEqual(rc.read_bytes(), (state.environment.integration_activation(local + ' ' + args) + '\n').encode())
+            recovered = rc.read_bytes()
+            profile = self.source_file(home, '.zprofile', b'LOGIN_STAGE=profile\n')
+            login_end = self.source_file(home, '.zlogin', b'LOGIN_STAGE+=:login\n')
+            def runtime(check):
+                for mode, stage in (('-di', 'unset'), ('-dil', 'profile:login')):
+                    script = f'[[ ${{LOGIN_STAGE-unset}} == {stage} && ${{commands[{name}]}} == {local} ]] || exit 41\n' + check
+                    run = subprocess.run(['/bin/zsh', mode, '-c', script], capture_output=True, env=env, cwd=home, timeout=10)
+                    self.assertEqual(run.returncode, 0, (mode, check, run.stderr))
+            if name == 'fzf':
+                keys = [('^T', 'fzf-file-widget'), ('^R', 'fzf-history-widget'), (r'\ec', 'fzf-cd-widget')]
+                for keymap, selector in [('emacs', '-e'), ('viins', '-v')]:
+                    for disabled in (False, True):
+                        switches = b''.join(('export ' + key + '=""\n').encode()
+                                            for key in sorted(state.environment.FZF_WIDGET_SWITCHES)) if disabled else b''
+                        rc.write_bytes(f'bindkey {selector}\n'.encode() + switches + recovered)
+                        checks = []
+                        for key, widget in keys:
+                            comparison = '!=' if disabled else '=='
+                            checks.append(f'[[ "$(bindkey -M {keymap} \'{key}\')" {comparison} *" {widget}" ]]')
+                            checks.append(f'(( ${{+widgets[{widget}]}} == {int(not disabled)} ))')
+                        runtime(' && '.join(checks))
+            else:
+                for hook in ('pwd', 'prompt', 'none'):
+                    invocation = state.environment.integration_activation(f'{local} init zsh --cmd jump --hook {hook}')
+                    rc.write_text("unchanged_command() { print kept; }\nautoload -Uz compinit\ncompinit -D\n" + invocation + '\n')
+                    runtime('(( $+functions[jump] && $+functions[jumpi] )) && [[ $(unchanged_command) == kept ]] && '
+                            f'(( ${{chpwd_functions[(Ie)__zoxide_hook]}} {"!=" if hook == "pwd" else "=="} 0 && '
+                            f'${{precmd_functions[(Ie)__zoxide_hook]}} {"!=" if hook == "prompt" else "=="} 0 )) && '
+                            '[[ ${_comps[jump]-} == __zoxide_z_complete ]]')
+            profile.unlink()
+            login_end.unlink()
+            for bad in ([b"export FZF_DEFAULT_COMMAND='ls'", b'alias fzf=pwd', b'fzf-file-widget() { :; }']
+                        if name == 'fzf' else [b'alias z=pwd', b'zi() { :; }', b'export _ZO_FZF_OPTS="--preview=ls"']):
+                rc.write_bytes(bad + b'\n' + raw)
+                self.assertFalse(observe()._files['.zshrc'].get('qualified_integrations'), bad)
+            rc.write_bytes(raw + b'export PATH="/usr/bin:/bin"\n')
+            self.assertFalse(observe()._files['.zshrc'].get('qualified_integrations'))
+            if name == 'fzf':
+                rc.write_bytes(raw + b'alias ji=pwd\n')
+                alongside_alias = observe().snapshot
+                select_ids = [r['id'] for r in alongside_alias._value['items'] if r['kind'] == 'path-operation' or r['key'] == 'fzf']
+                selected = functions.state.select(alongside_alias, select_ids)
+                self.assertEqual({r['key']: s for r, s, _ in functions.plan(selected, str(home), helper=helper).rows},
+                                 {'PATH': 'matching', 'fzf': 'matching'})
+                rc.write_bytes(raw)
+                with patch.dict(os.environ, {'PATH': str(Path(local).parent)}):
+                    self.assertTrue(observe()._files['.zshrc'].get('recovery_integrations'))
+                startup_env.write_bytes(b'')
+                profile.write_bytes(path_source)
+                conditional = observe()._files['.zshrc']
+                self.assertTrue(conditional.get('qualified_integrations'))
+                self.assertFalse(conditional.get('recovery_integrations'))
+                profile.unlink()
+                with patch.dict(os.environ, {'PATH': runtime_path}):
+                    self.assertFalse(observe()._files['.zshrc'].get('recovery_integrations'))
+                startup_env.write_bytes(path_source)
+                with patch.dict(os.environ, {'SHELL': str(home / 'unqualified-shell')}):
+                    self.assertFalse(observe()._files['.zshrc'].get('qualified_integrations'))
+                earlier = home / 'tools'
+                earlier.mkdir()
+                (home / 'bin').symlink_to('tools')
+                rc.write_bytes(raw + b'export PATH="$HOME/bin:$PATH"\n')
+                self.assertTrue(observe()._files['.zshrc'].get('qualified_integrations'))
+                for expression, usable in [('export PATH="~/bin:$PATH"', False), ('export PATH=~/bin:$PATH', True),
+                        ('export PATH="$HOME/bin:$PATH"', True), ('path=("~/bin" $path)', False),
+                        ('path=(~/bin $path)', True), ('path=("$HOME/bin" $path)', True)]:
+                    literal = subprocess.check_output(['/bin/zsh', '-dfc', expression + '; print -r -- "$path[1]"'],
+                                                      env=env, cwd=home, text=True).strip()
+                    self.assertEqual(literal, str(home / 'bin') if usable else '~/bin')
+                    rc.write_bytes(expression.encode() + b'\n' + raw)
+                    self.assertEqual(bool(observe()._files['.zshrc'].get('recovery_integrations')), usable, expression)
+                rc.write_bytes(raw + b'export PATH="$HOME/bin:$PATH"\n')
+                for command in ('dirname', 'mktemp'):
+                    shadow = earlier / command
+                    shadow.write_bytes(b'#!/bin/sh\nexit 99\n')
+                    shadow.chmod(0o700)
+                    self.assertFalse(observe()._files['.zshrc'].get('qualified_integrations'), command)
+                    shadow.unlink()
+                with patch.dict(os.environ, {'FZF_DEFAULT_OPTS_FILE': 'external'}):
+                    self.assertFalse(observe()._files['.zshrc'].get('qualified_integrations'))
+                self.source_file(home, 'interactive.zsh', raw)
+                rc.write_bytes(b'source "$HOME/interactive.zsh"\n')
+                self.assertTrue(observe()._files['interactive.zsh'].get('qualified_integrations'))
+                self.source_file(home, '.zshenv', b'source "$HOME/interactive.zsh"\n')
+                self.assertFalse(observe()._files['interactive.zsh'].get('qualified_integrations'))
+
+    def test_historical_finder_variable(self):
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        home = self.observation_home()
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        raw = b"export FZF_COMPLETION_TRIGGER='xx'\n"
+        rc = self.source_file(home, '.zshrc', raw)
+        flags = dict(environment=True, independent=True, aliases=True)
+        saved = functions.observe.observe(str(home), helper, **flags).snapshot
+        self.assertEqual(saved._value['schema'], 2)
+        self.assertEqual([r['key'] for r in saved._value['items']], ['FZF_COMPLETION_TRIGGER'])
+        self.assertFalse(functions.observe.observe(str(home), helper, integrations=True, **flags).snapshot._value['items'])
+        self.assertEqual([s for _, s, _ in functions.plan(saved, str(home), helper=helper).rows], ['matching'])
+        rc.unlink()
+        plan = functions.plan(saved, str(home), helper=helper)
+        self.assertEqual([s for _, s, _ in plan.rows], ['missing'])
+        self.assertTrue(functions.publish(saved, str(home), helper=helper, expected=plan.evidence))
+        self.assertEqual(rc.read_bytes(), raw)
+
+    def test_fzf_isolated_runtime(self):
+        self.integration_runtime('fzf')
+
+    def test_zoxide_isolated_runtime(self):
+        self.integration_runtime('zoxide')
+
+    def test_ordinary_homebrew_interactive_path(self):
+        home = self.observation_home()
+        env = dict(HOME=str(home), ZDOTDIR=str(home), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
+                   SHELL='/bin/zsh', TERM='xterm-256color', XDG_DATA_HOME=str(home / 'data'),
+                   XDG_CACHE_HOME=str(home / 'cache'), HISTFILE=str(home / 'history'))
+        if not self.enforcing():
+            self.skipTest('Requires enforced parser launch')
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        providers = functions.providers
+        with patch.dict(os.environ, env, clear=True):
+            prefixes = [p for p in providers._prefixes({}) if (p / 'bin/brew').exists()]
+            if len(prefixes) != 1:
+                self.skipTest('Requires one installed Homebrew')
+            prefix, = prefixes
+            repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
+            files = [repo / 'bin/brew', repo / 'Library/Homebrew/brew.sh', repo / 'Library/Homebrew/cmd/shellenv.sh']
+            release = tuple(hashlib.sha256(f.read_bytes()).hexdigest() for f in files)
+            if release not in providers.BREW_RELEASES or release[-1] != providers.BREW_PARENT_SHELLENV:
+                self.skipTest('Requires a reviewed parent-detecting shellenv')
+            setup = f'eval "$({prefix}/bin/brew shellenv)"\n'.encode()
+            intent = state.environment.classify(setup.decode().strip(), brew_environment=True)[2]
+            if files[0] != prefix / 'bin/brew':
+                with self.assertRaises(providers.Unqualified):
+                    providers.starship_shellenv_bin(intent, {}, str(home), integrations=True)
+                return
+            facts = {}
+            self.assertEqual(providers.starship_shellenv_bin(intent, facts, str(home), integrations=True), str(prefix / 'bin'))
+            self.assertIn('/bin/ps', facts)
+            run = subprocess.run
+            def unavailable(argv, **kwargs):
+                if argv[0] == '/bin/ps':
+                    return subprocess.CompletedProcess(argv, 1, b'', b'')
+                return run(argv, **kwargs)
+            with patch.object(subprocess, 'run', side_effect=unavailable), self.assertRaises(providers.Unqualified):
+                providers.starship_shellenv_bin(intent, {}, str(home), integrations=True)
+
+            profile = self.source_file(home, '.zprofile', setup)
+            rc = self.source_file(home, '.zshrc', b'')
+            def observe():
+                return functions.observe.observe(str(home), helper, aliases=True, independent=True, environment=True,
+                    settings=True, completion=True, brew_environment=True, starship=True, integrations=True)
+            def shell(mode, check):
+                # With a non-Zsh fallback the login assertion also proves brew
+                # actually detected its Zsh caller and emitted the fpath form.
+                result = run(['/bin/zsh', mode, '-c', check], env=dict(env, SHELL='/bin/sh'), cwd=home,
+                             capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, (mode, result.stderr))
+            for name, args in [('fzf', '--zsh'), ('zoxide', 'init zsh')]:
+                with self.subTest(provider=name):
+                    if not (prefix / 'bin' / name).exists():
+                        self.skipTest('Requires installed ' + name)
+                    local = providers.executable(dict(variant=f'{name} {args}'), {}, str(home)).split()[0]
+                    declaration = (state.environment.integration_activation(f'{name} {args}') + '\n').encode()
+                    profile.write_bytes(setup)
+                    rc.write_bytes(declaration)
+                    observed = observe()
+                    self.assertTrue(observed._files['.zshrc'].get('qualified_integrations'))
+                    self.assertFalse(observed._files['.zshrc'].get('recovery_integrations'))
+                    resolved = f'[[ ${{commands[{name}]}} == {local} ]]'
+                    # The child inherits PATH from its actual login parent. An
+                    # independent non-login launch starts with system PATH only.
+                    shell('-dil', f'[[ $path[1] == {prefix}/bin && $path[2] == {prefix}/sbin && '
+                          f'$fpath[1] == {prefix}/share/zsh/site-functions ]] && {resolved} && /bin/zsh -di -c \'{resolved}\'')
+                    shell('-di', f'(( ! $+commands[{name}] ))')
+                    saved = functions.state.select(observed.snapshot, [r['id'] for r in observed.snapshot._value['items'] if r['key'] == name])
+                    self.assertEqual(len(saved._value['items']), 1)
+                    rc.write_bytes(b'')
+                    with patch.dict(os.environ, PATH=str(prefix / 'bin') + ':' + env['PATH']):
+                        blocked = functions.plan(saved, str(home), helper=helper)
+                    self.assertEqual([status for _, status, _ in blocked.rows], ['unverified'])
+                    self.assertFalse(blocked.writes)
+                    # A second observed producer covers independently launched
+                    # interactive shells. Recover just the missing initializer.
+                    if name == 'fzf':
+                        nested = f'export HOMEBREW_BREW_FILE="{prefix}/bin/brew"\nexport HOMEBREW_PATH="{prefix}/bin:{prefix}/sbin"\n'
+                        rc.write_bytes(nested.encode() + setup + declaration)
+                        self.assertFalse(observe()._files['.zshrc'].get('recovery_integrations'))
+                    rc.write_bytes(setup + declaration)
+                    observed = observe()
+                    self.assertTrue(observed._files['.zshrc'].get('recovery_integrations'))
+                    selected = functions.state.select(observed.snapshot, [r['id'] for r in observed.snapshot._value['items'] if r['key'] == name])
+                    rc.write_bytes(setup)
+                    plan = functions.plan(selected, str(home), helper=helper)
+                    self.assertEqual([status for _, status, _ in plan.rows], ['missing'])
+                    functions.publish(selected, str(home), helper=helper, expected=plan.evidence, activation_approvals=[plan.rows[0][0]['id']])
+                    self.assertEqual(rc.read_bytes(), setup + (state.environment.integration_activation(f'{local} {args}') + '\n').encode())
+                    self.assertEqual(profile.read_bytes(), setup)
+                    active = '(( $+widgets[fzf-file-widget] ))' if name == 'fzf' else '(( $+functions[z] && ${chpwd_functions[(Ie)__zoxide_hook]} ))'
+                    for mode in ('-di', '-dil'):
+                        shell(mode, resolved + ' && ' + active)
 
     def test_starship_interactive_routes_and_xdg(self):
         self.isolate_starship_startup()

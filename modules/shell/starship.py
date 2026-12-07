@@ -159,7 +159,7 @@ def admitted(raw, sensitive):
     return bool(seen) and (not selected_palette or selected_palette in palette_names)
 
 
-def file_observation(home, path, recovery, sensitive, ignore_pending=()):
+def file_observation(home, path, recovery, sensitive, ignore_pending=(), *, qualify_creation=False):
     """Bind the existing parent chain, absence or exact file without following links."""
     if not path_supported(path) or not recovery.sources.portable(path) or sensitive.search(path):
         raise recovery.base.Invalid('unsafe_destination')
@@ -175,6 +175,8 @@ def file_observation(home, path, recovery, sensitive, ignore_pending=()):
             try:
                 info = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
+                if qualify_creation:
+                    recovery.sources.swap_supported(directory)
                 check()
                 missing = ['/'.join(parts[:j + 1]) for j in range(index, len(parts) - 1)]
                 return None, None, parents, missing
@@ -217,6 +219,7 @@ def route_statements(files, login, bounded):
             raise ValueError('source_prerequisite')
         children = {tuple(span): name for command, name, span in file['commands'] if command == 'source'}
         definitions = {tuple(details['span']): name for name, _, details in file['units']}
+        definitions.update(file.get('integration_aliases', {}))
         bindings = {tuple(span): (kind, key, ir) for kind, key, ir, span in file.get('environment', ())}
         for site in spans:
             if site in children:
@@ -307,6 +310,8 @@ def route_config(files, init_path, site, login, bounded, control_parameter, exec
                 continue
             raise ValueError('source_prerequisite')
         kind, key, ir = declaration
+        if ir.get('integration_contract') and span in file.get('recognized_integrations', ()):
+            continue
         if kind == 'initializer':
             if key != 'Starship' or path != init_path or start != site or active:
                 raise ValueError('source_prerequisite')
@@ -351,7 +356,7 @@ def route_config(files, init_path, site, login, bounded, control_parameter, exec
                 elif control_parameter(variable) or variable.startswith(('STARSHIP_', 'ZSH_', 'DYLD_', 'LD_', 'HOMEBREW_', 'PATH_HELPER_')) or variable in (
                         'HOME', 'ZDOTDIR', 'fpath', 'FPATH', 'PATH', 'path', 'PROMPT', 'RPROMPT'):
                     raise ValueError('source_prerequisite')
-        elif kind == 'setting' and ir.get('group') == 'completion' and ir.get('directory'):
+        elif kind == 'setting' and ir.get('group') == 'completion' and ir.get('directory') and span not in file.get('integration_fpath', ()):
             # The upstream Zsh hooks autoload helpers through fpath.
             raise ValueError('source_prerequisite')
     if not active:

@@ -12,7 +12,7 @@ from typing import List, Literal, Optional, TypedDict, Union
 MAGIC = b'MBT-SHELL-STATE-1\n'
 MAGIC2 = b'MBT-SHELL-STATE-2\n'
 MAGIC3 = b'MBT-SHELL-STATE-3\n'
-MAGICS = (MAGIC, MAGIC2, MAGIC3, b'MBT-SHELL-STATE-4\n', b'MBT-SHELL-STATE-5\n')
+MAGICS = (MAGIC, MAGIC2, MAGIC3, b'MBT-SHELL-STATE-4\n', b'MBT-SHELL-STATE-5\n', b'MBT-SHELL-STATE-6\n')
 _environment_spec = importlib.util.spec_from_file_location('shell_environment', Path(__file__).with_name('environment.py'))
 environment = importlib.util.module_from_spec(_environment_spec)
 _environment_spec.loader.exec_module(environment)
@@ -222,6 +222,9 @@ def item_identity(row):
     require(type(row['key']) is str and type(row['source']) is str)
     key = [row['source'], row['key'], details['ordinal']]
     kind = 'starship-init' if row['kind'] == 'initializer' and row['details']['intent'].get('starship_contract') else row['kind']
+    if row['kind'] == 'initializer' and details['intent'].get('integration_contract'):
+        require(row['key'] in environment.INTEGRATIONS, 'unsupported_contract')
+        kind = row['key'] + '-init'
     return 'shell-' + kind + ':' + digest(json.dumps(key, separators=(',', ':')).encode())
 
 
@@ -350,6 +353,8 @@ def _contracts(items, dependencies, *, selection_evidence=False):
         kinds.add('starship-activation')
     if any('completion_policy' in row['details'] for row in items):
         kinds.add('homebrew-completion')
+    if any(row['details'].get('intent', {}).get('integration_contract') for row in items):
+        kinds.add('shell-integrations')
     if selection_evidence:
         kinds.add('selection-evidence')
     return {kind: 1 for kind in sorted(kinds)}
@@ -359,18 +364,22 @@ def _dependency_order(row):
     return (row['owner'], row['relation'], row['target']['id'], row['phase'])
 
 
+def has_integration_witness(proof):
+    return any(key.startswith(environment.ACTIVATION_IDS[1:]) for key in (proof or {}).get('declarations', {}))
+
+
 def manifest_keys(value):
     fields = 'schema semantic_profile resource_profile required_contracts sources loads items dependencies content_refs'
-    keys(value, fields + (' selection_evidence' if type(value) is dict and 'selection_evidence' in value else ''))
+    keys(value, fields + ''.join(' ' + k for k in ('selection_evidence', 'activation_layouts') if type(value) is dict and k in value))
 
 
 def _validate(value, payloads):
     manifest_keys(value)
-    require(type(value['schema']) is int and value['schema'] in (1, 2, 3, 4, 5) and
+    require(type(value['schema']) is int and value['schema'] in (1, 2, 3, 4, 5, 6) and
             value['semantic_profile'] == f"shell-semantics-{value['schema']}" and value['resource_profile'] == RESOURCES,
             'unsupported_contract')
     contracts = value['required_contracts']
-    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence', 'homebrew-completion', 'homebrew-environment', 'starship-config', 'starship-activation') if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
+    require(type(contracts) is dict and all(k in KINDS + (environment.KINDS + ('selection-evidence', 'homebrew-completion', 'homebrew-environment', 'starship-config', 'starship-activation', 'shell-integrations') if value['schema'] >= 2 else ()) and type(v) is int and v == 1 for k, v in contracts.items()),
             'unsupported_contract')
     sources = _rows(value, 'sources', MAX_SOURCES + legacy().MAX_FILES)
     loads = _rows(value, 'loads', MAX_LOADS)
@@ -520,7 +529,7 @@ def _validate(value, payloads):
                 environment_order.setdefault(family, []).append((first, details['ordinal']))
                 try:
                     kind, name, intent = environment.classify(text, settings=value['schema'] >= 3, completion=value['schema'] >= 4,
-                        brew_environment='homebrew-environment' in contracts, starship='starship-activation' in contracts)
+                        brew_environment='homebrew-environment' in contracts, starship='starship-activation' in contracts, integrations=value['schema'] >= 6)
                 except environment.Excluded:
                     raise Invalid('content_invalid') from None
                 require(row['kind'] == kind and row['key'] == name and
@@ -588,10 +597,11 @@ def _validate(value, payloads):
         require(value['schema'] >= 2 and type(witnesses) is dict and bool(witnesses) and
                 len(witnesses) + declarations <= MAX_DECLARATIONS, 'resource_limit')
         for key, receipt in witnesses.items():
-            require(re.fullmatch(r'shell-(?:variable|path-operation|initializer|starship-init|setting|alias|function):[0-9a-f]{64}', key)
+            require(re.fullmatch(r'shell-(?:variable|path-operation|initializer|fzf-init|zoxide-init|starship-init|setting|alias|function):[0-9a-f]{64}', key)
                     and key not in item_map, 'reference_invalid')
             require(value['schema'] >= 3 or not key.startswith('shell-setting:'), 'unsupported_contract')
             require(value['schema'] >= 5 or not key.startswith('shell-starship-init:'), 'unsupported_contract')
+            require(value['schema'] >= 6 or not key.startswith(environment.ACTIVATION_IDS[1:]), 'unsupported_contract')
             keys(receipt, 'unit sha256 size offset family ordinal visits')
             visits = _rows(receipt, 'visits', MAX_LOADS)
             require(visits, 'reference_invalid')
@@ -621,7 +631,7 @@ def _validate(value, payloads):
         require(type(bindings) is dict and len(bindings) <= MAX_DECLARATIONS, 'resource_limit')
         for key, fingerprint in bindings.items():
             require((key in item_map or key in witnesses) and
-                    key.startswith(('shell-variable:', 'shell-path-operation:', 'shell-initializer:', 'shell-starship-init:', 'shell-setting:')) and
+                    key.startswith(('shell-variable:', 'shell-path-operation:', 'shell-initializer:', *environment.ACTIVATION_IDS, 'shell-setting:')) and
                     type(fingerprint) is str and HEX.fullmatch(fingerprint), 'reference_invalid')
     orders = []
     for row in dependencies:
@@ -657,7 +667,41 @@ def _validate(value, payloads):
     policies = {r['details'].get('completion_policy') for r in items if r['kind'] == 'setting' and
                 r['details']['intent']['group'] == 'completion'}
     require(len(policies) <= 1, 'unsupported_contract')
-    require(value['schema'] == declaration_schema(items), 'unsupported_contract')
+    layouts = value.get('activation_layouts', {})
+    if 'activation_layouts' in value:
+        require(type(layouts) is dict and 0 < len(layouts) <= MAX_SOURCES, 'resource_limit')
+        receipts = value.get('selection_evidence', {}).get('declarations', {})
+        for source_id, layout in layouts.items():
+            require(source_id in source_map and source_map[source_id]['role'] == 'zsh')
+            keys(layout, 'remainder slots')
+            require(type(layout['remainder']) is str and HEX.fullmatch(layout['remainder']))
+            slots = layout['slots']
+            require(type(slots) is dict and 1 <= len(slots) <= 3)
+            require(any(k.startswith(environment.ACTIVATION_IDS[1:]) for k in slots))
+            require(len({k.split(':')[0] for k in slots}) == len(slots))
+            intervals = []
+            for key, slot in slots.items():
+                require(key.startswith(environment.ACTIVATION_IDS) and (key in item_map or key in receipts))
+                keys(slot, 'span spelling arguments')
+                start, end = span(slot['span'], source_map[source_id]['size'])
+                require(end < source_map[source_id]['size'] and all(type(slot[k]) is str and HEX.fullmatch(slot[k]) for k in ('arguments', 'spelling')))
+                if key in item_map:
+                    item = item_map[key]
+                    require(item['source'] == source_id and item['details']['span'] == slot['span'] and
+                            ref_map[item['content']]['sha256'] == slot['spelling'] and
+                            activation_arguments(item) == slot['arguments'])
+                else:
+                    receipt = receipts[key]
+                    family = key.split(':')[0]
+                    name = family.removeprefix('shell-').removesuffix('-init')
+                    binding = [source_id, 'Starship' if name == 'starship' else name, receipt['ordinal']]
+                    require(key == family + ':' + digest(json.dumps(binding, separators=(',', ':')).encode()))
+                    require(receipt['offset'] == start and receipt['size'] == source_map[source_id]['size'] and
+                            receipt['sha256'] == source_map[source_id]['sha256'])
+                intervals.append((start, end))
+            intervals.sort()
+            require(all(a[1] < b[0] for a, b in zip(intervals, intervals[1:])))
+    require(value['schema'] == (6 if layouts or has_integration_witness(value.get('selection_evidence')) else declaration_schema(items)), 'unsupported_contract')
     require(contracts == _contracts(items, dependencies, selection_evidence='selection_evidence' in value), 'unsupported_contract')
 
 
@@ -707,10 +751,12 @@ def with_scripts(value, scripts):
                    consent='file-transfer', quarantine=script.get('quarantine')))
         sources.append(source); items.append(row); contents[row['id']] = raw
     return assemble(sources, value._value['loads'], items, value._value['dependencies'], contents,
-                    selection_evidence=value._value.get('selection_evidence'))
+                    activation_layouts=value._value.get('activation_layouts'), selection_evidence=value._value.get('selection_evidence'))
 
 
 def declaration_schema(items):
+    if any(row['details'].get('intent', {}).get('integration_contract') for row in items):
+        return 6
     if any(row['kind'] == 'starship-config' or row['details'].get('intent', {}).get('starship_contract') for row in items):
         return 5
     if any(row['kind'] == 'setting' and row['details']['intent']['group'] == 'completion' for row in items):
@@ -720,11 +766,13 @@ def declaration_schema(items):
     return 2 if any(row['kind'] in environment.VARIABLE_KINDS for row in items) else 1
 
 
-def assemble(sources, loads, items, dependencies, contents, *, selection_evidence=None) -> ShellState:
+def assemble(sources, loads, items, dependencies, contents, *, selection_evidence=None, activation_layouts=None) -> ShellState:
     """Build canonical private records from explicit items; never infer selection."""
     value = dict(schema=1, semantic_profile=SEMANTICS, resource_profile=RESOURCES,
                  required_contracts={}, sources=sources, loads=loads, items=items,
                  dependencies=dependencies, content_refs=[])
+    if activation_layouts:
+        value['activation_layouts'] = activation_layouts
     if selection_evidence:
         value['selection_evidence'] = selection_evidence
     _json_tree(value)
@@ -736,7 +784,7 @@ def assemble(sources, loads, items, dependencies, contents, *, selection_evidenc
     for row in value['items']:
         keys(row, 'id kind key source loads details')
         require(row['id'] == item_identity(row), 'identity_invalid')
-    schema = declaration_schema(value['items'])
+    schema = 6 if activation_layouts or has_integration_witness(selection_evidence) else declaration_schema(value['items'])
     value.update(schema=schema, semantic_profile=f'shell-semantics-{schema}')
     require(type(contents) is dict and set(contents) == {r['id'] for r in value['items']}, 'reference_invalid')
     require(all(type(raw) is bytes for raw in contents.values()) and
@@ -783,6 +831,43 @@ def declaration_routes(row, loads):
     return routes
 
 
+def activation_arguments(row):
+    return digest(' '.join(row['details']['intent']['variant'].split()[1:]).encode())
+
+
+def activation_slot(row, raw):
+    return dict(span=row['details']['span'], spelling=digest(raw), arguments=activation_arguments(row))
+
+
+def activation_layouts(files, items):
+    """Fingerprint the surrounding source without retaining omitted declaration bytes."""
+    by_source = {}
+    for row in items:
+        if row['id'].startswith(environment.ACTIVATION_IDS):
+            by_source.setdefault(row['source'], []).append(row)
+    result = {}
+    for file in files.values():
+        rows = by_source.get(file['source']['id'], []) if file['source'] else []
+        if not any(r['id'].startswith(environment.ACTIVATION_IDS[1:]) for r in rows):
+            continue
+        slots, remainder, previous = {}, bytearray(), 0
+        for row in sorted(rows, key=lambda r: r['details']['span']):
+            start, end = row['details']['span']
+            raw = file['raw']
+            if ((start, end) not in file.get('qualified_integrations', ()) and
+                    (start, end) not in file.get('qualified_starship', ())):
+                continue
+            if (start and raw[start-1:start] != b'\n') or raw[end:end+1] != b'\n':
+                continue
+            slots[row['id']] = activation_slot(row, raw[start:end])
+            remainder.extend(raw[previous:start])
+            previous = end + 1
+        if any(k.startswith(environment.ACTIVATION_IDS[1:]) for k in slots):
+            remainder.extend(file['raw'][previous:])
+            result[file['source']['id']] = dict(slots=slots, remainder=digest(remainder))
+    return result
+
+
 def declaration_receipt(row, raw, loads):
     """Pin the sequence of physical source routes independently of byte and traversal indices."""
     routes = [[[visit[k] for k in ('source', 'context', 'entry', 'condition')] for visit in route]
@@ -825,6 +910,8 @@ def select(state, item_ids) -> ShellState:
     for row in items:
         ref = refs[row.pop('content')]
         contents[row['id']] = state._payloads[ref['member']][ref['offset']:ref['offset'] + ref['length']]
+    layouts = {source: layout for source, layout in value.get('activation_layouts', {}).items()
+               if any(r['source'] == source and r['kind'] in environment.KINDS for r in items)}
     proof = None
     if any(r['kind'] in environment.KINDS for r in items):
         previous = value.get('selection_evidence', {})
@@ -845,9 +932,12 @@ def select(state, item_ids) -> ShellState:
                     sha256=source['sha256'], size=source['size'], offset=row['details']['span'][0],
                     family=declaration_family(row), ordinal=row['details'].get('ordinal'),
                     visits=[[[v['order'], v['site']] for v in route] for route in declaration_routes(row, loads)])
-        if declaration_schema(items) < 5:
+        keep_v6 = bool(layouts) or value['schema'] == 6 and has_integration_witness({'declarations': witnesses})
+        if not keep_v6 and declaration_schema(items) < 6:
+            witnesses = {key: receipt for key, receipt in witnesses.items() if not key.startswith(environment.ACTIVATION_IDS[1:])}
+        if not keep_v6 and declaration_schema(items) < 5:
             witnesses = {key: receipt for key, receipt in witnesses.items() if not key.startswith('shell-starship-init:')}
-        if declaration_schema(items) < 3:
+        if not keep_v6 and declaration_schema(items) < 3:
             witnesses = {key: receipt for key, receipt in witnesses.items() if not key.startswith('shell-setting:')}
         if witnesses:
             bindings = dict(previous.get('bindings', {}))
@@ -863,7 +953,7 @@ def select(state, item_ids) -> ShellState:
     return assemble([r for r in value['sources'] if r['id'] in used_sources],
                     [r for r in value['loads'] if r['id'] in used_loads], items,
                     [r for r in value['dependencies'] if r['owner'] in selected and
-                     (r['relation'] != 'reads' or r['target']['id'] in selected)], contents, selection_evidence=proof)
+                     (r['relation'] != 'reads' or r['target']['id'] in selected)], contents, selection_evidence=proof, activation_layouts=layouts)
 
 
 def parser_response(source, response, returncode):

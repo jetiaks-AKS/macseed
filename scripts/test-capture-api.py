@@ -297,7 +297,7 @@ _Task._launch = _fixture_ignored_constraint
         with tempfile.TemporaryDirectory(prefix='mb-star-', dir='/private/tmp') as directory:
             self.starship_bundle_fixture(rc, resources, Path(directory))
 
-    def starship_bundle_fixture(self, rc, resources, prefix):
+    def integration_prefix(self, prefix):
         for subdir in ('bin', 'Cellar', 'Library/Homebrew'):
             (prefix / subdir).mkdir(mode=0o700, parents=True)
         launcher = prefix / 'bin/brew'
@@ -310,14 +310,22 @@ _Task._launch = _fixture_ignored_constraint
                          "_fixture_stamp = _stamp\ndef _stamp(path, evidence, **options):\n"
                          "    if path == Path('/private/tmp'): return path.lstat()\n"
                          "    return _fixture_stamp(path, evidence, **options)\n")
-        keg = prefix / 'Cellar/starship/1/bin'
+
+    def integration_keg(self, prefix, name):
+        version = '1' if name == 'starship' else '1.0.0'
+        keg = prefix / 'Cellar' / name / version / 'bin'
         keg.mkdir(parents=True)
-        shutil.copyfile('/usr/bin/true', keg / 'starship')
-        (keg / 'starship').chmod(0o755)
-        receipt = dict(source=dict(tap='homebrew/core'), arch=os.uname().machine, poured_from_bottle=True)
+        shutil.copyfile('/usr/bin/true', keg / name)
+        (keg / name).chmod(0o755)
+        receipt = dict(source=dict(tap='homebrew/core', versions=dict(stable=version)), arch=os.uname().machine, poured_from_bottle=True)
         (keg.parent / 'INSTALL_RECEIPT.json').write_text(json.dumps(receipt))
-        link = prefix / 'bin/starship'
-        link.symlink_to('../Cellar/starship/1/bin/starship')
+        link = prefix / 'bin' / name
+        link.symlink_to(f'../Cellar/{name}/{version}/bin/{name}')
+        return keg, link
+
+    def starship_bundle_fixture(self, rc, resources, prefix):
+        self.integration_prefix(prefix)
+        keg, link = self.integration_keg(prefix, 'starship')
         (rc.parent / '.zshenv').write_bytes(b'')
         retained = (b"setopt AUTO_CD\nautoload -Uz compinit\ncompinit -D\n"
                     b'export EDITOR=nvim\nexport STARSHIP_CONFIG="$HOME/.config/starship/work.toml"\n')
@@ -433,6 +441,253 @@ case "$*" in'''))
         self.assertEqual((clean / relative).read_bytes(), raw)
         self.assertTrue(link.exists())
         self.assertFalse(preview(joint)['has_executable_changes'])
+
+    def test_fzf_zoxide_bundle_recovery(self):
+        rc, _, resources, chosen = self.functions_fixture()
+        if not self.functions_enforced:
+            self.assert_functions_unavailable(chosen)
+            return
+        with tempfile.TemporaryDirectory(prefix='mb-integrations-', dir='/private/tmp') as directory:
+            self.mixed_integrations(rc, resources, Path(directory))
+
+    def mixed_integrations(self, rc, resources, prefix):
+        self.integration_prefix(prefix)
+        for entry in ('sbin', 'share/man', 'share/info', 'completions/zsh', 'share/zsh/site-functions'):
+            (prefix / entry).mkdir(parents=True)
+        (prefix / 'completions/zsh/_brew').write_bytes(b'#compdef brew\nreturn 0\n')
+        (prefix / 'share/zsh/site-functions/_brew').symlink_to('../../../completions/zsh/_brew')
+        profile = (bundle.shell_state_contract().environment.brew_environment_block(str(prefix)) + '\n').encode()
+        (self.home / '.zprofile').write_bytes(profile)
+        for name in ('fzf', 'zoxide', 'starship'):
+            self.integration_keg(prefix, name)
+        for key in list(self.environment):
+            if key in ('ZDOTDIR', 'FPATH', 'STARSHIP_CONFIG') or key.startswith(('FZF_', '_ZO_', 'LD_', 'DYLD_')):
+                self.environment.pop(key)
+        (self.home / '.zshenv').write_bytes(b'')
+        settings = (b'autoload -Uz compinit\ncompinit -D\n'
+                    b'export FZF_DEFAULT_OPTS="--height=40% --reverse --bind=ctrl-j:down"\n')
+        path = f'export PATH="{prefix}/bin:$PATH"\n'.encode()
+        starship = b'eval "$(starship init zsh)"\n'
+        declarations = b'source <(fzf --zsh)\neval "$(zoxide init zsh --cmd j --hook pwd)"\n'
+        tail = b'export PATH="/usr/bin:$PATH"\n'
+        rc.write_bytes(settings + path + starship + declarations + tail)
+        def data(reply):
+            result, events = reply
+            self.assertEqual(result.returncode, 0, events[-2:])
+            return events[-2]['data']
+        flags = dict(shell_environment=True, shell_settings=True, shell_completion=True, homebrew_environment=True, starship=True, shell_integrations=True)
+        self.environment['CAPTURE_ITEM'] = 'fzf\nzoxide'
+        inventory = data(self.invoke_capture(extra=flags))['inventory']
+        rows = next(group['items'] for group in inventory if group['domain'] == 'shell-zsh')
+        ids = sorted(row['item_id'] for row in rows)
+        activation = [i for i in ids if i.split(':')[0].endswith('-init')]
+        self.assertEqual({i.split(':')[0] for i in ids}, {'shell-setting', 'shell-variable', 'shell-path-operation',
+            'shell-starship-init', 'shell-fzf-init', 'shell-zoxide-init', 'shell-initializer'}, rows)
+        selection = dict(categories=[], items={'shell-zsh': ids})
+        capture = dict(selection, categories=['homebrew-packages'], secure_identities=[])
+        def offered(source):
+            rc.write_bytes(source)
+            inventory = data(self.invoke_capture(extra=flags))['inventory']
+            rows = next(g['items'] for g in inventory if g['domain'] == 'shell-zsh')
+            return [r['item_id'].split(':')[0] for r in rows]
+
+        providers = {'shell-starship-init', 'shell-fzf-init', 'shell-zoxide-init'}
+        comp = self.home / '.zsh/completions'
+        comp.mkdir(parents=True, mode=0o700)
+        (comp / '_fixture').write_bytes(b'#compdef fixture\nreturn 0\n')
+        style = b"zstyle ':completion:*' menu select\n"
+        styled = offered(b'fpath+=(~/.zsh/completions)\n' + settings + path + starship + declarations + style + tail)
+        self.assertEqual(providers.intersection(styled), providers)
+        self.assertEqual(styled.count('shell-setting'), 2, styled)
+        closed_path = f'export PATH="{prefix}/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n'.encode()
+        mixed = settings + closed_path + starship + declarations
+        for missing in ('zoxide', 'fzf'):
+            binary = prefix / 'bin' / missing
+            link = binary.readlink()
+            binary.unlink()
+            try:
+                # An absent generator on the complete search path has no hook effects.
+                offered_ids = offered(mixed)
+                self.assertEqual(providers.intersection(offered_ids), providers - {'shell-' + missing + '-init'}, offered_ids)
+                self.assertIn('shell-path-operation', offered_ids)
+            finally:
+                binary.symlink_to(link)
+        collision = offered(mixed + b'alias ji=pwd\n')
+        self.assertEqual(providers.intersection(collision), providers - {'shell-zoxide-init'}, collision)
+        collision = offered(mixed.replace(b'--cmd j ', b'--cmd ls '))
+        self.assertEqual(providers.intersection(collision), providers - {'shell-zoxide-init'}, collision)
+        helper_collision = offered(mixed.replace(b'--cmd j ', b'--cmd mktemp '))
+        self.assertFalse({'shell-fzf-init', 'shell-zoxide-init'}.intersection(helper_collision), helper_collision)
+        for ambiguous in (path + starship + declarations + settings, mixed + b'eval "$CUSTOM_HOOK"\n'):
+            self.assertFalse({'shell-fzf-init', 'shell-zoxide-init'}.intersection(offered(ambiguous)))
+        rc.write_bytes(settings + path + starship + declarations + tail)
+        flags['shell_plaintext_ids'] = ids
+        ready = data(self.invoke_capture(selection=capture, extra=flags))
+        archive = self.root / 'integrations.mbt'
+        saved = data(self.invoke_capture('capture_execute', capture, dict(flags, destination=str(archive),
+            expected_prepared_capture_id=ready['prepared_capture_id'], starship_activation_ids=activation)))
+        self.assertEqual(saved['bundle']['required_features'], {'shell-state': 6, 'shell-integrations': 1, 'starship': 1, 'homebrew-environment': 1})
+        # A mixed group can prove its original positions even with no surviving
+        # placement anchor. Retain the unrelated variable bytes as the witness.
+        functions = bundle.shell_functions_contract()
+        snapshot = bundle.typed_shell(bundle.validate_archive(archive))
+        source = next(s for s in snapshot._value['sources'] if s['path'] == '.zshrc')
+        missing = [r for r in snapshot._value['items'] if r['source'] == source['id'] and r['kind'] != 'variable']
+        remaining = settings.split(b'compinit -D\n')[1]
+        offsets = functions.saved_declaration_offsets(remaining, missing, snapshot, source)
+        self.assertEqual(set(offsets), {r['id'] for r in missing})
+        self.assertFalse(functions.saved_declaration_offsets(remaining + b' ', missing, snapshot, source))
+        path_ids = [i for i in ids if i.startswith('shell-path-operation:')]
+        only_paths = dict(categories=[], items={'shell-zsh': path_ids})
+        narrow_capture = dict(only_paths, secure_identities=[])
+        narrow_flags = dict(flags, shell_plaintext_ids=path_ids)
+        narrow_ready = data(self.invoke_capture(selection=narrow_capture, extra=narrow_flags))
+        narrow_archive = self.root / 'paths.mbt'
+        narrow_bundle = data(self.invoke_capture('capture_execute', narrow_capture, dict(narrow_flags,
+            destination=str(narrow_archive), expected_prepared_capture_id=narrow_ready['prepared_capture_id'])))['bundle']
+        self.assertEqual(narrow_bundle['required_features'], {'shell-state': 6, 'shell-integration-placement': 1})
+        narrow_state = bundle.typed_shell(bundle.validate_archive(narrow_archive))
+        self.assertEqual({r['id'] for r in narrow_state._value['items']}, set(path_ids))
+        self.assertNotIn(b'--cmd j', narrow_state._payloads[bundle.shell_state_contract().DEFINITIONS])
+        target = self.environment_target(resources)
+        (target / '.zshenv').write_bytes(b'')
+        (target / '.zprofile').write_bytes(profile)
+        startup = target / '.zshrc'
+        startup.write_bytes(settings + path + starship + tail)
+        def preview():
+            return data(self.function_core('restore_prepare', archive, selection=selection))
+        def restore(plan):
+            return self.function_core('restore_execute', archive, selection=selection, prepared=plan['prepared_plan_id'],
+                                      activations=plan['starship_activation_ids'])
+        def paths_match():
+            for source in (archive, narrow_archive):
+                scoped = data(self.function_core('restore_prepare', source, selection=only_paths))
+                self.assertEqual({r['item_id'] for r in scoped['plan'] if r['disposition'] == 'satisfied'}, set(path_ids), scoped['plan'])
+                self.assertFalse(scoped['has_executable_changes'])
+            check = data(self.function_core('environment_compare', narrow_archive))['comparison_records']
+            self.assertEqual({r['item_id'] for r in check if r['domain'] == 'shell-zsh' and r['comparison_kind'] == 'matching'}, set(path_ids))
+        startup.write_bytes(settings + path + starship + declarations + tail)
+        complete = preview()
+        self.assertEqual({r['item_id'] for r in complete['plan'] if r['disposition'] == 'satisfied'}, set(ids))
+        self.assertFalse(complete['has_executable_changes'])
+        paths_match()
+        startup.write_bytes(settings + path + starship + tail)
+        # A real Starship TOML appears in target inventory alongside the startup
+        # declarations. A PATH-only Preview must not use that file as an anchor.
+        config = target / '.config/starship.toml'
+        config.parent.mkdir(exist_ok=True)
+        config.write_bytes(b'add_newline = false\n')
+        config.chmod(0o600)
+        first_path = next(r['id'] for r in snapshot._value['items'] if r['kind'] == 'path-operation'
+                          and functions.content(snapshot, r) == path.rstrip(b'\n'))
+        single_path = dict(categories=[], items={'shell-zsh': [first_path]})
+        scoped = data(self.function_core('restore_prepare', archive, selection=single_path))
+        self.assertFalse(scoped['has_executable_changes'])
+        self.assertEqual([(r['item_id'], r['disposition']) for r in scoped['plan']
+                          if r['domain'] == 'shell-zsh' and r['item_id'] == first_path], [(first_path, 'satisfied')])
+        paths_match()
+        config.unlink()
+        plan = preview()
+        wanted = {i for i in activation if not i.startswith('shell-starship')}
+        self.assertEqual(set(plan.get('starship_activation_ids', [])), wanted, plan['plan'])
+        self.assertEqual({r['item_id'] for r in plan['plan'] if r['disposition'] == 'satisfied'}, set(ids) - wanted)
+        denied, events = self.function_core('restore_execute', archive, selection=selection,
+            prepared=plan['prepared_plan_id'], activations=activation)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn('starship_consent_required', [e.get('data', {}).get('code') for e in events])
+        self.assertEqual(startup.read_bytes(), settings + path + starship + tail)
+        binary = prefix / 'bin/fzf'
+        binary.unlink()
+        self.assertNotEqual(restore(plan)[0].returncode, 0)
+        self.assertEqual(startup.read_bytes(), settings + path + starship + tail)
+        binary.symlink_to('../Cellar/fzf/1.0.0/bin/fzf')
+        data(restore(preview()))
+        self.assertFalse(preview()['has_executable_changes'])
+        check = data(self.function_core('environment_compare', archive))['comparison_records']
+        self.assertEqual({r['item_id'] for r in check if r['domain'] == 'shell-zsh' and r['comparison_kind'] == 'matching'}, set(ids))
+        self.assertTrue(startup.read_bytes().startswith(settings + path + starship))
+
+        canonical = declarations.replace(b'(fzf ', b'(' + str(prefix / 'bin/fzf').encode() + b' ').replace(
+            b'(zoxide ', b'(' + str(prefix / 'bin/zoxide').encode() + b' ')
+        expected = settings + path + starship + canonical + tail
+        self.assertEqual(startup.read_bytes(), expected)
+        paths_match()
+        for sequence in (('fzf', 'zoxide'), ('zoxide', 'fzf')):
+            startup.write_bytes(settings + path + starship + tail)
+            for index, name in enumerate(sequence):
+                single = next(i for i in ids if i.startswith('shell-' + name + '-init:'))
+                chosen = dict(categories=[], items={'shell-zsh': [single]})
+                narrowed = data(self.function_core('restore_prepare', archive, selection=chosen))
+                self.assertEqual(narrowed.get('starship_activation_ids'), [single], narrowed['plan'])
+                data(self.function_core('restore_execute', archive, selection=chosen, prepared=narrowed['prepared_plan_id'],
+                                        activations=[single]))
+                wanted_lines = [line for line in canonical.splitlines(keepends=True)
+                                if any(str(prefix / 'bin' / tool).encode() in line for tool in sequence[:index + 1])]
+                self.assertEqual(startup.read_bytes(), settings + path + starship + b''.join(wanted_lines) + tail)
+            noop = preview()
+            self.assertFalse(noop['has_executable_changes'])
+            self.assertFalse(noop.get('starship_activation_ids'))
+            before = startup.stat()
+            result, events = self.function_core('restore_execute', archive, selection=selection, prepared=noop['prepared_plan_id'])
+            if result.returncode:
+                self.assertIn('no_executable_work', [e.get('data', {}).get('code') for e in events], events[-2:])
+            after = startup.stat()
+            self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_ctime_ns),
+                             (after.st_ino, after.st_mtime_ns, after.st_ctime_ns))
+            self.assertEqual(startup.read_bytes(), expected)
+            check = data(self.function_core('environment_compare', archive))['comparison_records']
+            self.assertEqual({r['item_id'] for r in check if r['domain'] == 'shell-zsh' and r['comparison_kind'] == 'matching'}, set(ids))
+        startup.write_bytes((settings + path + starship + tail).replace(b'autoload -Uz compinit\ncompinit -D\n', b''))
+        only_zoxide = next(i for i in ids if i.startswith('shell-zoxide-init:'))
+        single_selection = dict(categories=[], items={'shell-zsh': [only_zoxide]})
+        incomplete = data(self.function_core('restore_prepare', archive, selection=single_selection))
+        self.assertIn(only_zoxide, {r['item_id'] for r in incomplete['plan'] if r['disposition'] == 'blocked'})
+        changed = settings + path + starship + canonical.splitlines(keepends=True)[0] + b'# changed surroundings\n' + tail
+        startup.write_bytes(changed)
+        ambiguous = data(self.function_core('restore_prepare', archive, selection=single_selection))
+        self.assertFalse(ambiguous['has_executable_changes'], ambiguous['plan'])
+        self.assertEqual(startup.read_bytes(), changed)
+        for bad in (b'alias j=pwd', b'ji() { :; }', b'export _ZO_FZF_OPTS="--preview=ls"'):
+            startup.write_bytes(bad + b'\n' + settings + path + starship + tail)
+            blocked = preview()
+            self.assertFalse(any(r['item_id'].startswith('shell-zoxide-init:') and r['disposition'] == 'planned'
+                                 for r in blocked['plan']), blocked['plan'])
+        clean = self.root / 'clean-integrations'
+        clean.mkdir(mode=0o700)
+        self.environment['HOME'] = str(clean)
+        self.home = clean
+        completion = prefix / 'Cellar/zoxide/1.0.0/share/zsh/site-functions/_zoxide'
+        completion.parent.mkdir(parents=True)
+        completion.write_bytes(b'#compdef zoxide\nreturn 0\n')
+        for name in ('fzf', 'zoxide'):
+            (prefix / 'bin' / name).unlink()
+            (prefix / 'Cellar' / name).rename(prefix / ('pending-' + name))
+        brew = self.root / 'bin/brew'
+        original = brew.read_text()
+        brew.write_text(original.replace('case "$*" in', f'''
+case "$*" in
+ "list --formula"|"list --formula --full-name"|"list --formula --installed-on-request")
+    for n in fzf zoxide; do [[ ! -x "{prefix}/bin/$n" ]] || echo "$n"; done
+    exit 0 ;;
+ "info --json=v2 --formula fzf"|"info --json=v2 --formula zoxide")
+    printf '{{"formulae":[{{"full_name":"%s","dependencies":[]}}]}}' "$4"; exit 0 ;;
+ "install fzf"|"install zoxide")
+    [[ ! -e "{clean}/.zshrc" ]] || exit 81
+    mv "{prefix}/pending-$2" "{prefix}/Cellar/$2" && ln -s "../Cellar/$2/1.0.0/bin/$2" "{prefix}/bin/$2"
+    [[ -x "{prefix}/bin/$2" ]] || exit 82
+    if [[ "$2" == zoxide ]]; then
+        ln -s "../../../Cellar/zoxide/1.0.0/share/zsh/site-functions/_zoxide" "{prefix}/share/zsh/site-functions/_zoxide" || exit 83
+    fi
+    exit 0 ;;
+esac
+case "$*" in'''))
+        joint = dict(selection, categories=['homebrew-packages'])
+        pending = data(self.function_core('restore_prepare', archive, selection=joint))
+        self.assertEqual({r['item_id'] for r in pending['plan'] if r['disposition'] == 'planned'},
+                         set(ids) | {'fzf', 'zoxide'}, pending['plan'])
+        data(self.function_core('restore_execute', archive, selection=joint, prepared=pending['prepared_plan_id'],
+                                activations=pending['starship_activation_ids']))
+        self.assertFalse(data(self.function_core('restore_prepare', archive, selection=joint))['has_executable_changes'])
 
     def test_homebrew_declarative_environment(self):
         rc, _, resources, chosen = self.functions_fixture()

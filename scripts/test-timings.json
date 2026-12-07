@@ -53,6 +53,7 @@
     "test_capture_api.CaptureTests.test_bundle_publication_validation_and_restore": 32.533,
     "test_capture_api.CaptureTests.test_cancellation_cleanup_and_no_terminal_input": 3.816,
     "test_capture_api.CaptureTests.test_empty_scope_and_unsafe_destination": 33.876,
+    "test_capture_api.CaptureTests.test_fzf_zoxide_bundle_recovery": 380.864,
     "test_capture_api.CaptureTests.test_git_repositories_success_is_selectable": 28.48,
     "test_capture_api.CaptureTests.test_invalid_selection_and_unavailable_rejection": 48.461,
     "test_capture_api.CaptureTests.test_inventory_absence_error_privacy_and_determinism": 25.15,
@@ -460,9 +461,11 @@
         "scripts/test-workspace-topology-execute.py"
       ],
       "case_count": 346,
-      "case_scope": "All measured IDs in cases; no fallback measurements. Screenshot matrix duration precedes the reduction from nine to four backend roundtrips."
+      "case_scope": "Measured IDs in cases excluding provisional_cases. Screenshot matrix duration precedes the reduction from nine to four backend roundtrips."
     }
   },
-  "provisional_cases": {},
+  "provisional_cases": {
+    "test_capture_api.CaptureTests.test_fzf_zoxide_bundle_recovery": "Local B6B.3 mixed lifecycle PASS on the pre-acceptance patch atop 3f326ac. No hosted timing yet."
+  },
   "estimate_policy": "Unknown cases receive at least 60 seconds or their share of the remaining suite budget. Measured case times are never reduced. Suite startup overhead is distributed by the planner; separate VM startup/collection overhead remains an unmeasured hosted cost."
 }

@@ -110,8 +110,9 @@ def order_conflicts(expected, observed):
 
 def saved_declaration_offsets(original, missing, snapshot, source):
     """Use saved line positions only if inserting the selected bytes recreates the saved source."""
-    if any(row['kind'] != 'setting' and not row['details'].get('intent', {}).get('starship_contract')
-           for row in missing):
+    with_activation = any(row['id'].startswith(state.environment.ACTIVATION_IDS) for row in missing)
+    eligible = state.environment.KINDS if with_activation else ('setting',)
+    if any(row['kind'] not in eligible for row in missing):
         return {}
     # Prove the slot using the source spelling. The target-local launcher can
     # differ in length and is independently qualified before publication.
@@ -131,7 +132,7 @@ def saved_declaration_offsets(original, missing, snapshot, source):
 
 
 class Plan:
-    def __init__(self, value, home, *, helper=None, cancelled=lambda: False, ignore_pending=(), starship_package=False):
+    def __init__(self, value, home, *, helper=None, cancelled=lambda: False, ignore_pending=(), starship_package=False, packages=()):
         raw, payloads = state.encode(value)
         if not value._value['items']:
             raise base.Invalid('unsupported_contract')
@@ -145,8 +146,9 @@ class Plan:
         self.settings = value._value['schema'] >= 3
         self.completion = value._value['schema'] >= 4
         self.starship = value._value['schema'] >= 5
-        self.brew_environment = 'homebrew-environment' in value._value['required_contracts']
-        self.brew_capability = 'homebrew-completion' in value._value['required_contracts']
+        self.integrations = value._value['schema'] >= 6
+        self.brew_environment = value._value['schema'] >= 6 or 'homebrew-environment' in value._value['required_contracts']
+        self.brew_capability = value._value['schema'] >= 6 or 'homebrew-completion' in value._value['required_contracts']
         self.observed = None
         self._ignore_pending = ignore_pending
         self.helper = helper
@@ -159,7 +161,8 @@ class Plan:
         self.config = next((r for r in value._value['items'] if r['kind'] == 'starship-config'), None)
         self.config_directories = []
         self.config_evidence = None
-        self.starship_package = starship_package
+        self.packages = set(packages) | ({'starship'} if starship_package else set())
+        self.awaiting_packages = set()
         self.awaiting_install = False
         self.install_observation = None
         self.scripts = state.script_value(value)
@@ -172,7 +175,7 @@ class Plan:
             if any(r['kind'] not in ('script', 'starship-config') for r in value._value['items']):
                 self.helper = helper or capture.parser(ROOT)
                 self.observed = observe.observe(home, self.helper, cancelled=self._check, _ignore_pending=ignore_pending, aliases=True, independent=True,
-                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship)
+                                                _additional_sources=(MANAGED_PATH,), environment=self.environment, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship, integrations=self.integrations, packages=self.packages)
                 inputs.update(parser=self.helper._manifest_sha256,
                     files={p: dict(status=f['status'], stamp=f['stamp'], digest=state.digest(f['raw']) if f['raw'] is not None else None)
                            for p, f in self.observed._inputs.items()}, loads=self.observed._loads)
@@ -198,7 +201,7 @@ class Plan:
                 row = self.config
                 try:
                     data, mode, evidence, self.config_directories = state.starship.file_observation(
-                        home, row['key'], state.legacy(), state.environment.PRIVATE, ignore_pending)
+                        home, row['key'], state.legacy(), state.environment.PRIVATE, ignore_pending, qualify_creation=True)
                     self.config_evidence = evidence
                     inputs['starship_config'] = [evidence, self.config_directories, state.digest(data) if data is not None else None]
                     if data is None:
@@ -233,11 +236,14 @@ class Plan:
         def fingerprint():
             return state.digest(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode())
         self.evidence = fingerprint()
-        if self.starship_package and 'starship-provider' in self.provider_evidence:
+        if any(name + '-provider' in self.provider_evidence for name in self.packages):
             # The only permitted difference after installing the selected formula is
             # its previously absent keg and executable. Retain the checked layout,
             # all other providers, startup files, configuration, rows and write bytes.
-            inputs['providers'] = {k: v for k, v in self.provider_evidence.items() if k != 'starship-provider'}
+            transitioned = {name + '-provider' for name in (self.awaiting_packages or self.packages)}
+            inputs['providers'] = providers.install_inputs(
+                {k: v for k, v in self.provider_evidence.items() if k not in transitioned},
+                self.awaiting_packages or self.packages)
             self.install_observation = fingerprint()
 
     def __repr__(self):
@@ -296,8 +302,8 @@ class Plan:
 
     def report_rows(self, *, compare):
         for row, status, reason in self.rows:
-            if status == 'matching' and (row['id'] in self.pending_dependencies or self.awaiting_install and
-                                          row['details'].get('intent', {}).get('starship_contract')):
+            if status == 'matching' and (row['id'] in self.pending_dependencies or row['key'].lower() in self.awaiting_packages and
+                                          row['id'].startswith(state.environment.ACTIVATION_IDS)):
                 status, reason = ('unverified', 'dependency_prerequisite') if compare else ('pending', 'dependency')
             if compare and row['id'] in self.observable_absences and status == 'unverified' and reason in (
                     'source_prerequisite', 'managed_source_prerequisite', 'unsafe_destination'):
@@ -307,6 +313,7 @@ class Plan:
     @staticmethod
     def _opaque_statements(file):
         known = ({tuple(site) for _, _, site in file['commands']} |
+                 set(file.get('integration_aliases', ())) |
                  {tuple(site) for _, _, _, site in file.get('environment', ())} |
                  {tuple(details['span']) for _, _, details in file['units']})
         return file['boundaries'] - known
@@ -503,6 +510,25 @@ class Plan:
                 if [target for _, target in anchors] != sorted(target for _, target in anchors):
                     raise base.Invalid('source_prerequisite')
                 exact = saved_declaration_offsets(original, missing, value, saved_sources[missing[0]['source']])
+                source = saved_sources[missing[0]['source']]
+                proof = self._archive._value.get('activation_layouts', {}).get(source['id'])
+                omitted = self._archive._value.get('selection_evidence', {}).get('declarations', {})
+                if (original and not exact and not proof and self.integrations and
+                        any(r['id'].startswith(state.environment.ACTIVATION_IDS) for r in missing) and
+                        any(k.startswith(state.environment.ACTIVATION_IDS) and v['sha256'] == source['sha256']
+                            for k, v in omitted.items())):
+                    raise base.Invalid('source_prerequisite')
+                if proof and original and any(r['id'] in proof['slots'] for r in missing) and not exact:
+                    # An ordinary anchor cannot explain shifts from both a missing
+                    # initializer and a changed, unrelated statement.
+                    if any(r['id'] not in proof['slots'] for r in missing):
+                        raise base.Invalid('source_prerequisite')
+                    activations = [r for r in items if r['id'] in proof['slots']]
+                    layout = self._activation_layout(observed, activations, source)
+                    if layout is None:
+                        raise base.Invalid('source_prerequisite')
+                    exact = {r['id']: r['details']['span'][0] + sum(delta for end, delta in layout
+                             if end <= r['details']['span'][0]) for r in missing}
                 for row in sorted(missing, key=lambda r: r['details']['span']):
                     if exact:
                         additions.setdefault(exact[row['id']], []).append(payloads[row['id']])
@@ -534,7 +560,7 @@ class Plan:
                         with sources.parent(self._home, path) as (fd, name, check):
                             sources.swap_supported(fd)
                             try:
-                                current, _, _ = sources.mutable_file(fd, name, limit=state.MAX_SOURCE, tracked=True)
+                                current, _, _ = sources.publication_source(fd, name, limit=state.MAX_SOURCE, tracked=True)
                             except FileNotFoundError:
                                 current = None
                             if current != observed._files[path]['raw']:
@@ -553,9 +579,9 @@ class Plan:
                     states[row['id']] = ('unverified', reason)
 
         projected = observe.project_appends(self._home, self.helper, observed, self.writes, self._check,
-                                            (MANAGED_PATH,), environment=True, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship, ignore_pending=self._ignore_pending) if self.writes else observed
+                                            (MANAGED_PATH,), environment=True, settings=self.settings, completion=self.completion, brew_capability=self.brew_capability, brew_environment=self.brew_environment, starship=self.starship, integrations=self.integrations, packages=self.packages, ignore_pending=self._ignore_pending) if self.writes else observed
         if self.brew_capability:
-            self.provider_evidence['completion_route'] = {k: v for k, v in projected._providers.items() if k not in ('starship-config', 'starship-installation')}
+            self.provider_evidence['completion_route'] = {k: v for k, v in projected._providers.items() if k not in ('starship-config', 'starship-installation', 'integration-fzf', 'integration-zoxide', 'fzf-provider')}
         ambiguous = self._align_occurrences(projected) if self.writes else self._ambiguous
         projected_definitions = self._existing_definitions(projected) if self.writes else existing
         target_rows = {r['id']: r for r in projected.snapshot._value['items']}
@@ -590,18 +616,18 @@ class Plan:
         # Only declarations independently present before projection can anchor it.
         projected_loads = {visit['id']: visit for visit in projected._loads}
         for key, before in actual.items():
-            if key in comparison_ids or key in unsafe_bindings or before != target_rows.get(key):
+            if (before['kind'] not in ('variable', 'path-operation') or key in comparison_ids
+                    or key in unsafe_bindings or before != target_rows.get(key)):
                 continue
             source = projected._files[target_sources[before['source']]]['source']
             if (source != saved_sources.get(before['source']) or
                     not self._unchanged_environment_visits(source, projected_loads) or
                     content(observed.snapshot, before) != content(projected.snapshot, before)):
                 continue
-            if before['kind'] in ('variable', 'path-operation'):
-                _, reads = state.environment.parameter_uses(before['key'], before['details']['intent'])
-                if not (reads - {'HOME', 'PATH', 'path'}) and not self._environment_payload(
-                        before, content(observed.snapshot, before))[0]:
-                    anchors_by_source.setdefault(source['id'], []).append(before['details']['span'][0])
+            _, reads = state.environment.parameter_uses(before['key'], before['details']['intent'])
+            if not (reads - {'HOME', 'PATH', 'path'}) and not self._environment_payload(
+                    before, content(observed.snapshot, before))[0]:
+                anchors_by_source.setdefault(source['id'], []).append(before['details']['span'][0])
         if projected.codes:
             visits = {r['id']: r for r in projected._loads}
             if observe._equivalence_context(projected._files, visits, projected._issues, self._check) is None:
@@ -647,14 +673,15 @@ class Plan:
                         exact_setting_sources.add(source['id'])
         # Bind both the actual and prospective source. A proposed write alone
         # cannot establish the position of an independently retained declaration.
-        activation = next((r for r in rows if r['details'].get('intent', {}).get('starship_contract')), None)
-        shifts = None
-        if activation:
-            source = saved_sources[activation['source']]
-            before = self._starship_layout_shift(observed, activation, source)
-            after = before if projected is observed else self._starship_layout_shift(projected, activation, source)
+        shifts = {}
+        for source_id in ({r['source'] for r in rows if r['id'].startswith(state.environment.ACTIVATION_IDS)} |
+                          self._archive._value.get('activation_layouts', {}).keys()):
+            source = saved_sources[source_id]
+            activations = [r for r in rows if r['source'] == source_id and r['id'].startswith(state.environment.ACTIVATION_IDS)]
+            before = self._activation_layout(observed, activations, source)
+            after = before if projected is observed else self._activation_layout(projected, activations, source)
             if before is not None and after is not None:
-                shifts = before, after
+                shifts[source_id] = before, after
         for row in rows:
             self._check()
             key = row['id']
@@ -693,12 +720,13 @@ class Plan:
             else:
                 adding = states[key][0] == 'missing'
                 equivalent_site = False
-                if (shifts and not adding and row['kind'] == 'path-operation' and found and key in actual
-                        and row['source'] == activation['source'] == found['source'] == actual[key]['source']
-                        and row['details']['span'][0] > activation['details']['span'][1]
+                if (not adding and row['kind'] == 'path-operation' and found and key in actual
+                        and row['source'] in shifts and row['source'] == found['source'] == actual[key]['source']
                         and actual[key]['loads'] == row['loads'] == found['loads']):
-                    equivalent_site = all(target['details']['span'] == [n + shift for n in row['details']['span']]
-                                          for target, shift in zip((actual[key], found), shifts))
+                    equivalent_site = True
+                    for target, layout in zip((actual[key], found), shifts[row['source']]):
+                        shift = sum(delta for end, delta in layout if end <= row['details']['span'][0])
+                        equivalent_site &= target['details']['span'] == [n + shift for n in row['details']['span']]
                 reason = self._environment_context(row, projected, found, selected_ids if adding else comparison_ids,
                                                    unsafe_bindings, anchors_by_source, adding=adding, equivalent_site=equivalent_site)
             if key in unsafe_bindings:
@@ -810,21 +838,16 @@ class Plan:
                     return False
         return True
 
-    def _starship_invocation(self, intent):
-        facts = {}
-        if self.starship_package:
-            layout = {}
-            prefix = providers.starship_slot(layout)
-            self.provider_evidence['starship-installation-layout'] = layout
-            slot = prefix / 'bin/starship'
-            if not os.path.lexists(slot):
-                if os.path.lexists(prefix / 'Cellar/starship') or intent['variant'].split()[0] not in ('starship', str(slot)):
-                    raise providers.Unqualified('tool_observation_prerequisite')
-                self.awaiting_install = True
-                self.provider_evidence['starship-provider'] = {'absent': str(slot)}
-                return str(slot) + ' init zsh'
-        invocation = providers.executable(intent, facts, self._home)
-        self.provider_evidence['starship-provider'] = facts
+    def _activation_invocation(self, intent):
+        name = intent['provider'].lower()
+        facts, layout = {}, {}
+        invocation = providers.activation_executable(intent, facts, self._home, self.packages, layout)
+        if layout:
+            self.provider_evidence['integration-installation-layout'] = layout
+        if 'absent' in facts:
+            self.awaiting_install = True
+            self.awaiting_packages.add(name)
+        self.provider_evidence[name + '-provider'] = facts
         return invocation
 
     def _same_environment(self, row, payload, observed, found):
@@ -832,11 +855,38 @@ class Plan:
             return False
         if row['kind'] not in state.environment.KINDS:
             return content(observed.snapshot, found) == payload
-        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting', completion=self.completion, brew_environment=self.brew_environment, starship=self.starship)[2]
+        expected = state.environment.classify(state.utf8(payload), settings=row['kind'] == 'setting', completion=self.completion, brew_environment=self.brew_environment, starship=self.starship, integrations=self.integrations)[2]
         actual = found['details']['intent']
+        if actual.get('integration_contract') and expected.get('integration_contract'):
+            try:
+                invocation = self._activation_invocation(actual)
+                if expected['variant'] != invocation:
+                    return False
+                path = next(s['path'] for s in observed.snapshot._value['sources'] if s['id'] == found['source'])
+                if tuple(found['details']['span']) not in observed._files[path].get('qualified_integrations', ()):
+                    return False
+                # Sibling generators share these startup routes. Bind their qualified
+                # images and hook lookup to this plan even under independent selection.
+                for name in state.environment.INTEGRATIONS:
+                    proof = observed._providers.get('integration-' + name)
+                    if proof:
+                        self.provider_evidence[name + '-lookup'] = proof['lookup']
+                        self.provider_evidence[name + '-provider'] = proof['installation']
+                for provider, key in [('starship', 'starship-installation'), ('fzf', 'fzf-provider')]:
+                    if key in observed._providers:
+                        self.provider_evidence[provider + '-provider'] = observed._providers[key]
+                for name in self.packages:
+                    if 'absent' in self.provider_evidence.get(name + '-provider', {}):
+                        self.awaiting_packages.add(name)
+                        self.awaiting_install = True
+                if 'starship-shellenv' in observed._providers:
+                    self.provider_evidence['starship-shellenv'] = observed._providers['starship-shellenv']
+                return True
+            except (OSError, ValueError):
+                return False
         if actual.get('starship_contract') and expected.get('starship_contract'):
             try:
-                local = self._starship_invocation(actual).split()[0]
+                local = self._activation_invocation(actual).split()[0]
                 path = next(s['path'] for s in observed.snapshot._value['sources'] if s['id'] == found['source'])
                 config = state.starship.startup_config(observed._files, path, found['details']['span'][0],
                     self._home, bounded=observe._bounded_operations, control_parameter=state.environment.control_parameter,
@@ -921,7 +971,8 @@ class Plan:
                 if intent.get('starship_contract'):
                     requirement = row['details']['starship_config']
                     data, mode, evidence, missing = state.starship.file_observation(
-                        self._home, requirement['path'], state.legacy(), state.environment.PRIVATE, self._ignore_pending)
+                        self._home, requirement['path'], state.legacy(), state.environment.PRIVATE, self._ignore_pending,
+                        qualify_creation=self.config is not None)
                     actual = state.digest(data) if data is not None else None
                     if not self.config:
                         self.provider_evidence['required-starship-config'] = [evidence, missing, actual]
@@ -936,8 +987,12 @@ class Plan:
                     prefix = providers.brew_environment_prefix(facts, self._home)
                     self.provider_evidence['homebrew-environment'] = facts
                     return None, state.environment.brew_environment_block(prefix, intent['guard']).encode()
+                if intent.get('integration_contract'):
+                    _, args = intent['variant'].split(' ', 1)
+                    invocation = self._activation_invocation(dict(intent, variant=row['key'] + ' ' + args))
+                    return None, state.environment.integration_activation(invocation).encode()
                 if intent.get('starship_contract'):
-                    invocation = self._starship_invocation(dict(intent, variant='starship init zsh'))
+                    invocation = self._activation_invocation(dict(intent, variant='starship init zsh'))
                     return None, state.environment.starship_activation(invocation).encode()
                 invocation = providers.executable(intent, self.provider_evidence, self._home)
                 rendered = 'eval "$(' + invocation + ')"'
@@ -948,6 +1003,8 @@ class Plan:
                 return ('tool_missing_prerequisite' if isinstance(exc, FileNotFoundError) or
                         str(exc) == 'tool_missing_prerequisite' else 'tool_observation_prerequisite'), raw
         writes, reads = state.environment.parameter_uses(row['key'], intent)
+        if self._archive._value['schema'] >= 6 and not state.environment.integration_variables(row['key'], intent):
+            return 'dependency_prerequisite', raw
         if any(state.environment.control_parameter(name) for name in writes | reads):
             return 'dependency_prerequisite', raw
         for member in intent.get('members', [dict(declaration=intent)]):
@@ -1061,34 +1118,54 @@ class Plan:
                 key = loads[key]['parent']
         return True
 
-    def _starship_layout_shift(self, observed, activation, source):
-        """Map positions following one archived activation by proving the entire source digest."""
+    def _activation_layout(self, observed, activations, source):
+        """Map only complete, qualified lines. Verify every intervening byte."""
+        layout = self._archive._value.get('activation_layouts', {}).get(source['id'])
         file = observed._files.get(source['path'])
         if not file or file['raw'] is None:
             return None
+        if not layout and file['source'] == source:
+            return []
+        originals = {row['id']: content(self._value, row) for row in activations}
+        slots = layout['slots'] if layout else {r['id']: state.activation_slot(r, originals[r['id']]) for r in activations}
+        restore_source = slots.keys() <= originals.keys()
+        archived = bytearray()
         raw = file['raw']
-        if file['source'] == source:
-            return 0
-        start, end = activation['details']['span']
-        saved = content(self._value, activation) + b'\n'
-        if start > len(raw) or (start and raw[start-1:start] != b'\n') or len(saved) != end - start + 1:
-            return None
-        # Only the absent line or the provider-qualified, PATH-scoped target
-        # spelling can explain a shift. Every other byte must be the archived one.
-        length = len(raw) - source['size'] + len(saved)
-        if length < 0 or start + length > len(raw):
-            return None
-        if length:
-            site = (start, start + length - 1)
-            if site not in file.get('qualified_starship', ()):
+        live = {r['id']: r for r in observed.snapshot._value['items'] if r['source'] == source['id']}
+        shifts, remainder, previous, shift = [], bytearray(), 0, 0
+        for key, slot in sorted(slots.items(), key=lambda pair: pair[1]['span']):
+            start, end = slot['span']
+            offset = start + shift
+            if not previous <= offset <= len(raw) or offset and raw[offset-1:offset] != b'\n':
                 return None
-            intent = next((ir for _, _, ir, span in file['environment'] if tuple(span) == site), None)
-            if not intent or not intent.get('starship_contract') or raw[start:start+length] != (
-                    state.environment.starship_activation(intent['variant']) + '\n').encode():
-                return None
-        if state.digest(raw[:start] + saved + raw[start+length:]) == source['sha256']:
-            return length - len(saved)
-        return None
+            remainder.extend(raw[previous:offset])
+            if restore_source:
+                archived.extend(raw[previous:offset] + originals[key] + b'\n')
+            length = 0
+            if key in live:
+                row = live[key]
+                site = tuple(row['details']['span'])
+                qualified = 'qualified_starship' if row['key'] == 'Starship' else 'qualified_integrations'
+                if (site not in file.get(qualified, ()) or site[0] != offset or raw[site[1]:site[1]+1] != b'\n'
+                        or state.activation_arguments(row) != slot['arguments']):
+                    return None
+                spelling = raw[site[0]:site[1]]
+                if state.digest(spelling) != slot['spelling']:
+                    variant = row['details']['intent']['variant']
+                    render = state.environment.starship_activation if row['key'] == 'Starship' else state.environment.integration_activation
+                    if not variant.startswith('/') or spelling != render(variant).encode():
+                        return None
+                length = site[1] + 1 - offset
+            previous = offset + length
+            delta = length - (end + 1 - start)
+            shifts.append((end + 1, delta))
+            shift += delta
+        remainder.extend(raw[previous:])
+        if len(raw) != source['size'] + shift or layout and state.digest(remainder) != layout['remainder']:
+            return None
+        if restore_source and state.digest(archived + raw[previous:]) != source['sha256']:
+            return None
+        return shifts
 
     def _unchanged_environment_placement(self, row, found, file, opaque, loads, original, equivalent_site=False):
         """Compare bounded surrounding statements only for an existing declaration."""
@@ -1216,8 +1293,8 @@ class Plan:
             # Settings already qualified every active span and projected insertion
             # through setting_issue. Keep shared dependency and binding checks below.
             opaque = set() if row['kind'] == 'setting' else self._opaque_statements(file)
-            if row['details'].get('intent', {}).get('starship_contract'):
-                # The Starship route check separately validates these exact
+            if row['id'].startswith(state.environment.ACTIVATION_IDS):
+                # The provider route check separately validates these exact
                 # sites, including the absence of builtin/lookup shadows.
                 opaque = {site for site in opaque if site not in file.get('starship_brew', {}) and
                           file['raw'][slice(*site)] != b'setopt interactivecomments'}
@@ -1239,6 +1316,9 @@ class Plan:
         if row['kind'] not in state.environment.KINDS:
             return None
         if row['kind'] == 'initializer':
+            if (adding and row['details']['intent'].get('integration_contract') and
+                    tuple(found['details']['span']) not in observed._files[owner].get('recovery_integrations', ())):
+                return 'tool_observation_prerequisite'
             family = row['key']
             if row['details']['intent'].get('environment_contract'):
                 if any(set(observed._files[path]['names'] + observed._files[path]['alias_names']) &
@@ -1294,7 +1374,7 @@ class Plan:
                                         return 'tool_observation_prerequisite'
                             except (OSError, ValueError):
                                 return 'tool_observation_prerequisite'
-            controls = {'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'Homebrew': ('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME'), 'pyenv': ('PYENV_',),
+            controls = {'fzf': ('FZF_',), 'zoxide': ('_ZO_', 'FZF_'), 'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'Homebrew': ('HOMEBREW_', 'PATH_HELPER_', 'XDG_CONFIG_HOME'), 'pyenv': ('PYENV_',),
                         'mise': ('MISE_',), 'fnm': ('FNM_',), 'direnv': ('DIRENV_',), 'asdf': ('ASDF_',),
                         'Cargo': ('CARGO_', 'RUSTUP_'), 'nvm': ('NVM_',)}[family]
             conventional = {'PYENV_ROOT': '/.pyenv', 'ASDF_DIR': '/.asdf', 'ASDF_DATA_DIR': '/.asdf',
@@ -1310,6 +1390,8 @@ class Plan:
                         if key in outputs and (declaration.get('form') in ('integer', 'readonly') or
                                                set(declaration.get('flags', '')) & set('riAa')):
                             return 'dependency_prerequisite'
+                        if family in state.environment.INTEGRATIONS and state.environment.integration_variables(key, declaration):
+                            continue
                         if (family == 'Starship' and key in ('STARSHIP_CONFIG', 'XDG_CONFIG_HOME') or
                                 not key.startswith(controls)) or (family == 'nvm' and key == 'NVM_DIR'):
                             continue
@@ -1366,6 +1448,8 @@ class Plan:
         required.difference_update(('HOME', 'PATH', 'path'))
         if row['details']['intent'].get('starship_contract') and row['details']['starship_config']['path'] == state.starship.DEFAULT:
             required.discard('STARSHIP_CONFIG')
+        if row['details']['intent'].get('integration_contract'):
+            required.difference_update(state.environment.FZF_OPTIONS | state.environment.FZF_WIDGET_SWITCHES | state.environment.ZO_SWITCHES | {'_ZO_MAXAGE', 'setting:COMPLETION_INIT'})
         if row['details']['intent'].get('environment_contract'):
             required.difference_update(('fpath', 'MANPATH', 'INFOPATH'))
         for visit in found['loads']:
@@ -1411,7 +1495,7 @@ class Plan:
                 # A changed binding must not redirect an existing source or
                 # provider lookup that was never authorized for this Restore.
                 lookup = {'PATH', 'path'} | uses
-                prefixes = {'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'asdf': ('ASDF_',), 'Homebrew': ('HOMEBREW_',), 'pyenv': ('PYENV_',),
+                prefixes = {'fzf': ('FZF_',), 'zoxide': ('_ZO_', 'FZF_'), 'Starship': ('STARSHIP_', 'XDG_CONFIG_HOME'), 'asdf': ('ASDF_',), 'Homebrew': ('HOMEBREW_',), 'pyenv': ('PYENV_',),
                             'nvm': ('NVM_',), 'fnm': ('FNM_',), 'mise': ('MISE_',),
                             'direnv': ('DIRENV_',), 'Cargo': ('CARGO_', 'RUSTUP_')}
                 lookup.update(name for name in writes if name.startswith(prefixes[other['key']]))
@@ -1629,7 +1713,7 @@ class Plan:
                 with sources.parent(home, path) as (fd, name, check):
                     sources.swap_supported(fd)
                     try:
-                        current, _, _ = sources.mutable_file(fd, name, limit=state.MAX_SOURCE, tracked=True)
+                        current, _, _ = sources.publication_source(fd, name, limit=state.MAX_SOURCE, tracked=True)
                     except FileNotFoundError:
                         current = b''
                     if current != original:
@@ -1763,7 +1847,7 @@ class Plan:
                 with sources.parent(home, path) as (fd, name, check):
                     sources.swap_supported(fd)
                     try:
-                        current, _, _ = sources.mutable_file(fd, name, limit=state.MAX_SOURCE, tracked=True)
+                        current, _, _ = sources.publication_source(fd, name, limit=state.MAX_SOURCE, tracked=True)
                     except FileNotFoundError:
                         current = b''
                     if current != (previous['raw'] or b''):
@@ -1786,18 +1870,18 @@ def plan(value, home, **options):
     return Plan(value, home, **options)
 
 
-def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(), install_observation=None, starship_package=False, item_state=None):
+def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(), install_observation=None, starship_package=False, packages=(), item_state=None):
     def recheck(*, helper=helper, ignore_pending=()):
         observed = plan(value, home, helper=helper, cancelled=cancelled, ignore_pending=ignore_pending,
-                        starship_package=starship_package)
+                        starship_package=starship_package, packages=packages)
         if observed.awaiting_install:
             raise base.Invalid('tool_missing_prerequisite')
         if install_observation is not None and observed.install_observation is not None:
-            providers.verified_starship_install(item_state)
+            providers.verified_install(item_state, observed.packages)
         return observed
     current = recheck()
     if install_observation is not None:
-        if not starship_package or current.install_observation != install_observation:
+        if not current.packages or current.install_observation != install_observation:
             raise base.Invalid('target_changed')
     elif expected is not None and current.evidence != expected:
         raise base.Invalid('target_changed')
@@ -1808,8 +1892,8 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         raise base.Invalid('target_conflict')
     required = {r['id'].removeprefix('shell-script:') for r, status, _ in current.rows
                 if r['kind'] == 'script' and status == 'missing'}
-    activation = {r['id'] for r, status, _ in current.rows if (status == 'missing' or status == 'matching' and (install_observation is not None or r['id'] in current.pending_dependencies)) and
-                  r['details'].get('intent', {}).get('starship_contract')}
+    activation = {r['id'] for r, status, _ in current.rows if (status == 'missing' or status == 'matching' and (install_observation is not None and r['key'].lower() in current.packages or r['id'] in current.pending_dependencies)) and
+                  r['id'].startswith(state.environment.ACTIVATION_IDS)}
     if set(activation_approvals) != activation:
         raise base.Invalid('starship_consent_required')
     if set(approvals) != required:
@@ -1852,7 +1936,7 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
             def validate_sources(ignore_pending=()):
                 fresh_sources = observe.observe(home, current.helper, cancelled=cancelled,
                     _ignore_pending=ignore_pending, aliases=True, independent=True, _additional_sources=(MANAGED_PATH,),
-                    environment=current.environment, settings=current.settings, completion=current.completion, brew_capability=current.brew_capability, brew_environment=current.brew_environment, starship=current.starship)
+                    environment=current.environment, settings=current.settings, completion=current.completion, brew_capability=current.brew_capability, brew_environment=current.brew_environment, starship=current.starship, integrations=current.integrations)
                 if fresh_sources._inputs != current.observed._inputs:
                     raise base.Invalid('target_changed')
             scripts_changed = state.legacy().publish(current.scripts, home,
@@ -1870,7 +1954,7 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         for path in (list(current.writes) if current.environment else sorted(current.writes)):
             if path not in current.writes:
                 raise base.Invalid('target_changed')
-            if any(r['id'].startswith('shell-starship-init:') and status == 'missing' and r['id'] not in activation
+            if any(r['id'].startswith(state.environment.ACTIVATION_IDS) and status == 'missing' and r['id'] not in activation
                    for r, status, _ in current.rows):
                 raise base.Invalid('starship_consent_required')
             candidate, wanted = current.writes[path], current.evidence
@@ -1885,7 +1969,7 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
                 after_write = observe.project_appends(home, current.helper, current.observed, {path: candidate},
                     current._check, (MANAGED_PATH,), environment=True, settings=current.settings,
                     completion=current.completion, brew_capability=current.brew_capability,
-                    brew_environment=current.brew_environment, starship=True)
+                    brew_environment=current.brew_environment, starship=True, integrations=current.integrations)
             sources.publish_content(home, path, candidate, validate, limit=state.MAX_SOURCE, tracked=True,
                                     insertions=current.insertions.get(path))
             changed = True
@@ -1915,8 +1999,7 @@ def main():
         print('function_definition')
         return 0
     if command in ('inspect', 'compare'):
-        result = plan(value, os.environ['HOME'], starship_package=command == 'inspect' and
-                      os.environ.get('MACSEED_PREVIEW_STARSHIP_PACKAGE') == 'true')
+        result = plan(value, os.environ['HOME'], packages=os.environ.get('MACSEED_PREVIEW_INTEGRATION_PACKAGES', '').split() if command == 'inspect' else ())
         for item, status, reason in result.report_rows(compare=command == 'compare'):
             print(item['id'], status, reason, sep='\t')
         print('scope', result.coverage, 'activation_unknown' if result.coverage == 'information' else 'source_prerequisite', sep='\t')
@@ -1927,7 +2010,7 @@ def main():
                               approvals=json.loads(os.environ.get('MACSEED_SHELL_SCRIPT_APPROVALS', '[]')),
                               activation_approvals=json.loads(os.environ.get('MACSEED_SHELL_STARSHIP_APPROVALS', '[]')),
                               install_observation=os.environ.get('MACSEED_STARSHIP_INSTALL_OBSERVATION'),
-                              starship_package=os.environ.get('MACSEED_SHELL_STARSHIP_PACKAGE') == 'true',
+                              packages=os.environ.get('MACSEED_SHELL_INTEGRATION_PACKAGES', '').split(),
                               item_state=os.environ.get('MACSEED_ITEM_STATE_DIR'))
             print('changed' if changed else 'matching')
             return 0

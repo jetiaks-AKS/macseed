@@ -30,16 +30,17 @@ RUSTUP = {
 # Historical exact-eval recipes require evidence for the program they will run.
 # New declarative environment and directory contracts never consult this table.
 BREW_OS = (('utils/os.sh', 'c83eacf7b72cfffac02b87973622bb5b66f6d6ca6e9d80d27b922e5dc0318fa6'),)
+BREW_PARENT_SHELLENV = '04e6506a4649dfb1ac6c6576a8fbdf086cc6136b8da8b3c2078b02e207792ef8'
 BREW_RELEASES = {
     ('8a25c9c7911374cec315b223c4fddbba6843b49f688a4f3b085567a677d368bc',
      '206042147db08a4815f03944df148c3671db36f2919426cedadb555d3a465c3c',
      '4725adb705296bde080c222cf12fbaae03593114edce2b699140ba3b05675a3e'): ((), False),  # 5.0.0
     ('c9a27029eb72dab04f4595041f7670bb03b4cb467297abba817883afb23e0bf3',
      'e4ffb52d887309fb53737d4080b705615ee603556542f60663229070f171431e',
-     '04e6506a4649dfb1ac6c6576a8fbdf086cc6136b8da8b3c2078b02e207792ef8'): (BREW_OS, True),  # 7.0.11
+     BREW_PARENT_SHELLENV): (BREW_OS, True),  # 7.0.11
     ('c9a27029eb72dab04f4595041f7670bb03b4cb467297abba817883afb23e0bf3',
      'c449628d32f7a5e3442057b82c6472ecc596f7623be1619fb0eb2de9202bd26d',
-     '04e6506a4649dfb1ac6c6576a8fbdf086cc6136b8da8b3c2078b02e207792ef8'): (BREW_OS, False),  # 7.0.15
+     BREW_PARENT_SHELLENV): (BREW_OS, False),  # 7.0.15
 }
 # Digests of uncompressed macOS executables from the official jdx/mise
 # release assets for v2025.11.7 and v2026.11.10.
@@ -281,12 +282,13 @@ def brew_completions(directory, evidence):
     if os.path.lexists(str(site) + '.zwc'):
         raise Unqualified('compiled_completion_directory')
     before = site.stat()
-    total = 0
+    total, names = 0, []
     with os.scandir(site) as entries:
         for index, entry in enumerate(entries):
             if index >= 1024:
                 raise Unqualified('completion_resource_limit')
             name = entry.name
+            names.append(name)
             if name.removesuffix('.zwc') in ('compinit', 'compaudit', 'compdump', 'compinstall') or (
                     name.startswith('_') and name.endswith('.zwc')):
                 raise Unqualified('completion_prerequisite')
@@ -334,7 +336,40 @@ def brew_completions(directory, evidence):
     if before.st_ctime_ns != site.lstat().st_ctime_ns or os.path.lexists(str(site) + '.zwc'):
         raise Unqualified('completion_prerequisite')
     evidence[str(site)].append(before.st_ctime_ns)
+    evidence['completion_entries'] = sorted(names)
     return str(prefix)
+
+
+def install_inputs(value, packages):
+    """Project only a newly installed formula's checked completion link out of the transition."""
+    if not isinstance(value, dict):
+        return value
+    if 'completion_entries' not in value:
+        return {key: install_inputs(data, packages) for key, data in value.items()}
+    site = next(Path(key) for key in value if key.endswith('/share/zsh/site-functions/_brew')).parent
+    prefix = site.parents[2]
+    result = dict(value)
+    names = set(value['completion_entries'])
+    # The directory also changes time when the selected formula links its completion.
+    # Retain identity, access policy, all other names, and their independently checked contents.
+    result[str(site)] = value[str(site)][:-1]
+    for name in packages:
+        link = site / ('_' + name)
+        stamp = value.get(str(link))
+        if not stamp or len(stamp) != 4 or not isinstance(stamp[-1], str):
+            continue
+        target = stamp[-1]
+        if not re.fullmatch(r'\.\./\.\./\.\./Cellar/' + re.escape(name) +
+                r'/[A-Za-z0-9][A-Za-z0-9.+_-]*/share/zsh/site-functions/' + re.escape(link.name), target):
+            continue
+        names.remove(link.name)
+        del result[str(link)]
+        path = prefix / target.removeprefix('../../../')
+        while path != prefix / 'Cellar':
+            result.pop(str(path), None)
+            path = path.parent
+    result['completion_entries'] = sorted(names)
+    return result
 
 
 def brew_environment_prefix(evidence, home):
@@ -364,33 +399,241 @@ def starship_absent(directory, home, evidence):
     return False
 
 
-def starship_shellenv_bin(intent, evidence, home):
+def activation_executable(intent, evidence, home, packages, layout, *, chooser=False):
+    """Only a selected absent formula may use a prospective stable bin slot."""
+    name = intent['provider'].lower()
+    token, args = intent['variant'].split(' ', 1)
+    if name in packages:
+        prefix = starship_slot(layout)
+        slot = prefix / 'bin' / name
+        if not os.path.lexists(slot):
+            if os.path.lexists(prefix / 'Cellar' / name) or token not in (name, str(slot)):
+                raise Unqualified('tool_observation_prerequisite')
+            evidence['absent'] = str(slot)
+            return str(slot) + ' ' + args
+    return executable(intent, evidence, home, chooser=chooser)
+
+
+# External commands used by the standard fzf Zsh widgets and completions.
+# Optional mawk is probed by the provider. A foreign executable in that slot
+# can run even before a widget displays its result.
+FZF_HELPERS = frozenset('cat awk mawk sed tr sort rm mkfifo mktemp ps cut head tail find grep tput perl dirname'.split())
+SYSTEM_BINS = ('/usr/bin', '/bin', '/usr/sbin', '/sbin')
+
+
+def _lookup_directory(path, evidence):
+    """Bind the physical directories and at most twelve symlinks of a PATH entry."""
+    directory = Path('/')
+    _stamp(directory, evidence, directory=True)
+    parts = list(reversed(path.parts[1:]))
+    links = 0
+    while parts:
+        part = parts.pop()
+        if part == '..':
+            directory = directory.parent
+            continue
+        child = directory / part
+        info = child.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            _stamp(child, evidence, directory=True)
+            directory = child
+            continue
+        links += 1
+        if links > 12 or info.st_uid not in (0, os.getuid()):
+            raise Unqualified('tool_observation_prerequisite')
+        target = os.readlink(child)
+        identity = [info.st_dev, info.st_ino, info.st_ctime_ns, target]
+        if evidence.setdefault(str(child), identity) != identity:
+            raise Unqualified('tool_observation_prerequisite')
+        route = Path(target)
+        if route.is_absolute():
+            directory = Path('/')
+            parts.extend(reversed(route.parts[1:]))
+        else:
+            parts.extend(reversed(route.parts))
+
+
+def prefix_command_present(names, entries, evidence):
+    for entry in dict.fromkeys([*(d for d in entries if d is not None), *SYSTEM_BINS]):
+        directory = Path(entry)
+        if not directory.is_absolute() or '..' in directory.parts:
+            raise Unqualified('tool_observation_prerequisite')
+        try:
+            _lookup_directory(directory, evidence)
+        except FileNotFoundError:
+            evidence['absent-directory:' + entry] = 'absent'
+            continue
+        for name in names:
+            candidate = directory / name
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                evidence[str(candidate)] = 'absent'
+                continue
+            if stat.S_ISLNK(info.st_mode) or info.st_mode & 0o111:
+                return True
+            _stamp(candidate, evidence)
+    return False
+
+
+def widget_switches_supported(version, names):
+    if version is None:
+        # Prospective formula installations are checked again before publication.
+        return True
+    minimum = (0, 66, 0) if 'FZF_CTRL_R_COMMAND' in names else (0, 48, 1)
+    return not names or tuple(map(int, version.split('.'))) >= minimum
+
+
+def chooser_capability(facts):
+    version = facts.get('formula-version:fzf')
+    return version is not None and tuple(map(int, version.split('.'))) >= (0, 51, 0)
+
+
+def hook_lookup(entries, executable, home, name, evidence, *, packages, companions):
+    """Check first hits on the effective route, including the later interactive finder."""
+    if len(entries) > 128:
+        raise Unqualified('tool_observation_prerequisite')
+    wanted = {name}
+    if name == 'fzf':
+        wanted.update(FZF_HELPERS)
+    else:
+        wanted.add('fzf')
+    # None denotes the unknown inherited tail. System tools below establish
+    # local availability only. A future Terminal may inherit different first hits.
+    inherited = None in entries
+    unknown_before = False
+    bound = False
+    for entry in dict.fromkeys(entries):
+        if not wanted:
+            break
+        if entry is None:
+            unknown_before = True
+            continue
+        directory = Path(entry)
+        if not directory.is_absolute() or '..' in directory.parts:
+            raise Unqualified('tool_observation_prerequisite')
+        try:
+            _lookup_directory(directory, evidence)
+        except FileNotFoundError:
+            evidence['absent-directory:' + str(directory)] = 'absent'
+            continue
+        for command in sorted(wanted):
+            candidate = directory / command
+            if command == name and str(candidate) == executable:
+                # The caller binds the installed image or the preceding install action.
+                bound = not unknown_before
+                wanted.remove(command)
+                continue
+            if name == 'zoxide' and command == 'fzf' and 'fzf' in packages and directory == Path(executable).parent:
+                facts = {}
+                activation_executable(dict(provider='fzf', variant=str(candidate) + ' --zsh'), facts, home, packages, {}, chooser=True)
+                if 'absent' not in facts and not chooser_capability(facts):
+                    evidence['chooser'] = 'unsupported'
+                companions['fzf-provider'] = facts
+                wanted.remove(command)
+                continue
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                evidence[str(candidate)] = 'absent'
+                continue
+            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o111:
+                _stamp(candidate, evidence)
+                continue
+            if name == 'zoxide' and command == 'fzf':
+                facts = {}
+                qualified = activation_executable(dict(provider='fzf', variant=str(candidate) + ' --zsh'), facts, home, (), {}, chooser=True)
+                if qualified.split()[0] != str(candidate):
+                    raise Unqualified('tool_observation_prerequisite')
+                if 'absent' not in facts and not chooser_capability(facts):
+                    evidence['chooser'] = 'unsupported'
+                companions['fzf-provider'] = facts
+            elif command in FZF_HELPERS and entry in SYSTEM_BINS and stat.S_ISREG(info.st_mode):
+                _stamp(candidate, evidence, executable=True)
+            else:
+                raise Unqualified('tool_observation_prerequisite')
+            wanted.remove(command)
+    if inherited:
+        if name == 'fzf':
+            for helper in sorted(wanted & FZF_HELPERS - {'mawk', 'perl'}):
+                for system in SYSTEM_BINS:
+                    path = Path(system) / helper
+                    if path.exists():
+                        _stamp(path, evidence, executable=True)
+                        break
+                else:
+                    raise Unqualified('tool_observation_prerequisite')
+        return bound
+    if name in wanted or name == 'fzf' and wanted - {'mawk', 'perl'}:
+        raise Unqualified('tool_observation_prerequisite')
+    return bound
+
+
+def starship_shellenv_bin(intent, evidence, home, *, integrations=False):
     """Prove the leading directory of an already present Zsh declaration."""
     prefix = Path(brew_environment_prefix(evidence, home))
     token, arguments = intent['variant'].split(' ', 1)
     if intent['guard'] or token != str(prefix / 'bin/brew'):
         raise Unqualified('tool_observation_prerequisite')
     if arguments != 'environment-v1':
-        if arguments != 'shellenv zsh':
+        implicit = integrations and intent.get('environment_contract') == 1 and arguments == 'shellenv'
+        if not implicit and arguments != 'shellenv zsh':
             raise Unqualified('tool_observation_prerequisite')
         # A layout can supply our own assignments. Binding the behavior of an
         # existing eval requires the separate reviewed executable contract.
-        executable(intent, evidence, home)
+        invocation = executable(intent, evidence, home)
         repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
         command = repo / 'Library/Homebrew/cmd/shellenv.sh'
         shellenv = _bytes(command, {}, 131072)
         if hashlib.sha256(shellenv).hexdigest() != evidence[str(command)][-1] or b'path_helper' in shellenv:
             raise Unqualified('tool_observation_prerequisite')
+        if implicit:
+            # This emitter inspects the foreground caller (zsh or -zsh).
+            # If the two bins already lead, its early return preserves them.
+            config = os.environ.get('XDG_CONFIG_HOME') or os.environ.get('HOMEBREW_XDG_CONFIG_HOME')
+            # A linked launcher invokes bare readlink before resetting PATH.
+            if (invocation.split()[0] != token or evidence[str(command)][-1] != BREW_PARENT_SHELLENV or
+                    os.environ.get('HOMEBREW_BREW_FILE') and os.environ.get('HOMEBREW_PATH') or
+                    config and config != str(Path(home) / '.config')):
+                raise Unqualified('tool_observation_prerequisite')
+            _apple_command(Path('/bin/ps'), evidence, 'com.apple.ps')
+            # Check the same child-to-parent query. A sandbox can deny it even
+            # for a signed ps. Never use Core's SHELL as a fallback proof.
+            try:
+                observed = subprocess.run(['/bin/ps', '-p', str(os.getpid()), '-c', '-o', 'comm='],
+                    stdin=subprocess.DEVNULL, capture_output=True, env={'PATH': '/usr/bin:/bin'}, timeout=5)
+            except subprocess.TimeoutExpired:
+                raise Unqualified('tool_observation_prerequisite') from None
+            if observed.returncode or not observed.stdout.strip():
+                raise Unqualified('tool_observation_prerequisite')
     site = prefix / 'share/zsh/site-functions'
     # brew_environment_prefix bound the directory and its completion entries.
     # An additional plain function or compiled wordcode can shadow hook helpers.
+    check_hook_site(site, evidence)
+    return str(prefix / 'bin')
+
+
+def shadows_integration_autoload(name):
+    name = name.casefold()
+    return name in ('add-zle-hook-widget', '_cd', '_files') or name.startswith(('_fzf', '_zoxide_'))
+
+
+def check_hook_site(site, evidence, *, integration=False):
     with os.scandir(site) as entries:
-        if any(index >= 1024 or entry.name.casefold() == 'add-zsh-hook' or entry.name.casefold().endswith('.zwc')
+        if any(index >= 1024 or entry.name.casefold() == 'add-zsh-hook' or
+               integration and shadows_integration_autoload(entry.name) or entry.name.casefold().endswith('.zwc')
                for index, entry in enumerate(entries)):
             raise Unqualified('tool_observation_prerequisite')
     if site.stat().st_ctime_ns != evidence[str(site)][-1]:
         raise Unqualified('tool_observation_prerequisite')
-    return str(prefix / 'bin')
+
+
+def _apple_command(path, evidence, identifier):
+    for component in (*reversed(path.parents), path):
+        info = _stamp(component, evidence, directory=component != path, executable=component == path)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise Unqualified('tool_observation_prerequisite')
+    _verify_code(path, info, ('-R', f'=anchor apple and identifier "{identifier}"'))
 
 
 def _installation(prefix, evidence):
@@ -408,12 +651,7 @@ def _installation(prefix, evidence):
     if needs_id:
         # The authenticated launcher resets PATH with /usr/bin first and uses
         # env -i /bin/bash -p before this dispatcher's group check.
-        identity = Path('/usr/bin/id')
-        for component in (*reversed(identity.parents), identity):
-            info = _stamp(component, evidence, directory=component != identity, executable=component == identity)
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                raise Unqualified('tool_observation_prerequisite')
-        _verify_code(identity, info, ('-R', '=anchor apple and identifier "com.apple.id"'))
+        _apple_command(Path('/usr/bin/id'), evidence, 'com.apple.id')
     return brew
 
 
@@ -490,7 +728,18 @@ def _pyenv(root, home, evidence):
         raise Unqualified('tool_observation_prerequisite')
 
 
-def _formula(prefix, name, evidence, home):
+def integration_version(name, source, keg, *, chooser=False):
+    versions = source.get('versions')
+    version = versions.get('stable') if isinstance(versions, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r'(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}', version):
+        raise Unqualified('tool_observation_prerequisite')
+    minimum = (0, 48, 0) if name == 'fzf' else (0, 9, 0)
+    if (not chooser and tuple(map(int, version.split('.'))) < minimum) or not re.fullmatch(re.escape(version) + r'(?:_[0-9]+)?', keg):
+        raise Unqualified('tool_observation_prerequisite')
+    return version
+
+
+def _formula(prefix, name, evidence, home, *, chooser=False):
     link = prefix / 'bin' / name
     real = link
     for _ in range(12):
@@ -524,16 +773,18 @@ def _formula(prefix, name, evidence, home):
             data['source'].get('tap') != 'homebrew/core' or arch is None or data.get('arch') != arch or
             data.get('poured_from_bottle') is not True):
         raise Unqualified('tool_observation_prerequisite')
+    if name in ('fzf', 'zoxide'):
+        evidence['formula-version:' + name] = integration_version(name, data['source'], relative.parts[0], chooser=chooser)
     if name == 'pyenv':
         if real.parent.name != 'libexec':
             raise Unqualified('tool_observation_prerequisite')
         _pyenv(real.parent.parent, home, evidence)
         return link
-    if name == 'starship':
+    if name in ('starship', 'fzf', 'zoxide'):
         # The target-local provider is the trust principal for this one recipe.
         # Its digest binds Preview to Execute, independently of release number.
-        if (relative.parts[1:] != ('bin', 'starship') or real != link.resolve(strict=True)
-                or link.readlink() != Path('../Cellar/starship') / relative):
+        if (relative.parts[1:] != ('bin', name) or real != link.resolve(strict=True)
+                or link.readlink() != Path('../Cellar') / name / relative):
             raise Unqualified('tool_observation_prerequisite')
         info = _native_binary(real, evidence, allowed=None)
     else:
@@ -556,7 +807,7 @@ def _verify_code(real, info, requirements=()):
             raise Unqualified('tool_observation_prerequisite')
 
 
-def verified_starship_install(directory):
+def verified_install(directory, packages):
     """Require the Applications executor's same-operation identity and post-Verify ledger."""
     if not directory:
         raise Unqualified('tool_observation_prerequisite')
@@ -568,9 +819,10 @@ def verified_starship_install(directory):
         identities, failed = read('item-identities.json'), read('failed-items.json')
         if not isinstance(identities, dict) or not isinstance(failed, list):
             raise Unqualified('tool_observation_prerequisite')
-        canonical = identities.get('formula:starship')
-        if canonical not in ('formula:starship', 'formula:homebrew/core/starship') or canonical in failed:
-            raise Unqualified('tool_observation_prerequisite')
+        for package in packages:
+            canonical = identities.get('formula:' + package)
+            if canonical not in ('formula:' + package, 'formula:homebrew/core/' + package) or canonical in failed:
+                raise Unqualified('tool_observation_prerequisite')
         recheck()
 
 
@@ -592,7 +844,7 @@ def starship_slot(evidence):
     return slots[0]
 
 
-def executable(intent, evidence, home=None):
+def executable(intent, evidence, home=None, *, chooser=False):
     """Return a fixed absolute invocation bound independently to the target."""
     variant = intent['variant']
     token, args = variant.split(' ', 1)
@@ -607,8 +859,8 @@ def executable(intent, evidence, home=None):
         standalone = True
     for prefix in _prefixes(evidence):
         try:
-            if name == 'starship':
-                if args != 'init zsh':
+            if name in ('starship', 'fzf', 'zoxide'):
+                if name == 'starship' and args != 'init zsh':
                     raise Unqualified('tool_observation_prerequisite')
                 brew_layout(prefix, evidence)
             elif name == 'brew':
@@ -630,7 +882,7 @@ def executable(intent, evidence, home=None):
                 _without_brew_overrides(prefix, home, evidence)
                 target = brew
             else:
-                target = _formula(prefix, name, evidence, home)
+                target = _formula(prefix, name, evidence, home, chooser=chooser)
             candidates.append(target)
         except FileNotFoundError:
             if os.path.lexists(prefix / 'bin' / name):

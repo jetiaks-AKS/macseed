@@ -43,6 +43,7 @@ class CoreInterfaceTests(unittest.TestCase):
                 "shell_script_transfer": {"version": 5, "policy": "opaque-file-v5", "legacy_policies": ["opaque-file-v4"], "inspection": "capture_script_inspect", "max_files": 128, "max_file_bytes": 1048576, "max_content_bytes": 16777216, "max_manifest_bytes": 262144, "request_manifest": "shell-scripts-request.json"},
                 "secure_check": {"version": 1, "inventory": "secure_check_inventory", "compare": "secure_check_compare", "selection_version": 2, "max_items": 32, "read_only": True},
                 "shell_environment_capture": {"version": 2, "restore_supported": True, "explicit_plaintext": True},
+                "shell_integrations": {"version": 1, "required_feature": {"shell-integrations": 1}, "restore_supported": True},
                 "starship": {"version": 1, "required_feature": {"starship": 1}, "explicit_activation": True, "restore_supported": True},
                 "homebrew_environment": {"version": 1, "required_feature": {"homebrew-environment": 1}, "restore_supported": True},
                 "shell_completion": {"version": 1, "required_feature": {"shell-state": 4}, "restore_supported": True},
@@ -72,6 +73,8 @@ class CoreInterfaceTests(unittest.TestCase):
             (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"homebrew_environment":true}}', "invalid_request"),
             (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"shell_environment":true,"homebrew_environment":false}}', "invalid_request"),
             (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"starship":true}}', "invalid_request"),
+            (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"shell_integrations":true}}', "invalid_request"),
+            (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"shell_environment":true,"shell_integrations":false}}', "invalid_request"),
             (b'{"protocol_version":1,"operation_id":"id","operation":"capture_prepare","parameters":{"selection":null,"starship_activation_ids":[]}}', "invalid_request"),
         )
         for payload, code in cases:

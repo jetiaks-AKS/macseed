@@ -36,7 +36,7 @@ def parser(root):
 
 
 class Observation:
-    def __init__(self, root, *, environment=False, settings=False, completion=False, brew_environment=False, starship=False):
+    def __init__(self, root, *, environment=False, settings=False, completion=False, brew_environment=False, starship=False, integrations=False):
         self.snapshot = None
         self.binding = None
         self._source_paths = ()
@@ -45,7 +45,7 @@ class Observation:
         self.public = dict(status='unavailable', codes=[], restore_supported=True)
         try:
             helper = parser(root)
-            result = observe.observe(os.environ['HOME'], helper, aliases=True, independent=True, environment=environment, settings=settings, completion=completion, brew_environment=brew_environment, starship=starship)
+            result = observe.observe(os.environ['HOME'], helper, aliases=True, independent=True, environment=environment, settings=settings, completion=completion, brew_environment=brew_environment, starship=starship, integrations=integrations)
             self.public.update(status='observed' if any(r['kind'] in ('alias', 'function') for r in result.snapshot._value['items']) or not result.codes else 'unsupported',
                                codes=list(result.codes), uncertainties=list(result.uncertainties))
             loaded = {row['source'] for row in result._loads}
@@ -99,9 +99,10 @@ class Observation:
                         if reason:
                             self._excluded.add(row['id'])
                             excluded.add('unqualified_completion' if row['details']['intent']['group'] == 'completion' else 'unqualified_setting')
-                    elif row['details'].get('intent', {}).get('starship_contract'):
+                    elif row['id'].startswith(state.environment.ACTIVATION_IDS):
                         origin = next(r['path'] for r in result.snapshot._value['sources'] if r['id'] == row['source'])
-                        if tuple(row['details']['span']) not in result._files[origin].get('qualified_starship', ()):
+                        qualified = 'qualified_starship' if row['key'] == 'Starship' else 'qualified_integrations'
+                        if tuple(row['details']['span']) not in result._files[origin].get(qualified, ()):
                             self._excluded.add(row['id'])
                             excluded.add('tool_observation_prerequisite')
                     elif row['kind'] == 'initializer' and row['details']['intent'].get('environment_contract'):

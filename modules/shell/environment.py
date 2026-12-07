@@ -384,12 +384,108 @@ def starship_activation(invocation):
     return 'eval "$(PATH=' + directory + ' ' + invocation + ')"'
 
 
-def classify(text, *, settings=False, completion=False, brew_environment=False, starship=False):
+INTEGRATIONS = ('fzf', 'zoxide')
+ACTIVATION_IDS = ('shell-starship-init:', 'shell-fzf-init:', 'shell-zoxide-init:')
+FZF_OPTIONS = {'FZF_DEFAULT_OPTS', 'FZF_CTRL_T_OPTS', 'FZF_CTRL_R_OPTS', 'FZF_ALT_C_OPTS', 'FZF_COMPLETION_OPTS', '_ZO_FZF_OPTS'}
+FZF_WIDGET_SWITCHES = {'FZF_CTRL_T_COMMAND', 'FZF_CTRL_R_COMMAND', 'FZF_ALT_C_COMMAND'}
+# Zsh reserved words, builtins and hook names cannot become navigation commands.
+ZO_RESERVED = frozenset("""alias autoload bg bindkey break builtin bye chdir command continue coproc declare
+dirs disable disown do done echo echotc echoti elif else emulate enable end esac eval exec exit export
+false fc fg fi float for foreach function functions getln getopts hash history if in integer jobs kill let
+limit local log logout nocorrect noglob popd print printf private pushd pushln pwd r read readonly rehash repeat
+return sched select set setopt shift source suspend test then time times trap true ttyctl type typeset
+ulimit umask unalias unfunction unhash unlimit unset unsetopt until vared wait whence where which while
+always case precmd preexec chpwd periodic zshexit zshaddhistory zsh_directory_name fzf zoxide starship""".split())
+ZO_SWITCHES = {'_ZO_ECHO', '_ZO_RESOLVE_SYMLINKS', '_ZO_DOCTOR'}
+FZF_BIND = r'(?:ctrl-[a-z]|alt-[a-z]|tab|shift-tab|enter|esc):(?:up|down|accept|abort|toggle|toggle-sort|clear-query|first|last|page-up|page-down)'
+
+
+def integration_setting(name, value):
+    if name in FZF_WIDGET_SWITCHES:
+        return value == ''
+    if name in ZO_SWITCHES:
+        return value in ('0', '1')
+    if name == '_ZO_MAXAGE':
+        return re.fullmatch(r'[1-9][0-9]{0,7}', value) is not None
+    if name not in FZF_OPTIONS:
+        return False
+    if not re.fullmatch(r'[A-Za-z0-9,#:%= -]*', value):
+        return False
+    options = iter(value.split())
+    for opt in options:
+        if opt in ('--reverse', '--exact', '--extended', '--multi', '--no-sort', '--cycle', '--border',
+                   '--no-mouse', '--ansi', '--ignore-case', '--smart-case'):
+            continue
+        if opt in ('--height', '--layout', '--scheme', '--info', '--bind', '--color'):
+            opt += '=' + next(options, '')
+        color = r'(?:fg|bg|hl|info|prompt|pointer|marker|header|border):(?:#[0-9a-fA-F]{6}|25[0-5]|2[0-4][0-9]|1[0-9]{2}|[0-9]{1,2})'
+        if not re.fullmatch(r'--(?:height=(?:100|[1-9][0-9]?)%?|layout=(?:default|reverse|reverse-list)|'
+                r'border=(?:rounded|sharp|none)|scheme=(?:default|path|history)|info=(?:default|inline|hidden)|'
+                r'color=' + color + '(?:,' + color + ')*|bind=' + FZF_BIND + '(?:,' + FZF_BIND + ')*)', opt):
+            return False
+    return True
+
+
+def integration_variables(name, intent):
+    for member in intent.get('members', [dict(name=name, declaration=intent)]):
+        key, decl = member['name'], member['declaration']
+        if key.startswith(('__fzf', '_fzf', 'fzf_', '__zoxide')):
+            return False
+        if not key.startswith(('FZF_', '_ZO_')):
+            continue
+        words = decl['words']
+        if (decl['form'] not in ('export', 'assignment') or decl['operator'] != '=' or decl['flags'] or
+                decl['guard'] or decl['array'] or len(words) > 1 or any(p[0] != 'literal' for word in words for p in word)
+                or not integration_setting(key, ''.join(p[1] for word in words for p in word))):
+            return False
+    return True
+
+
+def integration_activation(invocation):
+    return ('source <(' + invocation + ')' if invocation.split()[0].rsplit('/', 1)[-1] == 'fzf'
+            else 'eval "$(' + invocation + ')"')
+
+
+def integration_intent(text):
+    binary = r'(?:(?:/[A-Za-z0-9_.-]+){1,9}/bin/)?'
+    match = re.fullmatch(r'source <\((' + binary + r'fzf --zsh)\)', text)
+    if match:
+        return 'initializer', 'fzf', dict(provider='fzf', variant=match[1], guard=None, integration_contract=1)
+    match = re.fullmatch(r'eval "\$\((' + binary + r'zoxide init (?:[a-z0-9_ -]+))\)"', text)
+    if match:
+        args = match[1].split()[2:]
+        seen = set()
+        while args:
+            flag = args.pop(0)
+            if flag in seen:
+                return None
+            seen.add(flag)
+            if flag in ('zsh', '--no-cmd'):
+                continue
+            if not args or flag not in ('--cmd', '--hook'):
+                return None
+            value = args.pop(0)
+            if flag == '--hook' and value not in ('pwd', 'prompt', 'none'):
+                return None
+            if flag == '--cmd' and (not re.fullmatch(r'[a-z][a-z0-9_-]{0,23}', value) or
+                    any(k in ZO_RESERVED or k.startswith(('comp', 'zsh', 'zle', 'zmod', 'zcomp', 'zstyle',
+                        'zparse', 'zformat', 'zregex', 'prompt_', 'fzf-', 'zoxide-')) for k in (value, value + 'i'))):
+                return None
+        if 'zsh' in seen and not {'--cmd', '--no-cmd'} <= seen:
+            return 'initializer', 'zoxide', dict(provider='zoxide', variant=match[1], guard=None, integration_contract=1)
+    return None
+
+
+def classify(text, *, settings=False, completion=False, brew_environment=False, starship=False, integrations=False):
     """Return (kind, binding, intent) for one complete parser-bounded outer sublist."""
     if len(text.encode()) > 4096:
         raise Excluded('resource_limit')
     if PRIVATE.search(text):
         raise Excluded('restricted_content')
+    if integrations:
+        activation = integration_intent(text)
+        if activation:
+            return activation
     if starship:
         init = re.fullmatch(r'eval "\$\((?:PATH=([/A-Za-z0-9_.-]+) )?((?:(?:/[A-Za-z0-9_.-]+){1,9}/bin/)?starship init zsh)\)"', text)
         if init and (init[1] is None or init[2].startswith('/') and text == starship_activation(init[2])):
@@ -527,6 +623,9 @@ def parameter_uses(name, intent):
         if intent.get('environment_contract'):
             return {'HOMEBREW_PREFIX', 'HOMEBREW_CELLAR', 'HOMEBREW_REPOSITORY', 'path', 'PATH', 'fpath',
                     'FPATH', 'MANPATH', 'INFOPATH'}, {'PATH', 'path', 'fpath', 'MANPATH', 'INFOPATH'}
+        if intent.get('integration_contract'):
+            preferences = (FZF_OPTIONS | FZF_WIDGET_SWITCHES) - {'_ZO_FZF_OPTS'} if name == 'fzf' else ZO_SWITCHES | {'_ZO_MAXAGE', '_ZO_FZF_OPTS'}
+            return set(), preferences | {'PATH', 'path', 'setting:COMPLETION_INIT'}
         if intent.get('starship_contract'):
             return set(), {'STARSHIP_CONFIG'}
         if intent['provider'] == 'nvm':
@@ -577,8 +676,8 @@ def presentation(row, contexts, source):
     elif kind == 'initializer':
         label = name + ' — Initialize shell environment'
         detail = 'Configures ' + name + ' for new shell sessions. It must be available on the destination Mac.'
-        if ir.get('starship_contract'):
-            label = 'Initialize Starship'
+        if ir.get('starship_contract') or ir.get('integration_contract'):
+            label = 'Initialize ' + name
             detail = 'New Zsh sessions run hooks supplied by the target installation, including after updates.'
         if ir.get('environment_contract'):
             label = 'Homebrew — Shell environment'

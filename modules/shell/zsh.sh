@@ -52,7 +52,7 @@ zsh_snapshot_validate() {
     total="${total//[[:space:]]/}"
     [[ "$total" =~ ^[0-9]+$ && $total -le 1048576 ]] || return 2
 
-    if [[ "$(head -n 1 "$file")" == MBT-SHELL-STATE-[12345] ]]; then
+    if [[ "$(head -n 1 "$file")" == MBT-SHELL-STATE-[123456] ]]; then
         ZSH_SNAPSHOT_FORMAT=functions
         zsh_selected_state validate "$file" || return 2
         ZSH_SNAPSHOT_STATUS=eligible
@@ -479,12 +479,14 @@ verify_zsh() {
 
 zsh_alias_preview() {
     local rows identity state policy result=0
-    local package_planned=false
-    if [[ "${MACSEED_PREVIEW_STARSHIP_PACKAGE:-}" == true && -n "${PREVIEW_PLAN_FILE:-}" ]] &&
-       awk -F '\t' '$1 == "homebrew-packages" && $2 == "starship" && $3 == "install" && $4 == "planned" { found++ } END { exit found != 1 }' "$PREVIEW_PLAN_FILE"; then
-        package_planned=true
-    fi
-    rows="$(MACSEED_PREVIEW_STARSHIP_PACKAGE="$package_planned" zsh_selected_state inspect "$ZSH_SNAPSHOT_FILE")" || return 2
+    local package planned=""
+    for package in starship fzf zoxide; do
+        if [[ " ${MACSEED_PREVIEW_INTEGRATION_PACKAGES:-} " == *" $package "* && -n "${PREVIEW_PLAN_FILE:-}" ]] &&
+           awk -F '\t' -v package="$package" '$1 == "homebrew-packages" && $2 == package && $3 == "install" && $4 == "planned" { found++ } END { exit found != 1 }' "$PREVIEW_PLAN_FILE"; then
+            planned="$planned $package"
+        fi
+    done
+    rows="$(MACSEED_PREVIEW_INTEGRATION_PACKAGES="$planned" zsh_selected_state inspect "$ZSH_SNAPSHOT_FILE")" || return 2
     while IFS=$'\t' read -r identity state policy; do
         case "$state:$policy" in
             matching:*) preview_record shell-zsh "$identity" none satisfied ;;
@@ -556,7 +558,7 @@ zsh_alias_verify() {
             verification_result shell-zsh "$identity" setting_declaration "$result" "$code" "$kind"
         elif [[ "$identity" == shell-starship-config:* ]]; then
             verification_result shell-zsh "$identity" starship_configuration "$result" "$code" "$kind"
-        elif [[ "$identity" == shell-initializer:* || "$identity" == shell-starship-init:* ]]; then
+        elif [[ "$identity" == shell-initializer:* || "$identity" == shell-starship-init:* || "$identity" == shell-fzf-init:* || "$identity" == shell-zoxide-init:* ]]; then
             verification_result shell-zsh "$identity" initializer_declaration "$result" "$code" "$kind"
         elif [[ "$identity" == shell-script:* ]]; then
             verification_result shell-zsh "$identity" script_file "$result" "$code" "$kind"

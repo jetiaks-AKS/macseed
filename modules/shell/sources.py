@@ -513,13 +513,11 @@ def assess(value, home):
                 try:
                     with parent(home, row['source']) as (directory, name, recheck):
                         raw, _ = file_state(home, row['source'])
-                        if raw is None:
-                            policy = 'create'
-                        else:
-                            mutable_file(directory, name)
-                            policy = 'add'
+                        if raw is not None:
+                            publication_source(directory, name)
                         swap_supported(directory)
                         recheck()
+                        policy = 'create' if raw is None else 'add'
                 except (OSError, ValueError):
                     pass
             result.append((row, 'missing', policy))
@@ -663,11 +661,21 @@ def mutable_file(directory, name, *, limit=base.MAX_BYTES, tracked=False, create
         os.close(fd)
 
 
+def publication_source(directory, name, **options):
+    raw, info, metadata = mutable_file(directory, name, **options)
+    # APFS staging children inherit the directory group. An unprivileged
+    # publisher can assign a different group only when it belongs to that group.
+    if (info.st_gid != os.fstat(directory).st_gid and info.st_gid != os.getegid()
+            and info.st_gid not in os.getgroups()):
+        raise base.Invalid('unsupported_metadata')
+    return raw, info, metadata
+
+
 def write_file(directory, name, raw, mode=0o600, gid=None, source=None, prepare=None, *, source_update=False):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     with os.fdopen(fd, 'wb') as stream:
-        if gid is not None:
-            os.fchown(stream.fileno(), -1, gid)
+        if gid is not None and os.fstat(fd).st_gid != gid:
+            os.fchown(fd, -1, gid)
         os.fchmod(stream.fileno(), mode)
         stream.write(raw); stream.flush()
         copied_metadata = None
@@ -733,7 +741,7 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
     # Callers qualify the candidate; this publisher preserves metadata and races.
     with parent(home, path) as (directory, name, recheck):
         try:
-            original, old, metadata = mutable_file(directory, name, limit=limit, tracked=tracked)
+            original, old, metadata = publication_source(directory, name, limit=limit, tracked=tracked)
         except FileNotFoundError:
             original, old, metadata = b'', None, None
         if create_only and old is not None:

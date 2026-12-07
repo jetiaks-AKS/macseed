@@ -28,6 +28,22 @@ shell_spec.loader.exec_module(shell_aliases)
 
 
 class ShellRecoveryTests(unittest.TestCase):
+    def test_publication_requires_reproducible_group_before_staging(self):
+        from types import SimpleNamespace
+        sources = self.contract.sources
+        target = self.home / '.zprofile'
+        target.touch(mode=0o600)
+        inherited = target.stat().st_gid
+        unavailable = max([inherited, os.getegid(), *os.getgroups()]) + 1
+        with patch.object(sources, 'mutable_file', return_value=(b'', SimpleNamespace(st_gid=unavailable), {})):
+            with self.assertRaisesRegex(ValueError, 'unsupported_metadata'):
+                sources.publish_content(str(self.home), target.name, b'# new\n', lambda *args: None, tracked=True)
+        self.assertEqual(list(self.home.iterdir()), [target])
+        self.assertEqual(target.read_bytes(), b'')
+        with patch.object(os, 'fchown', side_effect=AssertionError('group already inherited')):
+            sources.publish_content(str(self.home), target.name, b'# new\n', lambda *args: None, tracked=True)
+        self.assertEqual((target.read_bytes(), target.stat().st_gid), (b'# new\n', inherited))
+
     def test_v5_source_copy_keeps_os_provenance_and_other_metadata(self):
         c = self.contract
         raw = b'eval "$(echo not-executed)"\n# unrelated bytes\n'
@@ -1114,6 +1130,14 @@ class ShellRecoveryTests(unittest.TestCase):
         self.assertFalse(self.contract.publish(value, str(self.home)))
         self.assertEqual(stamps, {p: shell_aliases.stamp((self.home / p).stat()) for p in stamps})
 
+    def test_clean_target_unavailable_volume_blocks_publication(self):
+        value = self.fixture()
+        with patch.object(self.contract.sources, 'swap_supported', side_effect=ValueError('publication_unavailable')):
+            plan = self.contract.plan(value, str(self.home))
+            self.assertFalse(plan['writes'])
+            self.assertFalse(plan['directories'])
+            self.assertFalse(list(self.home.iterdir()))
+
     def test_existing_source_prefix_and_missing_parent_repair(self):
         value = self.fixture()
         target = self.home / '.zshrc'
@@ -1534,6 +1558,21 @@ class ShellSourceTests(unittest.TestCase):
 
     def states(self, value=None):
         return [(state, policy) for _, state, policy in self.sources.assess(value or self.value, str(self.home))]
+
+    def test_missing_alias_requires_exchange_support(self):
+        for existing in (True, False):
+            with self.subTest(existing=existing):
+                if existing:
+                    self.target.write_bytes(b'# preserve\n')
+                else:
+                    self.target.unlink()
+                with patch.object(self.sources, 'swap_supported', side_effect=ValueError('publication_unavailable')):
+                    self.assertEqual(self.states(), [('missing', 'preserve')] * 2)
+                    with self.assertRaises(ValueError):
+                        self.sources.publish(self.value, str(self.home))
+                self.assertEqual(self.target.read_bytes() if existing else self.target.exists(),
+                                 b'# preserve\n' if existing else False)
+                self.assertEqual(self.states(), [('missing', 'add' if existing else 'create')] * 2)
 
     def test_extended_grammar_preserves_inert_bytes_and_legacy_boundary(self):
         script = self.home / '.config/helper.sh'

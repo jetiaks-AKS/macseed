@@ -87,6 +87,26 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(bundle.Invalid, 'invalid typed Shell snapshot'):
             bundle.validate_shell({**files, member: body})
 
+    def test_duplicate_provider_initializers(self):
+        state = bundle.shell_state_contract()
+        for name, line in [('fzf', 'source <(fzf --zsh)'), ('zoxide', 'eval "$(zoxide init zsh)"')]:
+            raw = line.encode()
+            source = state.source_record('.zshrc', (raw + b'\n') * 2)
+            load = dict(source=source['id'], parent=None, order=0, context='interactive', entry='zshrc', condition='unconditional', site=None)
+            load['id'] = state.load_identity(load)
+            rows = []
+            for ordinal in range(2):
+                start = ordinal * (len(raw) + 1)
+                intent = state.environment.classify(line, integrations=True)[2]
+                row = dict(kind='initializer', key=name, source=source['id'], loads=[load['id']],
+                           details=dict(span=[start, start+len(raw)], ordinal=ordinal, intent=intent))
+                row['id'] = state.item_identity(row)
+                rows.append(row)
+            value = state.assemble([source], [load], rows, [], {r['id']: raw for r in rows})
+            manifest, payloads = state.encode(value)
+            with self.assertRaisesRegex(bundle.Invalid, 'ambiguous Shell initializer'):
+                bundle.validate_shell({state.SNAPSHOT: manifest, **payloads})
+
     def test_typed_shell_capture_inspection_integrity_and_runtime_boundary(self):
         state = bundle.shell_state_contract()
         raw = b'fixture() { :; }'
@@ -148,7 +168,7 @@ class BundleTests(unittest.TestCase):
 
         for feature in ({'shell-state': 99}, {'shell-state': True}, {'future-feature': 1}):
             reject(feature, error=bundle.Unsupported)
-        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-state': 4}, {'shell-state': 5}, {'shell-state': 5, 'starship': 1}, {'starship': 1}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
+        for feature in ({}, {'shell-state': 2}, {'shell-state': 3}, {'shell-state': 4}, {'shell-state': 5}, {'shell-state': 6}, {'shell-integrations': 1}, {'shell-state': 6, 'shell-integrations': 1}, {'shell-state': 5, 'starship': 1}, {'starship': 1}, {'shell-aliases': 1}, {'shell-state': 1, 'shell-aliases': 5}):
             reject(feature, error=bundle.Invalid)
         reject(feature_wire=b'{"shell-state": 2, "shell-state": 1}')
         reject(remove=state.DEFINITIONS)

@@ -180,6 +180,9 @@ def typed_shell(files):
     try:
         value = contract.decode(raw, {name: data for name, data in files.items()
                                      if name == contract.DEFINITIONS or script_member(name)})
+        activations = [r['key'] for r in value._value['items'] if r['id'].startswith(contract.environment.ACTIVATION_IDS)]
+        if len(set(activations)) != len(activations):
+            raise Invalid('ambiguous Shell initializer')
         if not value._value['items']:
             raise Unsupported('unsupported typed Shell kinds')
         return value
@@ -193,7 +196,7 @@ def shell_functional_counts(typed):
     counts = dict(aliases_functions=kinds.count('alias') + kinds.count('function'),
                   scripts=kinds.count('script'),
                   variables_path=sum(kind in shell_state_contract().environment.VARIABLE_KINDS for kind in kinds))
-    activations = sum(row['details'].get('intent', {}).get('starship_contract') == 1 for row in typed._value['items'])
+    activations = sum(row['id'].startswith(shell_state_contract().environment.ACTIVATION_IDS) for row in typed._value['items'])
     if activations or 'starship-config' in kinds:
         counts['integrations'] = activations + kinds.count('starship-config')
         counts['variables_path'] -= activations
@@ -237,6 +240,10 @@ def validate_shell(files):
         features = {'shell-state': typed._value['schema']}
         if {'starship-config', 'starship-activation'} & typed._value['required_contracts'].keys():
             features['starship'] = 1
+        if 'shell-integrations' in typed._value['required_contracts']:
+            features['shell-integrations'] = 1
+        elif typed._value['schema'] == 6:
+            features['shell-integration-placement'] = 1
         if 'homebrew-environment' in typed._value['required_contracts']:
             features['homebrew-environment'] = 1
         return features
@@ -844,14 +851,14 @@ def validate_archive(path, with_provenance=False):
         expected.add('generated/workspace/topology.json')
     required_features = manifest.get('required_features', {})
     supported_versions = {key: (1,) for key in WORKSPACE_EXTENSIONS.values()}
-    supported_versions.update({'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5)})
+    supported_versions.update({'shell-integration-placement': (1,), 'shell-integrations': (1,), 'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5, 6)})
     if (not isinstance(required_features, dict) or
             any(type(value) is not int or value not in supported_versions.get(key, ())
                 for key, value in required_features.items())):
         raise Unsupported('unsupported Bundle capabilities')
     if required_features.get('shell-aliases') == 5:
         expected.update(name for name in files if script_member(name))
-    if required_features.get('shell-state') in (1, 2, 3, 4, 5):
+    if required_features.get('shell-state') in (1, 2, 3, 4, 5, 6):
         typed = typed_shell(files)
         if typed is None:
             raise Invalid('missing typed Shell snapshot')
