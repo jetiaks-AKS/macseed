@@ -83,8 +83,8 @@ struct CoreRestoreInspection: Decodable {
     static func supportsBundleFeatures(_ features: [String: Int]?) -> Bool {
         (features ?? [:]).allSatisfy { key, version in
             switch key {
-            case "shell-state": [1, 2, 3, 4, 5].contains(version)
-            case "workspace-topology", "vscode-workspaces", "homebrew-environment", "starship": version == 1
+            case "shell-state": [1, 2, 3, 4, 5, 6].contains(version)
+            case "workspace-topology", "vscode-workspaces", "homebrew-environment", "starship", "shell-integrations", "shell-integration-placement": version == 1
             case "shell-aliases": (1...5).contains(version)
             case "ssh-configuration": version == 2
             default: false
@@ -98,8 +98,10 @@ struct CoreRestoreInspection: Decodable {
         case 2: return restoreSupported == true && capabilities?.supportsEnvironmentRecovery == true
         case 3: return restoreSupported == true && capabilities?.supportsShellSettings == true
         case 4: return restoreSupported == true && capabilities?.supportsShellCompletion == true
-        case 5:
-            guard restoreSupported == true, let capabilities, capabilities.supportsStarship else { return false }
+        case 5, 6:
+            guard restoreSupported == true, let capabilities,
+                  requiredFeatures?["starship"] == nil || capabilities.supportsStarship,
+                  (requiredFeatures?["shell-integrations"] == nil && requiredFeatures?["shell-integration-placement"] == nil) || capabilities.supportsShellIntegrations else { return false }
             let settings = restoreSelection?.inventory.first { $0.id == "shell-zsh" }?.items.compactMap { $0.environment?.settingGroup } ?? []
             if settings.contains(.completion) { return capabilities.supportsShellCompletion }
             return settings.isEmpty || capabilities.supportsShellSettings
@@ -125,7 +127,9 @@ struct CoreRestoreInspection: Decodable {
         }
         let shell = catalog.inventory.first { $0.id == "shell-zsh" }?.items ?? []
         let declarations = shell.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.id) }
-        guard shell.allSatisfy({ item in
+        let placementOnly = requiredFeatures?["shell-integration-placement"] == 1
+        let activationProviders = declarations.filter { ShellIntegration.isActivation($0.id) }.compactMap { ShellIntegration.provider($0.id) }
+        guard Set(activationProviders).count == activationProviders.count, shell.allSatisfy({ item in
             let setting = CoreCaptureInventoryRow.Item.isSettingID(item.id)
             if item.environment?.homebrewEnvironment != nil &&
                 (item.environment?.homebrewEnvironment != true || !item.id.hasPrefix("shell-initializer:")) { return false }
@@ -133,11 +137,14 @@ struct CoreRestoreInspection: Decodable {
         }),
               Self.supportsBundleFeatures(requiredFeatures),
               (requiredFeatures?["homebrew-environment"] == 1) == declarations.contains(where: { $0.environment?.homebrewEnvironment == true }),
-              (requiredFeatures?["starship"] == 1) == declarations.contains(where: { CoreCaptureInventoryRow.Item.isStarshipID($0.id) }),
-              (requiredFeatures?["starship"] == 1) == (requiredFeatures?["shell-state"] == 5),
-              [2, 3, 4, 5].contains(requiredFeatures?["shell-state"] ?? 0) == !declarations.isEmpty,
-              requiredFeatures?["shell-state"] == 5 || (requiredFeatures?["shell-state"] == 4) == declarations.contains(where: { $0.environment?.settingGroup == .completion }),
-              requiredFeatures?["shell-state"] == 5 || [3, 4].contains(requiredFeatures?["shell-state"] ?? 0) == declarations.contains(where: { CoreCaptureInventoryRow.Item.isSettingID($0.id) }),
+              (requiredFeatures?["starship"] == 1) == declarations.contains(where: { ShellIntegration.provider($0.id) == .starship }),
+              (requiredFeatures?["shell-integrations"] == 1) == declarations.contains(where: { [.fzf, .zoxide].contains(ShellIntegration.provider($0.id)) }),
+              (!placementOnly || (requiredFeatures?["shell-integrations"] == nil && !declarations.isEmpty)),
+              (placementOnly || requiredFeatures?["shell-integrations"] == 1) == (requiredFeatures?["shell-state"] == 6),
+              placementOnly || declarations.contains(where: { CoreCaptureInventoryRow.Item.isIntegrationID($0.id) }) == [5, 6].contains(requiredFeatures?["shell-state"] ?? 0),
+              [2, 3, 4, 5, 6].contains(requiredFeatures?["shell-state"] ?? 0) == !declarations.isEmpty,
+              [5, 6].contains(requiredFeatures?["shell-state"] ?? 0) || (requiredFeatures?["shell-state"] == 4) == declarations.contains(where: { $0.environment?.settingGroup == .completion }),
+              [5, 6].contains(requiredFeatures?["shell-state"] ?? 0) || [3, 4].contains(requiredFeatures?["shell-state"] ?? 0) == declarations.contains(where: { CoreCaptureInventoryRow.Item.isSettingID($0.id) }),
               declarations.allSatisfy({ $0.label.utf8.count <= 160 && !$0.label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
                   && $0.environment?.valid != false }) else { throw CoreRuntimeError.malformedEvent }
         if !declarations.isEmpty {
@@ -462,7 +469,7 @@ struct CoreRestorePreparation: Decodable {
         try CoreShellScript.validateCandidates(shellScriptCandidates, aliases: Set(expected.items["shell-zsh"] ?? []))
         if let shellSkippedItems {
             let items = Set(expected.items["shell-zsh"] ?? [])
-            let typed = [2, 3, 4, 5].contains(shellStateVersion ?? 0) && items.contains(where: CoreCaptureInventoryRow.Item.isEnvironmentID)
+            let typed = [2, 3, 4, 5, 6].contains(shellStateVersion ?? 0) && items.contains(where: CoreCaptureInventoryRow.Item.isEnvironmentID)
             // A narrowed v2 selection contains B5 declarations. Legacy v5 inspection
             // has no shell-state version. Only the latter producer emits Script skips.
             guard typed || shellStateVersion == nil,
@@ -489,8 +496,8 @@ struct CoreRestorePreparation: Decodable {
                   shellScriptSelection.allSatisfy({ $0.range(of: "^[0-9a-f]{64}\\z", options: .regularExpression) != nil }),
                   Set((shellScripts ?? []).map(\.id)).isSubset(of: Set(shellScriptSelection)) else { throw CoreRuntimeError.malformedEvent }
         }
-        let activation = plan.filter { $0.domain == "shell-zsh" && $0.disposition == "planned" && $0.itemID.hasPrefix("shell-starship-init:") }.map(\.itemID)
-        guard activation.count <= 1, (starshipActivationIDs ?? []) == activation,
+        let activation = plan.filter { $0.domain == "shell-zsh" && $0.disposition == "planned" && ShellIntegration.isActivation($0.itemID) }.map(\.itemID)
+        guard Set(activation.compactMap(ShellIntegration.provider)).count == activation.count, (starshipActivationIDs ?? []) == activation,
               activation.allSatisfy({ expected.items["shell-zsh"]?.contains($0) == true }) else { throw CoreRuntimeError.malformedEvent }
         guard shellScripts == nil || expected.items["shell-zsh"]?.isEmpty == false else { throw CoreRuntimeError.malformedEvent }
         guard sshResolution?.valid != false else { throw CoreRuntimeError.malformedEvent }

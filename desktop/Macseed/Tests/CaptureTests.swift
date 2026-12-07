@@ -46,13 +46,37 @@ import Vision
         runtime.start(CoreRequest(.capabilities), location: location); await runtime.waitForCompletion()
         precondition(runtime.starshipSupported)
         model.scan(); await model.waitForCompletion()
-        precondition(model.starshipItems.count == 2 && model.selectedItemCount == 0)
+        precondition(model.integrationItems.count == 2 && model.selectedItemCount == 0)
         model.selectDeveloperGroup(.shell, included: true)
         precondition(Set(model.selection.items["shell-zsh"] ?? []) == Set(ids))
         model.prepare(destination: root.appendingPathComponent("starship.mbt")); await model.waitForCompletion()
         precondition(model.state == .confirmation && model.preparation?.summary.selectedItems == 3)
         let tree = DeveloperSelectionGroup.disclosureIDs(["shell-zsh", DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])
         try render(model, runtime, state: "starship-confirmation", tree: tree)
+        let additions: [Object] = ["fzf", "zoxide"].map { name in
+            ["item_id": "shell-" + name + "-init:" + String(repeating: "b", count: 64), "label": "Initialize " + name,
+             "environment": ["context": "Interactive shells", "origin": ".zshrc", "explanation": "Fixture", "capture_only": false]]
+        }
+        var mixed = rows
+        mixed[0]["items"] = items + additions
+        try JSONSerialization.data(withJSONObject: mixed).write(to: isolated.appendingPathComponent("inventory.json"))
+        model.editSelection()
+        model.scan(); await model.waitForCompletion()
+        model.selectDeveloperGroup(.shell, included: true)
+        precondition(Set(model.selection.items["shell-zsh"] ?? []) == Set(ids + additions.compactMap { $0["item_id"] as? String }))
+        precondition(model.integrationItems.count == 4 && model.environmentItems.count == 1 && model.shellParentConsent == nil)
+        let selection = CoreCaptureSelection(categories: [], items: ["shell-zsh": model.integrationItems.map(\.itemID)], secureIdentities: [])
+        let tasks = CaptureTaskPresentation(categories: model.categories, selection: selection, phase: .confirmation)
+        for expanded in [false, true] {
+            let groups: Set<String> = expanded ? [DeveloperSelectionGroup.shell.id, DeveloperSelectionGroup.integrationsID] : [DeveloperSelectionGroup.shell.id]
+            let view = TaskDomainList(domains: tasks.domains, stateTitles: [.planned: "Ready to Save"], compactReadyItems: true,
+                captureHierarchy: true, expansion: .constant(groups))
+            let text = try lifecycleText(view, width: 985).lowercased()
+            precondition(text.contains("shell integrations") && !text.contains("4 items included"), text)
+            precondition(text.components(separatedBy: "ready to save").count - 1 == (expanded ? 5 : 2), text)
+            precondition(text.components(separatedBy: "2 items included").count - 1 == (expanded ? 1 : 0), text)
+            precondition(text.components(separatedBy: "1 item included").count - 1 == (expanded ? 2 : 0), text)
+        }
         print("PASS: mixed Starship Capture Confirmation")
     }
 
@@ -274,6 +298,10 @@ import Vision
             host.layoutSubtreeIfNeeded()
             precondition((model.selection == before) == expected && model.state == .review)
             precondition(model.shellParentConsent == nil && model.runtime.secureChallenge == nil && model.runtime.operationID == operation)
+            let summary = model.environmentSelectionState == .all ? "All Selected" : "Not Selected"
+            let labels = nodes(host).compactMap { $0.accessibilityLabel?() }
+            precondition(labels.contains { $0.contains("Variables & PATH") && $0.contains(summary) },
+                         "Variables & PATH must expose its current selection summary: \(labels)")
         }
         if hasDeclaration {
             precondition(!nodes(host).contains { $0.accessibilityLabel?() == "About " + label })
@@ -1223,8 +1251,8 @@ import Vision
                     precondition(text.contains(expected), "Narrow/normal Capture Result retains readable content: " + expected)
                 }
             }
-            let output = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] ?? "build/Debug"
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: output).appendingPathComponent("CaptureUIv2-\(state)\(expanded ? "-expanded" : "")-\(width)\(dark ? "-dark" : "").png"))
+            let output = DesktopTestArtifacts.directory
+            try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("CaptureUIv2-\(state)\(expanded ? "-expanded" : "")-\(width)\(dark ? "-dark" : "").png"))
             window.close()
         }
     }
@@ -1279,7 +1307,7 @@ import Vision
             let x = masters.map { $0.convert($0.bounds, to: host).minX }
             precondition((x.max()! - x.min()!) < 1, "All four master checkbox columns align")
             precondition(masters.first { $0.accessibilityLabel() == "Select SSH" }!.state == (model.developerGroupState(.ssh) == .all ? .on : model.developerGroupState(.ssh) == .mixed ? .mixed : .off))
-            let output = URL(fileURLWithPath: "build/Debug/DeveloperSelection")
+            let output = DesktopTestArtifacts.directory.appendingPathComponent("DeveloperSelection")
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: image)
@@ -1316,6 +1344,7 @@ import Vision
         print("PASS: Capture developer siblings, native aggregate states/alignment, default-off/explicit SSH consent, subset preservation, unavailable children and preparation invalidation")
     }
     @MainActor static func main() async throws {
+        defer { DesktopTestArtifacts.finish() }
         setbuf(stdout, nil)
         if CommandLine.arguments.contains("--settings-presentation-only") {
             try await settingsPresentationChecks()
@@ -1326,7 +1355,9 @@ import Vision
         let scratch = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
         let lifecycle = CommandLine.arguments.contains("--completion-only") || CommandLine.arguments.contains("--settings-colors-only") || CommandLine.arguments.contains("--settings-scan-only") || CommandLine.arguments.contains("--settings-only") || CommandLine.arguments.contains("--environment-lifecycle-only") || CommandLine.arguments.contains("--environment-function-preview-only")
         let lifecycleRoot = URL(fileURLWithPath: scratch.path.hasPrefix("/var/") ? "/private" + scratch.path : scratch.path)
-        let root = (lifecycle ? lifecycleRoot : !Set(["--shell-ui-only", "--confirmation-ui-only", "--starship-confirmation-only", "--ssh-confirmation-only", "--environment-only"]).isDisjoint(with: CommandLine.arguments) ? scratch : URL(fileURLWithPath: "/private/tmp"))
+        let root = ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"].map {
+            URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("capture")
+        } ?? (lifecycle ? lifecycleRoot : !Set(["--shell-ui-only", "--confirmation-ui-only", "--starship-confirmation-only", "--ssh-confirmation-only", "--environment-only"]).isDisjoint(with: CommandLine.arguments) ? scratch : URL(fileURLWithPath: "/private/tmp"))
             .appendingPathComponent("macseed-desktop-capture-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
@@ -4167,7 +4198,7 @@ import Vision
         _ = NSApplication.shared
         var windows: [NSWindow] = []
         defer { windows.forEach { $0.close() } }
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HCaptureHeaders")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HCaptureHeaders")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         struct LiveCapture: View {
             @ObservedObject var expansion: AccordionExpansion
@@ -4462,7 +4493,7 @@ import Vision
                 confirmationScroll[0].contentView.scroll(to: .zero); confirmationScroll[0].reflectScrolledClipView(confirmationScroll[0].contentView); flush(host)
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/CaptureClosure-confirmation-\(Int(size.width))-\(dark ? "dark" : "light").png"))
+                try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("CaptureClosure-confirmation-\(Int(size.width))-\(dark ? "dark" : "light").png"))
                 let preparedScope = model.preparation!
                 let tasks = CaptureTaskPresentation(categories: preparedScope.inventory.map { CaptureCategory(row: $0) },
                     selection: preparedScope.publicationSelection!, phase: .confirmation)
@@ -4471,8 +4502,7 @@ import Vision
                     settingLabels: CaptureSettingsPresentation.labels(preparedScope.inventory), expansion: .constant(expansion.ids))
                     .padding(28).frame(width: size.width - 215).background(Color(nsColor: .windowBackgroundColor))
                 let sheetBitmap = NSBitmapImageRep(cgImage: ImageRenderer(content: sheet).cgImage!)
-                try sheetBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                    "build/Debug/CaptureClosure-confirmation-sheet-\(Int(size.width))-\(dark ? "dark" : "light").png"))
+                try sheetBitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("CaptureClosure-confirmation-sheet-\(Int(size.width))-\(dark ? "dark" : "light").png"))
                 let prepared = model.preparation!.preparedCaptureID
                 binding.wrappedValue = CaptureHierarchy.toggled(expansion.ids, ids: expansion.ids); flush(host)
                 precondition(model.preparation?.preparedCaptureID == prepared && model.selection == preparedSelection)

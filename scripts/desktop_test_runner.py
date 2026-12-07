@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -41,39 +42,43 @@ def sample_owned(tree):
 
 
 def run(command, timeout):
-    if not command or not math.isfinite(timeout) or timeout <= 0:
+    if not command or (timeout is not None and (not math.isfinite(timeout) or timeout <= 0)):
         raise ValueError('invalid native test command/deadline')
     started = time.monotonic()
     child = tree = None
+    scratch = None
     code, reason, cleanup = 2, 'observation_error', 'not-launched'
     def cancel(sig, frame):
         raise Cancelled(130 if sig == signal.SIGINT else 143)
     handlers = {sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         process_table()  # Refuse launch if process ownership cannot be observed.
+        scratch = Path(tempfile.mkdtemp(prefix='macseed-dt-')).resolve()
         read_fd, write_fd = os.pipe()
         gate = ('import os,sys; fd=int(sys.argv[1]); token=os.read(fd,1); os.close(fd); '
                 'token == b"1" or sys.exit(2); os.execvp(sys.argv[2],sys.argv[2:])')
         try:
             child = subprocess.Popen([sys.executable, '-B', '-c', gate, str(read_fd), *command],
                                      pass_fds=(read_fd,), stdin=subprocess.DEVNULL,
-                                     start_new_session=True)
+                                     start_new_session=True, env=dict(os.environ, TMPDIR=str(scratch),
+                                         MACSEED_DESKTOP_TEST_ROOT=str(scratch)))
             tree = ProcessTree(child.pid)
             os.write(write_fd, b'1')
         finally:
             os.close(read_fd)
             os.close(write_fd)
-        deadline = started + timeout
+        deadline = started + timeout if timeout is not None else None
         announced = started
         while child.poll() is None:
             tree.scan()
             now = time.monotonic()
-            if now >= deadline:
+            if deadline is not None and now >= deadline:
                 code, reason = 124, 'deadline'
                 print('Desktop diagnostic: ' + json.dumps(sample_owned(tree), sort_keys=True), flush=True)
                 break
             if now - announced >= 60:
-                print(f'RUNNING: native test {now - started:.1f}s; deadline {timeout:g}s', flush=True)
+                limit = f'; deadline {timeout:g}s' if timeout is not None else ''
+                print(f'RUNNING: native test {now - started:.1f}s{limit}', flush=True)
                 announced = now
             time.sleep(.25)
         else:
@@ -96,6 +101,8 @@ def run(command, timeout):
                         raise RuntimeError('cleanup unconfirmed')
                 child.wait(timeout=3)
                 cleanup = 'confirmed'
+            if scratch is not None:
+                shutil.rmtree(scratch)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             code, reason, cleanup = 2, 'unconfirmed_cleanup', 'unconfirmed'
         finally:
@@ -109,9 +116,11 @@ def run(command, timeout):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--timeout', type=float, required=True)
+    parser.add_argument('--timeout', type=float)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     arguments = parser.parse_args()
-    if not arguments.command or not math.isfinite(arguments.timeout) or arguments.timeout <= 0:
-        parser.error('a command and positive finite timeout are required')
+    if not arguments.command:
+        parser.error('a native test command is required')
+    if arguments.timeout is not None and (not math.isfinite(arguments.timeout) or arguments.timeout <= 0):
+        parser.error('--timeout must be positive and finite')
     sys.exit(run(arguments.command, arguments.timeout))

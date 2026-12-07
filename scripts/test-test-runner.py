@@ -126,10 +126,31 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(rows), 1, result.stderr)
         return result, rows[0]
 
+    def test_desktop_optional_deadline_diagnostics(self):
+        for args, message in [([], 'a native test command is required'),
+                              (['--timeout', '0', 'true'], '--timeout must be positive and finite')]:
+            result = subprocess.run([sys.executable, str(self.root / 'scripts/desktop_test_runner.py'), *args],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(message, result.stderr)
+        for timeout, expected in ((None, 'RUNNING: native test 61.0s'), (600, 'RUNNING: native test 61.0s; deadline 600s')):
+            with patch.object(desktop, 'process_table'), patch.object(desktop, 'ProcessTree') as tree, \
+                    patch.object(desktop.subprocess, 'Popen') as launch, patch.object(desktop.time, 'sleep'), \
+                    patch.object(desktop.time, 'monotonic', side_effect=[0, 61, 62]), redirect_stdout(io.StringIO()) as output:
+                launch.return_value.poll.side_effect = [None, 0]
+                launch.return_value.returncode = 0
+                tree.return_value.scan.return_value = []
+                self.assertEqual(desktop.run(['test'], timeout), 0)
+                self.assertIn(expected, output.getvalue().splitlines())
+
     def test_desktop_exit_and_observation_failure_are_truthful(self):
+        marker = self.root / 'scratch-path'
         for code in (0, 17):
-            result, row = self.desktop_result(f'raise SystemExit({code})')
+            result, row = self.desktop_result(
+                f'from pathlib import Path; import tempfile; p=Path(tempfile.gettempdir()); '
+                f'Path({str(marker)!r}).write_text(str(p)); (p/"fixture").touch(); raise SystemExit({code})')
             self.assertEqual(result.returncode, code)
+            self.assertFalse(Path(marker.read_text()).exists())
             self.assertEqual(row['status'], 'PASS' if code == 0 else 'ERROR')
             self.assertEqual(row['cleanup'], 'confirmed')
         output = io.StringIO()
@@ -166,7 +187,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_desktop_cancellation_stops_owned_work(self):
         marker = self.root / 'desktop-started'
-        body = f'import os,time\nfrom pathlib import Path\nPath({str(marker)!r}).write_text(str(os.getpid()))\ntime.sleep(30)'
+        scratch = self.root / 'scratch-path'
+        body = (f'import os,time,tempfile\nfrom pathlib import Path\np=Path(tempfile.gettempdir()); (p/"fixture").touch()\n'
+                f'Path({str(scratch)!r}).write_text(str(p)); Path({str(marker)!r}).write_text(str(os.getpid()))\ntime.sleep(30)')
         child = subprocess.Popen(self.desktop_command(body, 20), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             end = time.monotonic() + 5
@@ -176,6 +199,7 @@ class RunnerTests(unittest.TestCase):
             child.send_signal(signal.SIGTERM)
             stdout, stderr = child.communicate(timeout=10)
             self.assertEqual(child.returncode, 143, stderr)
+            self.assertFalse(Path(scratch.read_text()).exists())
             self.assertIn(b'"reason": "cancelled"', stdout)
             self.assertIn(b'"cleanup": "confirmed"', stdout)
             with self.assertRaises(ProcessLookupError):
@@ -274,8 +298,11 @@ class RunnerTests(unittest.TestCase):
                 if args[0] == '-B': args = args[1:]
                 script = pathlib.Path(args[0]).name
                 if script == 'desktop_test_runner.py':
-                    assert args[1:3] == ['--timeout', '600']
-                    os.execv(args[3], args[3:])
+                    command = args[1:]
+                    if pathlib.Path(command[0]).name in ('CaptureTests', 'RestoreTests', 'EnvironmentStatusTests'):
+                        os.execv(command[0], command)
+                    assert command[:2] == ['--timeout', '600']
+                    os.execv(command[2], command[2:])
                 assert script == 'test_runner.py'
                 assert args[1:] == ['desktop/Macseed/Tests/BundledAgeTests.py', '--']
                 name = 'BundledAgeTests (Python)'

@@ -155,6 +155,11 @@ if [[ "$run_tests" == true ]]; then
     fi
     compile_test() {
         local suite=$1
+        local artifact_sources=()
+        case "$suite" in
+            CaptureTests|RestoreTests|EnvironmentStatusTests|PresentationTests)
+                artifact_sources=(Tests/DesktopTestArtifacts.swift) ;;
+        esac
         case "$suite" in
             OperationLogTests|CoreRuntimeTests)
                 # Preserve these transport/storage suites' smaller source set.
@@ -170,10 +175,10 @@ if [[ "$run_tests" == true ]]; then
                         cat "Tests/$suite.swift"
                     } > "$shared_tests/$suite-entry.swift"
                     xcrun swiftc "${test_compiler_options[@]}" -parse-as-library -I "$shared_tests" \
-                        "$shared_tests/$suite-entry.swift" "$shared_tests/MacseedTestSupport.o" -o "$output_dir/$suite"
+                        ${artifact_sources[@]+"${artifact_sources[@]}"} "$shared_tests/$suite-entry.swift" "$shared_tests/MacseedTestSupport.o" -o "$output_dir/$suite"
                 else
                     xcrun swiftc "${test_compiler_options[@]}" -parse-as-library \
-                        "${presentation_sources[@]}" "Tests/$suite.swift" -o "$output_dir/$suite"
+                        "${presentation_sources[@]}" ${artifact_sources[@]+"${artifact_sources[@]}"} "Tests/$suite.swift" -o "$output_dir/$suite"
                 fi
                 ;;
         esac
@@ -192,13 +197,16 @@ if [[ "$run_tests" == true ]]; then
             # the deadline. CI #151 took 83 s; preserve the 45-minute job cap.
             run_stage "$python_runtime" ../../scripts/desktop_test_runner.py --timeout 600 \
                 "$output_dir/$suite" ${test_arguments[@]+"${test_arguments[@]}"}
+        elif [[ "$suite" == CaptureTests || "$suite" == RestoreTests || "$suite" == EnvironmentStatusTests ]]; then
+            run_stage "$python_runtime" ../../scripts/desktop_test_runner.py \
+                "$output_dir/$suite" ${test_arguments[@]+"${test_arguments[@]}"}
         else
             run_stage "$output_dir/$suite" ${test_arguments[@]+"${test_arguments[@]}"}
         fi
     done
     if [[ "$test_shard" != capture ]]; then
         for subset in "${restore_subsets[@]}"; do
-            run_stage "$output_dir/RestoreTests" "$core_root" "$python_runtime" "$subset" --no-renders
+            run_stage "$python_runtime" ../../scripts/desktop_test_runner.py "$output_dir/RestoreTests" "$core_root" "$python_runtime" "$subset" --no-renders
         done
     fi
     if [[ "$configuration" == Release ]]; then

@@ -277,7 +277,10 @@ struct EnvironmentComparisonDomain: View {
     }
     static func shellChildren(_ category: DisplayCategory) -> [DisplayCategory] {
         if category.id == DeveloperSelectionGroup.integrationsID {
-            return [DisplayCategory(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal", items: category.items)]
+            return ShellIntegration.allCases.compactMap { provider in
+                let items = category.items.filter { ShellIntegration.provider($0.id) == provider }
+                return items.isEmpty ? nil : DisplayCategory(id: provider.id, title: provider.rawValue, symbol: "terminal", items: items)
+            }
         }
         if isSettings(category) {
             return ShellSettingGroup.sections(category.items, by: \.shellSettingGroup).map { group, items in
@@ -294,9 +297,9 @@ struct EnvironmentComparisonDomain: View {
         let aliases = category.items.filter { !$0.id.hasPrefix("shell-zsh:shell-script:") && !environmentIDs.contains($0.id) }
         return [(ShellCommandPresentation.aliasesID, "Aliases & Functions", "terminal", aliases),
                 (ShellCommandPresentation.scriptsID, "Scripts", "applescript", scripts),
-                (DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && !$0.id.hasPrefix("shell-zsh:shell-starship-") }),
+                (DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && ShellIntegration.provider($0.id) == nil }),
                 (DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") }),
-                (DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", environment.filter { $0.id.hasPrefix("shell-zsh:shell-starship-") })].compactMap { id, title, symbol, items in
+                (DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", environment.filter { ShellIntegration.provider($0.id) != nil })].compactMap { id, title, symbol, items in
             items.isEmpty ? nil : DisplayCategory(id: id, title: title, symbol: symbol, items: items)
         }
     }

@@ -65,7 +65,7 @@ private struct StatusAnchorFrames: PreferenceKey {
         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { preconditionFailure("Native render unavailable") }
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/\(name).png"))
+        try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("\(name).png"))
         window.close()
     }
 
@@ -347,7 +347,7 @@ private struct StatusAnchorFrames: PreferenceKey {
             precondition(host.bounds.width == CGFloat(width))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!
-                .write(to: URL(fileURLWithPath: "build/Debug/Status-colors-\(name)-\(width).png"))
+                .write(to: DesktopTestArtifacts.directory.appendingPathComponent("Status-colors-\(name)-\(width).png"))
         }
         precondition(EnvironmentComparisonMetricsLayout.columns(.infinity, count: 5) == 5)
         precondition(EnvironmentComparisonMetricsLayout.columns(0, count: 5) == 1)
@@ -438,7 +438,7 @@ private struct StatusAnchorFrames: PreferenceKey {
             precondition(scroll.convert(scroll.bounds, to: host) == scrollFrame)
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Status-colors-viewport-\(position)-\(width).png"))
+            try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Status-colors-viewport-\(position)-\(width).png"))
         }
         window.close()
     }
@@ -813,14 +813,14 @@ private struct StatusAnchorFrames: PreferenceKey {
         try secureRender(EnvironmentComparisonView(result: result, categoryExpansion: .constant(["macos-settings", CaptureHierarchy.Group.vscode.id])), name: "standard-expanded", height: 1800)
         try secureRender(EnvironmentComparisonView(result: result, categoryExpansion: .constant(Set(DeveloperSelectionGroup.allCases.map(\.id)))), name: "developer-expanded", height: 1800)
         try secureRender(EnvironmentComparisonView(result: result, categoryExpansion: .constant(Set(DeveloperSelectionGroup.allCases.map(\.id) + ["git-repositories", "workspace-folders", "ssh-configuration"]))), name: "developer-details", height: 2100)
-        let output = URL(fileURLWithPath: "build/Debug/StatusFinalGrouping", isDirectory: true)
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("StatusFinalGrouping", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         try data(raw).write(to: output.appendingPathComponent("comparison-fixture.json"))
         print("PASS: Static Status sections preserve every included matching/differing/unsupported item and diagnostic, counts once, hides absent groups, retains unknown evidence and nested disclosures")
     }
 
     @MainActor static func secureRender<V: View>(_ view: V, name: String, sheet: Bool = false, height: CGFloat = 1000) throws {
-        let directory = URL(fileURLWithPath: "/private/tmp/macseed-check-legacy-visuals")
+        let directory = DesktopTestArtifacts.directory.appendingPathComponent("legacy-check")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for dark in [false, true] {
             _ = NSApplication.shared
@@ -1254,6 +1254,7 @@ private struct StatusAnchorFrames: PreferenceKey {
     }
 
     @MainActor static func main() async throws {
+        defer { DesktopTestArtifacts.finish() }
         if CommandLine.arguments.contains("--concise-messages-only") {
             try conciseMessageChecks()
             try await missingMessageChecks()
@@ -1929,7 +1930,7 @@ private struct StatusAnchorFrames: PreferenceKey {
         let proof: [String: CoreJSON] = ["comparison": raw["comparison"]!, "comparison_records": raw["comparison_records"]!,
             "verification_records": records["verification_records"]!, "diagnostics": records["diagnostics"]!]
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(proof).write(to: URL(fileURLWithPath: "build/Debug/Status-colors-Finder-core-records.json"))
+        try encoder.encode(proof).write(to: DesktopTestArtifacts.directory.appendingPathComponent("Status-colors-Finder-core-records.json"))
         print("PASS: Production Finder records: Show extensions = Missing (absent explicit key), Extension change warning = Different (stored false vs saved true); exact predicates/IDs/diagnostics retained, fixtures unchanged")
     }
 }

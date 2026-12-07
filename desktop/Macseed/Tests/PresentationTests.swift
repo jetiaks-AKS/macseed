@@ -132,8 +132,8 @@ private struct CaptureRefinementHost: View {
     @MainActor static func capturePreviewRefinementChecks(captureOnly: Bool = false) async throws {
         setbuf(stdout, nil)
         _ = NSApplication.shared
-        let root = URL(fileURLWithPath: "/private/tmp/macseed-preview-refinement-" + UUID().uuidString)
-        let output = URL(fileURLWithPath: "build/Debug/CapturePreviewRefinement")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-preview-refinement-" + UUID().uuidString)
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("CapturePreviewRefinement")
         let fm = FileManager.default
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         for folder in ["modules/core/application-interface", "config", "home", "tmp"] {
@@ -477,7 +477,7 @@ private struct CaptureRefinementHost: View {
             && metrics.contains("WorkspaceThreeMetrics { cards(counts) }") && !metrics.contains("no action needed."))
         precondition(source.contains("WorkspaceMetricCard(title: \"Everything Already Matches\", value: \"\\(count) ")
             && source.contains("All selected items already match this Mac.\\nNo changes needed."))
-        let output = URL(fileURLWithPath: "build/Debug/PreviewCleanup")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("PreviewCleanup")
         if !CommandLine.arguments.contains("--no-renders") { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         func render(_ content: RestorePreviewContent, _ name: String) throws -> CGFloat {
             let host = NSHostingView(rootView: content.frame(width: 721).background(Color(nsColor: .windowBackgroundColor)))
@@ -555,7 +555,7 @@ private struct CaptureRefinementHost: View {
         for (selection, expected) in [(Set<String>(), SelectionState.none), (Set([inventory.items[1].id]), .mixed), (all, .all)] {
             precondition(CaptureSecureTransferView(inventory: inventory, selected: selection).selectionState == expected)
         }
-        let output = URL(fileURLWithPath: "build/Debug/ExternalSSH")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("ExternalSSH")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for width: CGFloat in [580, 1040] { for dark in [false, true] {
             var added = false, removed: String?, selection = Set([inventory.items[1].id]), expanded = true
@@ -615,7 +615,7 @@ private struct CaptureRefinementHost: View {
         let suite = "macseed.settings.presentation." + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let output = URL(fileURLWithPath: "build/Debug/SettingsTools")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SettingsTools")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let homebrew = HomebrewSetupModel(host: .init(architecture: .appleSilicon, majorVersion: 27, version: "27.2"),
             preferences: preferences, detect: { .usable }, packageStagingBase: output.appendingPathComponent("unused-packages"))
@@ -671,7 +671,7 @@ private struct CaptureRefinementHost: View {
         precondition(captureSecure.contains("SelectionCategoryDisclosureStyle()") && captureSecure.contains("if expansion?.wrappedValue ?? expanded"))
         let details = try String(contentsOfFile: "Sources/TaskComponents.swift", encoding: .utf8)
         precondition(details.contains("restorePreview && item.sourceDomain == CoreRestorePreparation.secureDomain"))
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HPassphrase")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HPassphrase")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
             (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants($0, T.self) }
@@ -788,7 +788,7 @@ private struct CaptureRefinementHost: View {
         let pending = RestoreTaskPresentation(preview: .init(unresolved, catalog: catalog), plan: unresolved)
         precondition(RestorePreviewMetrics.counts(pending.domains).changes == 3 && !unresolved.secureComparedReady)
         precondition(pending.domains.first { $0.id == secureID }!.items.allSatisfy { !$0.item.action.contains("All saved") && !$0.item.action.contains("Some saved") })
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HSecureCompare")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HSecureCompare")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         _ = NSApplication.shared
         for decision: CoreSecureComparison.Decision in [.allMatch, .importRequired, .conflict] {
@@ -1026,7 +1026,7 @@ private struct CaptureRefinementHost: View {
         print("PASS: Secure Restore hierarchy, independent scope, 3+1 planned/green preservation, genuine blocker, zero-pill omission, FD consent reuse, strict receipt projection and one logical Result count")
 
         _ = NSApplication.shared
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HSecureRestore")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HSecureRestore")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for width: CGFloat in [580, 1040] { for dark in [false, true] {
             for phase in ["mixed-preview", "flat-progress"] {
@@ -1149,7 +1149,7 @@ private struct CaptureRefinementHost: View {
         }
         let inventory = CoreCaptureSecureInventory(status: "present", reason: nil, items: identities)
         try inventory.validate()
-        let output = URL(fileURLWithPath: "build/Debug/SSHUnifiedSelection")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SSHUnifiedSelection")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for (width, dark): (CGFloat, Bool) in [(580, false), (1040, false), (580, true), (1040, true)] {
             // Compare actual shared-row rendering with a checkbox versus its
@@ -1394,7 +1394,7 @@ private struct CaptureRefinementHost: View {
             }
             let verification = await size()
             precondition(verification.width == initial.width && verification.height < 550)
-            let output = URL(fileURLWithPath: "build/Debug/HomebrewStartup", isDirectory: true)
+            let output = DesktopTestArtifacts.directory.appendingPathComponent("HomebrewStartup", isDirectory: true)
             try! FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             host.setFrameSize(verification); host.layoutSubtreeIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -1817,7 +1817,7 @@ private struct CaptureRefinementHost: View {
             let captureImage = captureRenderer.nsImage!
             let captureBitmap = NSBitmapImageRep(data: captureImage.tiffRepresentation!)!
             precondition(captureBitmap.pixelsWide == width)
-            try! captureBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/CaptureConfirmation-details-\(width).png"))
+            try! captureBitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("CaptureConfirmation-details-\(width).png"))
             let content = VStack(alignment: .leading, spacing: 22) {
                 OperationSummaryHeader(title: "Rebuild Completed with Issues", message: "Review the observed results and affected items.",
                     state: .partial, counters: counters, startedAt: Date().addingTimeInterval(-342),
@@ -1834,7 +1834,7 @@ private struct CaptureRefinementHost: View {
             if let image = renderer.nsImage, let tiff = image.tiffRepresentation,
                let bitmap = NSBitmapImageRep(data: tiff), let png = bitmap.representation(using: .png, properties: [:]) {
                 precondition(bitmap.pixelsWide == width)
-                try! png.write(to: URL(fileURLWithPath: "build/Debug/RestoreUIv2-\(width).png"))
+                try! png.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreUIv2-\(width).png"))
             } else { preconditionFailure("Restore UI snapshot could not render") }
         }
         let source = try! String(contentsOfFile: "Sources/TaskComponents.swift", encoding: .utf8)
@@ -1898,7 +1898,7 @@ private struct CaptureRefinementHost: View {
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 let name = task == .capture ? "Capture" : "Restore"
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/\(name)InitialUIv2-\(label).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("\(name)InitialUIv2-\(label).png"))
                 window.close()
             }
         }
@@ -1927,7 +1927,7 @@ private struct CaptureRefinementHost: View {
                 let bitmap = NSBitmapImageRep(cgImage: image)
                 precondition(bitmap.pixelsWide == width && bitmap.pixelsHigh < 700)
                 try! bitmap.representation(using: .png, properties: [:])!.write(to:
-                    URL(fileURLWithPath: "build/Debug/Home-\(scheme)-\(width).png"))
+                    DesktopTestArtifacts.directory.appendingPathComponent("Home-\(scheme)-\(width).png"))
             }
         }
         print("PASS: Leaf Home hero and three action tiles render at supported widths in Light/Dark")
@@ -1984,7 +1984,7 @@ private struct CaptureRefinementHost: View {
             renderer.scale = 1
             let bitmap = NSBitmapImageRep(data: renderer.nsImage!.tiffRepresentation!)!
             precondition(bitmap.pixelsWide == width && bitmap.pixelsHigh < 1800, "Narrow content must reflow without unbounded card/item height")
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestoreUnified-setting-labels-\(width).png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreUnified-setting-labels-\(width).png"))
             let unsupported = CoreRestoreInspection.Area(domain: "macos-finder", label: "Finder", selectionMode: "category", availability: "unsupported", reason: "source_unsupported", items: [])
             precondition(ImageRenderer(content: RestoreMacOSAreaDetails(area: unsupported, expansion: .constant(true)).padding(28).frame(width: CGFloat(width))).nsImage != nil)
         }
@@ -2285,7 +2285,7 @@ private struct CaptureRefinementHost: View {
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/FinalCorrections-\(name).png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("FinalCorrections-\(name).png"))
             window.close()
         }
         let model = CaptureModel(runtime: CoreRuntime())
@@ -2373,7 +2373,7 @@ private struct CaptureRefinementHost: View {
             let content = TaskDomainList(domains: applicationDomains + [parent], restoreSettingsPreview: true,
                 settingsCategories: [finder, dock], expansion: .constant(Set(applicationDomains.map(\.id) + [parent.id, finder.id, dock.id])))
             let image = bitmap(content.padding(16).background(Color(nsColor: .windowBackgroundColor)), width: width)
-            try! image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Restore-Compact-Matches-\(Int(width)).png"))
+            try! image.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Restore-Compact-Matches-\(Int(width)).png"))
             let controller = NSHostingController(rootView: content.environment(\.workflowListViewport, true))
             controller.sizingOptions = []
             let host = controller.view
@@ -2408,7 +2408,7 @@ private struct CaptureRefinementHost: View {
         let statusCategory = DisplayCategory(id: "homebrew-packages", title: "Homebrew Packages", symbol: "shippingbox", items: [match.item])
         let statusImage = bitmap(EnvironmentComparisonDomain(category: statusCategory, counts: [.match: 1], expansion: .constant(true))
             .padding(16).background(Color(nsColor: .windowBackgroundColor)), width: 721)
-        try! statusImage.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Status-Matched-Leaves.png"))
+        try! statusImage.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Status-Matched-Leaves.png"))
         precondition(TaskRowState.matching.rawValue == "Already Matches" && TaskRowState.matching.symbol == "checkmark.circle.fill")
         precondition(ImageRenderer(content: TaskStatusLabel(state: .planned)).cgImage!.width > 80)
         print("PASS: Status-style matched leaves across Preview apps/packages/extensions/Finder/Dock/Git/Workspace; textual category/planned states, accessibility and native scroll range at 721/921pt")
@@ -2452,7 +2452,7 @@ private struct CaptureRefinementHost: View {
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/FinalUI-" + name + ".png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("FinalUI-" + name + ".png"))
             window.close()
         }
         render(HStack(alignment: .top, spacing: 24) { preview(729); preview(344) }, name: "Restore-Preview", width: 1153, height: 1280)
@@ -2504,7 +2504,7 @@ private struct CaptureRefinementHost: View {
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/ExecutionVisual-" + name + ".png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("ExecutionVisual-" + name + ".png"))
             window.close()
         }
         render(VStack(alignment: .leading, spacing: 20) {
@@ -2553,7 +2553,7 @@ private struct CaptureRefinementHost: View {
         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
         let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Neutral-Unverified-Rebuild-Cancelled.png"))
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Neutral-Unverified-Rebuild-Cancelled.png"))
         window.close()
         print("PASS: Result-only neutral Unverified/questionmark.circle; other colors/symbols and global Unverified unchanged; one Rebuild Cancelled render")
     }
@@ -2633,7 +2633,7 @@ private struct CaptureRefinementHost: View {
             let summary = RestoreResultSummary(domains: domains, result: result, appStore: apps)
             precondition(RestoreResultSummaryView(summary: summary, outcome: .clean).attentionExplanation == caption)
         }
-        let output = URL(fileURLWithPath: "build/Debug/SummaryMetrics", isDirectory: true)
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SummaryMetrics", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         func height<V: View>(_ view: V, width: CGFloat) -> CGFloat {
             // The one-point marker makes an empty production view measurable.
@@ -3210,8 +3210,7 @@ private struct CaptureRefinementHost: View {
                     }
                     let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                     host.cacheDisplay(in: host.bounds, to: bitmap)
-                    try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                        "build/Debug/CaptureResult-closure-\(name)-\(Int(size.width))-\(dark ? "dark" : "light").png"))
+                    try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("CaptureResult-closure-\(name)-\(Int(size.width))-\(dark ? "dark" : "light").png"))
                     window.close()
                 }
             }
@@ -3270,8 +3269,7 @@ private struct CaptureRefinementHost: View {
                     precondition(rendered.nsImage != nil)
                     if size == .large && !CommandLine.arguments.contains("--no-renders") {
                         let bitmap = NSBitmapImageRep(cgImage: rendered.cgImage!)
-                        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                            "build/Debug/RestoreLayout-expanded-\(index)-\(Int(width)).png"))
+                        try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreLayout-expanded-\(index)-\(Int(width)).png"))
                     }
                 }
             }
@@ -3437,7 +3435,7 @@ private struct CaptureRefinementHost: View {
                 }.padding(.horizontal, 32).frame(width: width)
                     .environment(\.restoreTrailingSamples, references)
                 let bitmap = NSBitmapImageRep(cgImage: ImageRenderer(content: markedRows).cgImage!)
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Preview-markers-\(Int(width))-\(expected).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Preview-markers-\(Int(width))-\(expected).png"))
                 var origins: [Int] = [], lastY = -100
                 for y in 0..<bitmap.pixelsHigh {
                     let left = (0..<bitmap.pixelsWide).first { x in
@@ -3472,7 +3470,7 @@ private struct CaptureRefinementHost: View {
                 .padding(.horizontal, 32).frame(width: width)
                 .environment(\.restoreTrailingSamples, references)
             let badgeBitmap = NSBitmapImageRep(cgImage: ImageRenderer(content: badgeProbe).cgImage!)
-            try! badgeBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Preview-badge-probe-\(Int(width)).png"))
+            try! badgeBitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Preview-badge-probe-\(Int(width)).png"))
             var badgeOrigins: [Int] = []
             for y in 0..<badgeBitmap.pixelsHigh {
                 for x in 0..<badgeBitmap.pixelsWide {
@@ -3491,7 +3489,7 @@ private struct CaptureRefinementHost: View {
                 .padding(16).frame(width: width).background(Color(nsColor: .windowBackgroundColor))
             let renderer = ImageRenderer(content: probe)
             let bitmap = NSBitmapImageRep(cgImage: renderer.cgImage!)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestorePreview-status-grid-\(Int(width)).png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestorePreview-status-grid-\(Int(width)).png"))
             print("PASS: Preview \(width) pt: 8/75/77 status markers align through expansion; Planned badge is measured separately")
         }
         let source = try! String(contentsOfFile: "Sources/TaskComponents.swift")
@@ -3583,7 +3581,7 @@ private struct CaptureRefinementHost: View {
             let image = renderer.nsImage!
             precondition(image.size.width == width)
             let data = NSBitmapImageRep(cgImage: renderer.cgImage!).representation(using: .png, properties: [:])!
-            try! data.write(to: URL(fileURLWithPath: "build/Debug/AppStore-Final-\(Int(width)).png"))
+            try! data.write(to: DesktopTestArtifacts.directory.appendingPathComponent("AppStore-Final-\(Int(width)).png"))
         }
         let source = try! String(contentsOfFile: "Sources/RestoreView.swift")
         let appScreen = source.components(separatedBy: "struct AppStoreRestoreScreen:")[1].components(separatedBy: "struct AppStoreRestoreActions:")[0]
@@ -3703,8 +3701,7 @@ private struct CaptureRefinementHost: View {
             if iteration == 2 {
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                    "build/Debug/RestorePreview-expand-bottom-\(counts.reduce(0, +)).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestorePreview-expand-bottom-\(counts.reduce(0, +)).png"))
                 for step in 0...20 {
                     let start = CFAbsoluteTimeGetCurrent()
                     scroller.contentView.scroll(to: NSPoint(x: 0,
@@ -3724,7 +3721,7 @@ private struct CaptureRefinementHost: View {
             "scroll_step_max_ms": scrollSteps.max() ?? 0], options: [.sortedKeys]), encoding: .utf8)!)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestorePreview-expand-placement.png"))
+        try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestorePreview-expand-placement.png"))
     }
 
     @MainActor static func conciseWorkflowChecks() {
@@ -3814,7 +3811,7 @@ private struct CaptureRefinementHost: View {
             let render = ImageRenderer(content: view.padding(20).frame(width: 900).background(Color(nsColor: .windowBackgroundColor)))
             guard let cg = render.cgImage else { preconditionFailure("No error fixture render") }
             let bitmap = NSBitmapImageRep(cgImage: cg)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/\(name).png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("\(name).png"))
         }
         #endif
         print("PASS: concise workflow disclosures, scoped prerequisites, honest item counts, independent errors, privacy and two error fixture renders")
@@ -3972,7 +3969,7 @@ private struct CaptureRefinementHost: View {
         func snapshot(_ size: CGSize) {
             let bitmap = host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds)!
             host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Workflow-Native-Status-\(Int(size.width)).png"))
+            try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Workflow-Native-Status-\(Int(size.width)).png"))
         }
         for size in [MainWindowPolicy.minimum, MainWindowPolicy.preferred] {
             window.setContentSize(size); settle()
@@ -4265,7 +4262,7 @@ private struct CaptureRefinementHost: View {
                 scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView); flush(host)
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Workflow-\(name)-\(Int(size.width)).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Workflow-\(name)-\(Int(size.width)).png"))
                 window.close()
             }
         }
@@ -4279,7 +4276,7 @@ private struct CaptureRefinementHost: View {
         _ = NSApplication.shared; NSApp.setActivationPolicy(.accessory); NSApp.appearance = NSAppearance(named: .aqua)
         // Only a disposable protocol fixture supplies the selection model. No
         // real discovery, capture, restore or system inspection is performed.
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("macseed-alignment-" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-alignment-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("modules/core/application-interface"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("config"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -4330,7 +4327,7 @@ private struct CaptureRefinementHost: View {
         func snapshot(_ host: NSView, _ name: String) throws {
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Alignment-" + name + ".png"))
+            try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Alignment-" + name + ".png"))
         }
         for width: CGFloat in [721, 921] {
             let content = HStack(alignment: .top, spacing: 20) {
@@ -4493,7 +4490,7 @@ private struct CaptureRefinementHost: View {
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
             if !CommandLine.arguments.contains("--no-renders") {
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Preview-Notices-\(name).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Preview-Notices-\(name).png"))
             }
             print("PASS: \(name), \(Int(size.width))x\(Int(size.height)), Fix Issues=\(canFix), viewport=\(Int(scroll.contentView.bounds.height)), footer fixed, bottom reachable")
             window.close()
@@ -4541,7 +4538,7 @@ private struct CaptureRefinementHost: View {
     @MainActor static func restoreActualChangesChecks() async throws {
         setbuf(stdout, nil)
         _ = NSApplication.shared; NSApp.appearance = NSAppearance(named: .aqua)
-        let output = URL(fileURLWithPath: "build/Debug/RestoreActualChanges", isDirectory: true)
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("RestoreActualChanges", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-result-details-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
@@ -4887,7 +4884,7 @@ private struct CaptureRefinementHost: View {
 
     @MainActor static func restorePreviewGroupingChecks() {
         setbuf(stdout, nil)
-        try! FileManager.default.createDirectory(atPath: "build/Debug/RestorePreviewRefinement", withIntermediateDirectories: true)
+        try! FileManager.default.createDirectory(at: DesktopTestArtifacts.directory.appendingPathComponent("RestorePreviewRefinement"), withIntermediateDirectories: true)
         _ = NSApplication.shared
         NSApp.appearance = NSAppearance(named: .aqua)
         // Project a selected Core plan through the same adapters as production.
@@ -5043,7 +5040,7 @@ private struct CaptureRefinementHost: View {
                 guard !CommandLine.arguments.contains("--no-renders") else { return }
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try! bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestorePreviewRefinement/Preview-\(name)-\(Int(width)).png"))
+                try! bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestorePreviewRefinement/Preview-\(name)-\(Int(width)).png"))
             }
             snapshot("collapsed")
             snapshot("collapsed-automatic", fraction: 1)
@@ -5345,7 +5342,7 @@ private struct CaptureRefinementHost: View {
         // that cacheDisplay does not capture. Capture only this fixture's window;
         // automated suites do not require screen-recording permission.
         if CommandLine.arguments.contains("--native-help-screenshot") {
-            let output = URL(fileURLWithPath: "build/Debug/DeveloperSelection")
+            let output = DesktopTestArtifacts.directory.appendingPathComponent("DeveloperSelection")
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let screenshot = Process()
             screenshot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -5388,7 +5385,7 @@ private struct CaptureRefinementHost: View {
         defer { NSApp.appearance = previousAppearance }
         try await shellContextHelpChecks()
         try await shellParentConsentChecks()
-        let output = URL(fileURLWithPath: "build/Debug/SelectionHelpPolish")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SelectionHelpPolish")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
             (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants($0, T.self) }
@@ -5699,7 +5696,17 @@ private struct CaptureRefinementHost: View {
         print("PASS: shared developer accent includes synthetic Git/SSH/Workspace/Shell parents and every child; Standard Setup remains blue")
     }
 
+    @MainActor static func environmentSelectionSummaryChecks() {
+        for (selected, total, title, muted) in [(0, 0, "Not Selected", true), (0, 3, "Not Selected", true),
+                                                (2, 3, "2 of 3 selected", false), (3, 3, "All Selected", true)] {
+            let status = CaptureStatusText.parentSelection(selected, total: total)
+            precondition(status.title == title && status.secondary == muted && status.state == nil)
+        }
+        print("PASS: Variables & PATH selection summaries and emphasis")
+    }
+
     @MainActor static func shellUIStatusChecks() async throws {
+        environmentSelectionSummaryChecks()
         _ = NSApplication.shared
         let hover = ScriptPathHover()
         hover.setHovered(true)
@@ -6193,7 +6200,45 @@ private struct CaptureRefinementHost: View {
         }
     }
 
+    static func shellDeclarationCheckInfoChecks() throws {
+        typealias Object = [String: Any]
+        let suffix = String(repeating: "a", count: 64)
+        let path = "shell-path-operation:" + suffix
+        let setting = "shell-setting:" + suffix
+        for ids in [[path], [setting], [path, setting]] {
+            for missing in [false, true] {
+                let rows = ids.enumerated().map { index, id in
+                    ["record_id": "v:\(index)", "domain": "shell-zsh", "item_id": id,
+                     "support": "supported", "comparison_kind": missing && index == 0 ? "missing" : "matching"]
+                }
+                let owners = ids.enumerated().map { index, id in
+                    ["record_id": "v:\(index)", "domain": "shell-zsh", "item_id": id,
+                     "predicate": CoreCaptureInventoryRow.Item.environmentPredicate(id)!]
+                }
+                let counts = ["matching": ids.count - (missing ? 1 : 0), "missing": missing ? 1 : 0,
+                    "differing": 0, "unverified": 0, "unsupported": 0, "unresolved": 0, "extra": 0, "unknown_difference": 0]
+                let payload: Object = ["read_only": true, "publication_occurred": false, "target_mutation_may_have_started": false,
+                    "comparison": ["status": "complete", "verdict": missing ? "differences_detected" : "no_differences_detected",
+                        "also_incomplete": false, "counts": counts], "comparison_records": rows,
+                    "verification": ["status": "complete"], "extra": ["domains": [], "items": []],
+                    "records": ["status": "complete", "verification_records": owners, "operation_records": [],
+                        "coverage_records": [["record_id": "c:scope", "domain": "shell-zsh", "item_id": "scope",
+                            "disposition": "resolved", "source_status": "partial"]],
+                        "diagnostics": [["record_id": "c:scope", "code": "shell_activation_unknown", "severity": "info", "phase": "scope"]]]]
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let result = try EnvironmentStatusPresentation(JSONDecoder().decode(CoreComparisonResult.self, from: data))
+                precondition(result.coverageHelp.isEmpty && result.counts["matching"] == counts["matching"] && result.counts["missing"] == counts["missing"])
+                let items = result.categories.flatMap(\.items)
+                precondition(Set(items.map(\.id)) == Set(ids.map { "shell-zsh:" + $0 }))
+                precondition(items.allSatisfy { !$0.action.contains(ShellCommandPresentation.activationScope) })
+            }
+        }
+        print("PASS: Check omits routine activation Info for Variables & PATH and Shell Settings in single and mixed selections; match and missing counts preserved")
+    }
+
     @MainActor static func shellAliasPresentationChecks() async throws {
+        let artifacts = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        try shellDeclarationCheckInfoChecks()
         typealias Object = [String: Any]
         func data(_ object: Object) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
         let names = ["c.", "ll"]
@@ -6320,8 +6365,10 @@ private struct CaptureRefinementHost: View {
                 host.frame = window.contentView!.bounds; host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                    "build/Debug/Shell-Check-\(width)-\(dark ? "dark" : "light").png"))
+                if let artifacts {
+                    try bitmap.representation(using: .png, properties: [:])!.write(to:
+                        artifacts.appendingPathComponent("Shell-Check-\(width)-\(dark ? "dark" : "light").png"))
+                }
                 window.close()
             }
         }
@@ -6415,7 +6462,10 @@ private struct CaptureRefinementHost: View {
                 let mixed = try presentation(reasonCheck)
                 precondition(mixed.categories[0].items.count == 2 && mixed.attentionCount == 1)
                 precondition(mixed.coverageHelp[ShellCommandPresentation.aliasesID]?.contains("exact saved definitions match") == true)
-                precondition(mixed.coverageHelp[DeveloperSelectionGroup.environmentID] == ShellCommandPresentation.activationScope)
+                precondition(Set(mixed.coverageHelp.keys) == [ShellCommandPresentation.aliasesID])
+                precondition(mixed.categories[0].items.first { $0.id == "shell-zsh:" + initializer }?.action
+                    == "Macseed could not verify the provider installation.")
+
             }
         }
         let pathID = "shell-path-operation:" + digest
@@ -6541,8 +6591,10 @@ private struct CaptureRefinementHost: View {
                     host.frame = window.contentView!.bounds; host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                     let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                     host.cacheDisplay(in: host.bounds, to: bitmap)
-                    try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:
-                        "build/Debug/Shell-Dependencies-\(name)-\(width)-\(dark ? "dark" : "light").png"))
+                    if let artifacts {
+                        try bitmap.representation(using: .png, properties: [:])!.write(to:
+                            artifacts.appendingPathComponent("Shell-Dependencies-\(name)-\(width)-\(dark ? "dark" : "light").png"))
+                    }
                     window.close()
                 }
             }
@@ -6764,6 +6816,8 @@ private struct CaptureRefinementHost: View {
             let confirmation = CaptureTaskPresentation(categories: [category], selection: one, phase: .confirmation)
             let warnings = confirmation.domains[0].items.filter { $0.state == .attention }
             precondition(warnings.count == 1 && warnings[0].item.action.contains("1 Alias eligible to save."))
+            precondition(warnings[0].item.action.contains(message))
+            if code == "unsafe_source" { precondition(warnings[0].item.action.contains("Review its ownership and permissions")) }
             let result = CaptureResultPresentation(publication: publication,
                 notices: [.init(id: "shell-zsh", title: category.title, symbol: category.symbol, items: category.notices)],
                 shellObservation: observation, savedAliasCount: 1)
@@ -7211,7 +7265,7 @@ private struct CaptureRefinementHost: View {
                 precondition(!DiagnosticReportPrivacy.text(DiagnosticReportPrivacy.facts(fact)).contains("private-zebra"))
             }
         }
-        let output = URL(fileURLWithPath: "build/ssh-host-preview-counts", isDirectory: true)
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("ssh-host-preview-counts", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for (width, scheme) in [(CGFloat(420), ColorScheme.light), (720, .light), (720, .dark)] {
             for (name, view) in [
@@ -7439,10 +7493,13 @@ private struct CaptureRefinementHost: View {
         precondition(RestorePreviewCategoryStatus(domain: unverifiedCategory, stateTitles: [:], expanded: true, containsCategories: true).isRedundant)
         precondition(!RestorePreviewCategoryStatus(domain: unverifiedCategory, stateTitles: [:], expanded: true).isRedundant)
         precondition(unverifiedCategory.items.first?.state == .unverified)
-        let fileDomain = TaskDomainPresentation(id: "shell-zsh", title: "Aliases & Functions", symbol: "terminal", items: [file], previewOnly: true)
+        let suffix = String(repeating: "a", count: 64)
+        let mixedShell = ["shell-fzf-init:", "shell-setting:", "shell-path-operation:"].map { item("shell-zsh", $0 + suffix) } + [file]
+        let fileDomain = TaskDomainPresentation(id: "shell-zsh", title: "Aliases & Functions", symbol: "terminal", items: mixedShell, previewOnly: true)
         for expanded in [false, true] {
             let view = TaskDomainList(domains: [fileDomain], restoreSettingsPreview: true, restorePreviewHierarchy: true,
-                expansion: .constant(expanded ? [DeveloperSelectionGroup.shell.id, ShellCommandPresentation.scriptsID] : [DeveloperSelectionGroup.shell.id])).frame(width: 985)
+                expansion: .constant(expanded ? RestorePreviewHierarchy.disclosureIDs([fileDomain], settings: [])
+                    : [DeveloperSelectionGroup.shell.id, ShellCommandPresentation.commandsID])).frame(width: 985)
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
@@ -7450,6 +7507,11 @@ private struct CaptureRefinementHost: View {
             try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
             precondition(!header(host, "Shell").contains("Needs Attention"))
             precondition(header(host, "Scripts").contains("Needs Attention"))
+            let groups = ["Custom Commands", "Variables & PATH", "Shell Settings", "Shell Integrations"]
+            let seen = elements(host).filter { $0.accessibilityRole?() == .disclosureTriangle }.compactMap { node in
+                groups.first { title in node.accessibilityLabel?() == title || node.accessibilityLabel?()?.hasPrefix(title + ",") == true }
+            }
+            precondition(seen == groups, "Preview Shell subgroup order: " + String(describing: seen))
         }
         let macOS = rows.first { $0.id == "macos-settings" }!
         for expanded in [false, true] {
@@ -7887,7 +7949,8 @@ private struct CaptureRefinementHost: View {
         let screenshots = "macos-screenshots", shell = "shell-zsh", location = "com.apple.screencapture/location"
         let initID = "shell-starship-init:" + String(repeating: "a", count: 64)
         let configID = "shell-starship-config:" + String(repeating: "b", count: 64)
-        let ids = [initID, configID]
+        let tools = ["shell-fzf-init:", "shell-zoxide-init:"].map { $0 + String(repeating: "c", count: 64) }
+        let ids = [initID, configID] + tools
         let catalog = CoreRestoreInspection.Inventory(groups: [.init(id: "macOS Settings", domains: [screenshots]), .init(id: "Shell", domains: [shell])],
             inventory: [.init(domain: screenshots, label: "Screenshots", selectionMode: "category", availability: "available", reason: nil, items: []),
                         .init(domain: shell, label: "Shell", selectionMode: "items", availability: "available", reason: nil,
@@ -7895,8 +7958,8 @@ private struct CaptureRefinementHost: View {
         let rows = ["destination", location].map { ["domain": screenshots, "item_id": $0, "disposition": "satisfied", "action": "none"] }
             + ids.map { ["domain": shell, "item_id": $0, "disposition": "planned", "action": "create"] }
         let raw: [String: Any] = ["prepared_plan_id": planID, "selection": ["categories": [screenshots], "items": [shell: ids]],
-            "selected_categories": [screenshots], "selected_groups": ["macOS Settings", "Shell"], "selected_item_counts": [shell: 2],
-            "include_secure": false, "secure_restore_status": "not_selected", "plan": rows, "starship_activation_ids": [initID],
+            "selected_categories": [screenshots], "selected_groups": ["macOS Settings", "Shell"], "selected_item_counts": [shell: ids.count],
+            "include_secure": false, "secure_restore_status": "not_selected", "plan": rows, "starship_activation_ids": [initID] + tools,
             "readiness": ["ready": true, "ready_scope": "environment", "reentry": "restore_prepare", "conditions": []],
             "has_planned_changes": true, "warning_count": 0, "error_count": 0]
         let plan = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: raw))
@@ -7913,10 +7976,10 @@ private struct CaptureRefinementHost: View {
         }
         for (dir, pref) in [("verified", "verified"), ("mismatch", "verified"), ("unverified", "verified"), ("verified", "unverified")] {
             let facts = [fact(shell, initID, "initializer_declaration", "verified"), fact(shell, configID, "starship_configuration", "verified"),
-                         fact(screenshots, location, "stored_preference", pref), fact(screenshots, "destination", "directory", dir)]
+                         fact(screenshots, location, "stored_preference", pref), fact(screenshots, "destination", "directory", dir)] + tools.map { fact(shell, $0, "initializer_declaration", "verified") }
             let problem = dir != "verified" || pref != "verified"
             let verification: [String: Any] = ["status": "complete", "verdict": problem ? "selected_requirements_incomplete" : "selected_requirements_verified",
-                "selected_count": 4, "verified_count": problem ? 3 : 4, "mismatch_count": dir == "mismatch" ? 1 : 0,
+                "selected_count": facts.count, "verified_count": facts.count - (problem ? 1 : 0), "mismatch_count": dir == "mismatch" ? 1 : 0,
                 "unverified_count": [dir, pref].filter { $0 == "unverified" }.count, "unresolved_count": 0,
                 "warning_count": problem ? 1 : 0, "error_count": 0,
                 "details": ["status": "complete", "verification_records": facts]]
@@ -7926,7 +7989,7 @@ private struct CaptureRefinementHost: View {
                 from: JSONSerialization.data(withJSONObject: payload)), expectedID: planID)
             let final = RestoreTaskPresentation(preview: preview, plan: plan, result: result, executing: true, operationProgress: true)
             let summary = RestoreResultSummary(domains: final.automaticDomains, result: result, appStore: nil)
-            precondition(summary.verifiedRestorationCount == 2 && summary.automaticAttentionCount == (problem ? 1 : 0),
+            precondition(summary.verifiedRestorationCount == ids.count && summary.automaticAttentionCount == (problem ? 1 : 0),
                          "Directory \(dir), preference \(pref): \(summary.verifiedRestorationCount) verified changes, issues \(summary.issues.map(\.id))")
             let affected = final.automaticDomains.flatMap(\.items).filter(RestoreResultDetails.needsAttention).compactMap(\.sourceItemID)
             precondition(affected == (problem ? [dir == "verified" ? location : "destination"] : []))
@@ -7936,7 +7999,7 @@ private struct CaptureRefinementHost: View {
             let wrong = try JSONDecoder().decode([String: CoreJSON].self, from: JSONEncoder().encode(fact(screenshots, id, predicate, "verified")))
             precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [destination], observations: [wrong], operations: []))
         }
-        print("PASS: mixed Shell restore counts two verified changes and independently verifies screenshot preference and directory")
+        print("PASS: mixed Shell restore counts all four integration requirements and independently verifies screenshot preference and directory")
     }
 
     @MainActor static func rebuildResultStabilizationChecks() async throws {
@@ -8045,6 +8108,26 @@ private struct CaptureRefinementHost: View {
         precondition(result.outcome == .attention && result.title == "Rebuild Completed with Issues")
         precondition(summary.verifiedRestorationCount == 8 && summary.attentionCount == nil && verification.unresolved == 1)
         precondition(RestoreResultSummaryView(summary: summary, outcome: .attention, verification: verification).attentionExplanation == "1 Unresolved")
+        var failedPayload = payload
+        let failedRecords = [("launcher", "launcher_destination_conflict"), ("shell-zsh", "shell_publication_uncertain")].map { domain, reason in
+            CoreJSON.object(["domain": .string(domain), "item_id": .string("scope"), "action": .string("restore"),
+                             "outcome": .string("failure"), "reason": .string(reason)])
+        }
+        failedPayload["code"] = .string("bootstrap_failed")
+        failedPayload["execution_status"] = .string("failed")
+        failedPayload["error_count"] = .integer(2)
+        failedPayload["verification"] = .object(["status": .string("complete"), "selected_count": .integer(125),
+            "verified_count": .integer(118), "unverified_count": .integer(7), "mismatch_count": .integer(0),
+            "unresolved_count": .integer(1), "details": .object(["status": .string("complete"),
+                "operation_records": .array(failedRecords)])])
+        let failed = RestoreExecutionPresentation(runtime: runtime, payload: failedPayload, expectedID: planID)
+        let failedSummary = RestoreResultSummary(domains: [shell], result: failed, appStore: nil)
+        let failedView = RestoreResultSummaryView(summary: failedSummary, outcome: failed.outcome,
+            verification: RestoreVerificationSummary(payload: failedPayload))
+        precondition(failedView.attentionExplanation == "7 Unverified · 1 Unresolved")
+        precondition(failedSummary.verifiedRestorationCount == 0)
+        let failureMessage = RestoreResultContent.message(result: failed, summary: failedSummary)
+        precondition(failureMessage.contains("Macseed Launcher") && failureMessage.contains("Shell needs review"))
         for absent in [RestoreVerificationSummary(payload: nil), RestoreVerificationSummary(payload: ["verification": .object(["status": .string("incomplete"), "unresolved_count": .integer(1)])])] {
             precondition(RestoreResultSummaryView(summary: summary, outcome: .attention, verification: absent).attentionExplanation == summary.attentionCaption)
         }
@@ -8166,8 +8249,11 @@ private struct CaptureRefinementHost: View {
     }
 
     @MainActor static func main() async {
+        defer { DesktopTestArtifacts.finish() }
         setbuf(stdout, nil)
         print("CHECK: PresentationTests entry")
+        if CommandLine.arguments.contains("--environment-selection-summary-only") { environmentSelectionSummaryChecks(); return }
+        if CommandLine.arguments.contains("--shell-declaration-check-only") { try! shellDeclarationCheckInfoChecks(); return }
         if CommandLine.arguments.contains("--shell-skips-only") { try! shellSkipProtocolChecks(); return }
         if CommandLine.arguments.contains("--shell-progress-only") { try! await shellProgressChecks(); return }
         developerIconChecks()

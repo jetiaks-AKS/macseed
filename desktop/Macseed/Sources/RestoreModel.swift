@@ -136,7 +136,7 @@ struct RestorePreviewPresentation {
             let declarationAction: String?
             if let detail {
                 switch (row.disposition, row.reason) {
-                case ("planned", _) where CoreCaptureInventoryRow.Item.isStarshipID(row.itemID):
+                case ("planned", _) where CoreCaptureInventoryRow.Item.isIntegrationID(row.itemID):
                     declarationAction = row.diagnostic?.explanation ?? reasonMessage ?? ""
                 case ("planned", _): declarationAction = "Missing declaration. Will restore in " + detail.origin + "."
                 case ("conflict", "target_conflict") where detail.homebrewEnvironment == true:
@@ -202,7 +202,7 @@ struct RestoreProgressRow {
             if ShellDefinitionPresentation.kind(entry.itemID) != nil { titles.insert("Aliases & Functions") }
             else if entry.itemID.hasPrefix("shell-script:") { titles.insert("Scripts") }
             else if CoreCaptureInventoryRow.Item.isSettingID(entry.itemID) { titles.insert(DeveloperSelectionGroup.settingsTitle) }
-            else if CoreCaptureInventoryRow.Item.isStarshipID(entry.itemID) { titles.insert(DeveloperSelectionGroup.integrationsTitle) }
+            else if CoreCaptureInventoryRow.Item.isIntegrationID(entry.itemID) { titles.insert(DeveloperSelectionGroup.integrationsTitle) }
             else if CoreCaptureInventoryRow.Item.isEnvironmentID(entry.itemID) { titles.insert("Variables & PATH") }
             else { titles.insert(row.title == DeveloperSelectionGroup.settingsTitle ? DeveloperSelectionGroup.settingsTitle : shell) }
         }
@@ -351,9 +351,9 @@ struct RestoreProgressRow {
     var shellDeclarationItems: [CoreRestoreInspection.Item] {
         selectionAreas.first { $0.id == "shell-zsh" }?.items.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.id) } ?? []
     }
-    var shellEnvironmentItems: [CoreRestoreInspection.Item] { shellDeclarationItems.filter { $0.environment?.settingGroup == nil && !CoreCaptureInventoryRow.Item.isStarshipID($0.id) } }
-    var starshipItems: [CoreCaptureInventoryRow.Item] {
-        shellDeclarationItems.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.id) }.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }
+    var shellEnvironmentItems: [CoreRestoreInspection.Item] { shellDeclarationItems.filter { $0.environment?.settingGroup == nil && !CoreCaptureInventoryRow.Item.isIntegrationID($0.id) } }
+    var integrationItems: [CoreCaptureInventoryRow.Item] {
+        shellDeclarationItems.filter { CoreCaptureInventoryRow.Item.isIntegrationID($0.id) }.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }
     }
     var shellSettingItems: [CoreCaptureInventoryRow.Item] {
         shellDeclarationItems.filter { $0.environment?.settingGroup != nil }.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }
@@ -761,7 +761,7 @@ struct RestoreProgressRow {
         CoreRestoreSelection(categories: selectedCategories.sorted(), items: requirementItems.filter { !$0.value.isEmpty }.mapValues { $0.sorted() })
     }
     var selectedAreaCount: Int {
-        guard [2, 3, 4, 5].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
+        guard [2, 3, 4, 5, 6].contains(inspection?.requiredFeatures?["shell-state"] ?? 0) else {
             return selectedCategories.count + requirementItems.filter { !$0.value.isEmpty }.count
         }
         return CoreCaptureCounts.domains(categories: selectedCategories, items: selectedItems, scripts: authorizedShellScripts)
@@ -772,7 +772,7 @@ struct RestoreProgressRow {
         if !shellDeclarationItems.isEmpty {
             states = eligibleAreas.filter { $0.id != "shell-zsh" }.map(selectionState)
             let selected = selectedItems["shell-zsh"] ?? []
-            for ids in [Array(parentShellAliases), shellEnvironmentItems.map(\.id), shellSettingItems.map(\.itemID), starshipItems.map(\.itemID)] where !ids.isEmpty {
+            for ids in [Array(parentShellAliases), shellEnvironmentItems.map(\.id), shellSettingItems.map(\.itemID), integrationItems.map(\.itemID)] where !ids.isEmpty {
                 states.append(SelectionState.summarize(selected: selected, children: ids))
             }
             if !parentShellScripts.isEmpty {
@@ -1731,12 +1731,15 @@ struct RestoreResultFindings {
 
 // Presentation-only global issues; item/category diagnostics remain in their own rows.
 extension RestoreExecutionPresentation {
-    static func launcherFailureReason(events: [CoreEvent], payload: [String: CoreJSON]? = nil) -> String? {
+    static func operationRecords(events: [CoreEvent], payload: [String: CoreJSON]?) -> [[String: CoreJSON]] {
         var records = events.filter { $0.type == "operation_record" }.compactMap(\.data)
         if case .array(let rows) = payload?["verification"]?.object?["details"]?.object?["operation_records"] {
             records += rows.compactMap(\.object)
         }
-        let failure = records.last { $0["domain"]?.string == "launcher" && $0["outcome"]?.string == "failure" }
+        return records
+    }
+    static func launcherFailureReason(events: [CoreEvent], payload: [String: CoreJSON]? = nil) -> String? {
+        let failure = operationRecords(events: events, payload: payload).last { $0["domain"]?.string == "launcher" && $0["outcome"]?.string == "failure" }
         guard failure != nil || events.contains(where: { $0.type == "execution_event" && $0.data?["domain"]?.string == "launcher"
             && $0.data?["state"]?.string == "failed" }) else { return nil }
         return failure?["reason"]?.string ?? "unknown"

@@ -304,17 +304,6 @@ struct EnvironmentStatusPresentation {
                 let definitions = facts.filter { $0.itemID.hasPrefix("shell-alias:") || $0.itemID.hasPrefix("shell-function:") }
                 let scripts = facts.filter { $0.itemID.hasPrefix("shell-script:") }
                 let environment = facts.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.itemID) }
-                if !environment.isEmpty {
-                    let settings = environment.filter { CoreCaptureInventoryRow.Item.isSettingID($0.itemID) }
-                    let variables = environment.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.itemID) }
-                    let single = definitions.isEmpty && scripts.isEmpty && (settings.isEmpty || variables.isEmpty)
-                    for (id, items) in [(DeveloperSelectionGroup.settingsID, settings),
-                                        (DeveloperSelectionGroup.environmentID, variables)] where !items.isEmpty {
-                        coverageHelp[single ? "shell-zsh" : id] = items.allSatisfy { $0.comparisonKind == "matching" }
-                            ? "The saved declarations and required prerequisites match. Dynamic Shell startup was not executed."
-                            : ShellCommandPresentation.activationScope
-                    }
-                }
                 if !definitions.isEmpty || !scripts.isEmpty {
                     let category = definitions.isEmpty ? ShellCommandPresentation.scriptsID : ShellCommandPresentation.aliasesID
                     let members = definitions.isEmpty ? scripts : definitions
@@ -534,7 +523,7 @@ struct EnvironmentStatusPresentation {
             let environment = domain == "shell-zsh" && result.records.verificationRecords.contains { $0.domain == domain && CoreCaptureInventoryRow.Item.isEnvironmentID($0.itemID) }
             let declarations = result.records.verificationRecords.filter { $0.domain == domain && CoreCaptureInventoryRow.Item.isEnvironmentID($0.itemID) }
             let settings = declarations.filter { CoreCaptureInventoryRow.Item.isSettingID($0.itemID) }
-            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.itemID) }
+            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isIntegrationID($0.itemID) }
             let mixed = !integrations.isEmpty || scriptShell || (!settings.isEmpty && settings.count < declarations.count)
             let shellTitle = environment ? (mixed ? "Shell" : (settings.isEmpty ? "Variables & PATH" : DeveloperSelectionGroup.settingsTitle)) : nil
             // Keep Check's existing single category, with a title that also covers files.
@@ -656,11 +645,11 @@ struct EnvironmentStatusSection: Identifiable {
                 return [DisplayCategory(id: ShellCommandPresentation.commandsID, title: "Custom Commands", symbol: "terminal",
                                         items: member.items.filter { !ids.contains($0.id) }),
                         DisplayCategory(id: DeveloperSelectionGroup.environmentID, title: "Variables & PATH", symbol: "list.bullet.rectangle",
-                                        items: environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && !$0.id.hasPrefix("shell-zsh:shell-starship-") }),
+                                        items: environment.filter { !$0.id.hasPrefix("shell-zsh:shell-setting:") && ShellIntegration.provider($0.id) == nil }),
                         DisplayCategory(id: DeveloperSelectionGroup.settingsID, title: DeveloperSelectionGroup.settingsTitle, symbol: "slider.horizontal.3",
                                         items: environment.filter { $0.id.hasPrefix("shell-zsh:shell-setting:") }),
                         DisplayCategory(id: DeveloperSelectionGroup.integrationsID, title: DeveloperSelectionGroup.integrationsTitle, symbol: "terminal",
-                                        items: environment.filter { $0.id.hasPrefix("shell-zsh:shell-starship-") })].filter { !$0.items.isEmpty }
+                                        items: environment.filter { ShellIntegration.provider($0.id) != nil })].filter { !$0.items.isEmpty }
             }
             return Entry(category: DisplayCategory(id: id, title: title, symbol: symbol,
                 items: children.flatMap(\.items)), children: children)

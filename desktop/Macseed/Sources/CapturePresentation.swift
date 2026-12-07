@@ -104,7 +104,7 @@ enum DeveloperSelectionGroup: String, CaseIterable, Identifiable {
     static let settingsID = "shell-settings"
     static let environmentID = "shell-environment"
     static func categoryGroup(for id: String) -> Self? {
-        if [ShellCommandPresentation.commandsID, ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID, environmentID, settingsID, integrationsID, starshipID].contains(id)
+        if [ShellCommandPresentation.commandsID, ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID, environmentID, settingsID, integrationsID].contains(id) || ShellIntegration.allCases.contains(where: { $0.id == id })
             || ShellSettingGroup.allCases.contains(where: { $0.disclosureID == id }) { return .shell }
         return allCases.first { $0.id == id } ?? group(for: id)
     }
@@ -137,7 +137,7 @@ enum DeveloperSelectionGroup: String, CaseIterable, Identifiable {
         if ids.contains(ShellCommandPresentation.commandsID) { result.insert(ShellCommandPresentation.commandsID) }
         if ids.contains(ShellCommandPresentation.scriptsID) { result.insert(ShellCommandPresentation.scriptsID) }
         if ids.contains(environmentID) { result.insert(environmentID) }
-        result.formUnion(Set(ids).intersection([settingsID, integrationsID, starshipID] + ShellSettingGroup.allCases.map(\.disclosureID)))
+        result.formUnion(Set(ids).intersection([settingsID, integrationsID] + ShellIntegration.allCases.map(\.id) + ShellSettingGroup.allCases.map(\.disclosureID)))
         return result
     }
     static func state(_ children: [SelectionState]) -> SelectionState {
@@ -524,6 +524,12 @@ struct CaptureStatusText: View {
     static func selectionCount(_ selected: Int, total: Int) -> String {
         selected > 0 ? "\(selected) of \(total) selected" : ""
     }
+    static func parentSelection(_ selected: Int, total: Int) -> Self {
+        if selected == 0 || selected == total {
+            return Self(title: DeveloperSelectionGroup.summary(selected == 0 ? .none : .all, available: true), secondary: true)
+        }
+        return Self(title: selectionCount(selected, total: total))
+    }
     var body: some View {
         if title.isEmpty { Color.clear.frame(height: 1).accessibilityHidden(true) }
         else if let state { TaskStatusLabel(state: state, title: title) }
@@ -609,7 +615,7 @@ enum ShellDeclarationHelp {
                 "Removes this variable", "This setting has shell-owned behavior", "Declares this variable",
                 "Makes this variable available", "Saves all variables in this declaration"
             ].contains(where: detail.explanation.hasPrefix)
-            if detail.captureOnly || variableEffect || item.itemID.hasPrefix("shell-initializer:") || item.itemID.hasPrefix("shell-starship-init:") ||
+            if detail.captureOnly || variableEffect || item.itemID.hasPrefix("shell-initializer:") || ShellIntegration.isActivation(item.itemID) ||
                 item.label.contains("Replace command search path") || item.label.contains("Initialize with search directory") ||
                 detail.explanation.contains("first occurrence") {
                 var line = item.label + " — " + detail.explanation
@@ -658,16 +664,25 @@ enum ShellDeclarationHelp {
         return CaptureItemSelectionRow(title: title, included: Binding(
             get: { selected.contains(item.itemID) }, set: { select([item.itemID], $0) }), provenance: provenance)
     }
-    func starshipRows(expanded: Binding<Set<String>>) -> AnyView? {
+    var providers: [ShellIntegration] {
+        ShellIntegration.allCases.filter { provider in items.contains { ShellIntegration.provider($0.itemID) == provider } }
+    }
+    var integrationDisclosureIDs: [String] {
+        providers.isEmpty ? [] : [DeveloperSelectionGroup.integrationsID] + providers.map(\.id)
+    }
+    func integrationRows(expanded: Binding<Set<String>>) -> AnyView? {
         guard !items.isEmpty else { return nil }
         return AnyView(VStack(alignment: .leading, spacing: 0) {
-            CaptureGroupHeader(title: "Starship", statusContent: AnyView(groupStatus(items)), symbol: "terminal",
-                iconCategoryID: DeveloperSelectionGroup.starshipID, nested: true, selection: checkbox(items, title: "Starship"),
-                expanded: WorkflowExpansion.binding(DeveloperSelectionGroup.starshipID, in: expanded))
-            if expanded.wrappedValue.contains(DeveloperSelectionGroup.starshipID) {
-                ForEach(items, id: \.itemID) { item in
-                    if let detail = item.environment { row(for: item, detail: detail) }
-                }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep)
+            ForEach(providers, id: \.self) { provider in
+                let members = items.filter { ShellIntegration.provider($0.itemID) == provider }
+                CaptureGroupHeader(title: provider.rawValue, statusContent: AnyView(groupStatus(members)), symbol: "terminal",
+                    iconCategoryID: provider.id, nested: true, selection: checkbox(members, title: provider.rawValue),
+                    expanded: WorkflowExpansion.binding(provider.id, in: expanded))
+                if expanded.wrappedValue.contains(provider.id) {
+                    ForEach(members, id: \.itemID) { item in
+                        if let detail = item.environment { row(for: item, detail: detail) }
+                    }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep)
+                }
             }
         }.padding(.leading, CaptureReviewPresentation.hierarchyStep))
     }
@@ -1068,7 +1083,8 @@ struct CaptureTaskPresentation {
             items += warnings.map { item in
                 let inspectionIssue = phase == .confirmation ? category.shellObservation?.selectionIssue : nil
                 let action = category.id == "shell-zsh" && item.reason == "source_partial"
-                    ? inspectionIssue ?? category.shellObservation?.coverageMessage(aliasCount: chosen.filter { $0.hasPrefix("shell-alias:") }.count, saved: phase == .result) ?? item.action
+                    ? category.shellObservation?.coverageMessage(aliasCount: chosen.filter { $0.hasPrefix("shell-alias:") }.count,
+                        saved: phase == .result, inspectionIssue: inspectionIssue) ?? item.action
                     : item.action
                 return TaskItemPresentation(id: category.id + ":" + item.id + ":notice",
                     item: DisplayItem(id: item.id, title: item.title, status: item.status, action: action, reason: item.reason), state: .attention,

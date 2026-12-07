@@ -472,8 +472,8 @@ enum CaptureSelectionScope: CaseIterable {
     var declarationItems: [CoreCaptureInventoryRow.Item] {
         inventory.first { $0.domain == "shell-zsh" && $0.status == "present" && $0.selectionMode == "items" }?.items.filter { $0.environment != nil } ?? []
     }
-    var environmentItems: [CoreCaptureInventoryRow.Item] { declarationItems.filter { $0.environment?.settingGroup == nil && !CoreCaptureInventoryRow.Item.isStarshipID($0.itemID) } }
-    var starshipItems: [CoreCaptureInventoryRow.Item] { declarationItems.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.itemID) } }
+    var environmentItems: [CoreCaptureInventoryRow.Item] { declarationItems.filter { $0.environment?.settingGroup == nil && !CoreCaptureInventoryRow.Item.isIntegrationID($0.itemID) } }
+    var integrationItems: [CoreCaptureInventoryRow.Item] { declarationItems.filter { CoreCaptureInventoryRow.Item.isIntegrationID($0.itemID) } }
     var settingItems: [CoreCaptureInventoryRow.Item] { declarationItems.filter { $0.environment?.settingGroup != nil } }
     var environmentSelectedCount: Int { environmentItems.filter { selectedItems["shell-zsh"]?.contains($0.itemID) == true }.count }
     var environmentSelectionState: SelectionState {
@@ -500,7 +500,7 @@ enum CaptureSelectionScope: CaseIterable {
     var selectedItemCount: Int { selectedItems.values.reduce(0) { $0 + $1.count } + authorizedShellScripts.count }
     var availableAreaCount: Int {
         categories.filter { $0.customCommands.selectable }.count
-            + (starshipItems.isEmpty ? 0 : 1) + (environmentItems.isEmpty ? 0 : 1) + (settingItems.isEmpty ? 0 : 1) + (parentShellScripts.isEmpty ? 0 : 1)
+            + (integrationItems.isEmpty ? 0 : 1) + (environmentItems.isEmpty ? 0 : 1) + (settingItems.isEmpty ? 0 : 1) + (parentShellScripts.isEmpty ? 0 : 1)
     }
     var selectionSummary: String {
         let selected = selectedDomainCount
@@ -530,7 +530,7 @@ enum CaptureSelectionScope: CaseIterable {
         var lines: [String] = []
         if includesSSHIdentities {
             lines.append("SSH identities are encrypted separately. Other saved settings are not encrypted. Keep the Bundle passphrase safe.")
-        } else if !declarations.isEmpty && !declarations.contains(where: { CoreCaptureInventoryRow.Item.isStarshipID($0.itemID) }) {
+        } else if !declarations.isEmpty && !declarations.contains(where: { CoreCaptureInventoryRow.Item.isIntegrationID($0.itemID) }) {
             lines.append("Saved as plaintext.")
         }
         if declarations.contains(where: { $0.environment?.captureOnly == true }) { lines.append(ShellDeclarationHelp.captureOnly) }
@@ -688,7 +688,7 @@ enum CaptureSelectionScope: CaseIterable {
         secureInventory = .unavailable; selectedSecureIdentities = []
         externalSources = [:]; externalCandidates = [:]; identityError = nil
         replacementSHA256 = nil; publication = nil; resultNotices = []; publicationEvidence = .notOccurred; publicationMayHaveStarted = false; failure = nil
-        run(CoreRequest(.capturePrepare(selection: nil), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported), state: .scanning, expected: nil)
+        run(CoreRequest(.capturePrepare(selection: nil), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported, shellIntegrations: runtime.shellIntegrationsSupported), state: .scanning, expected: nil)
     }
     func prepare(destination: URL, replacementConfirmed: Bool = false) {
         guard canCreate else { return }
@@ -711,7 +711,7 @@ enum CaptureSelectionScope: CaseIterable {
         pruneShellScripts()
         run(CoreRequest(.capturePrepare(selection: expected), externalIdentityPaths: selectedExternalPaths,
             shellScriptSelection: shellScriptSelection, shellScriptPolicy: shellScriptPolicy,
-            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported), state: .preparing, expected: expected)
+            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported, shellIntegrations: runtime.shellIntegrationsSupported), state: .preparing, expected: expected)
     }
     func editSelection() {
         guard state == .confirmation || canReviewSelection, !runtime.isActive else { return }
@@ -728,7 +728,7 @@ enum CaptureSelectionScope: CaseIterable {
         }
         publicationEvidence = .unknown; publicationMayHaveStarted = false; failure = nil; publication = nil
         run(CoreRequest(.captureExecute(selection: selection, destination: destination.path, preparedID: preparation.preparedCaptureID, replacementSHA256: replacementSHA256), externalIdentityPaths: selectedExternalPaths, shellScriptIDs: authorizedShellScripts.sorted(), shellScriptSelection: shellScriptSelection, shellScriptPolicy: shellScriptPolicy,
-            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported, starshipActivationIDs: selection.items["shell-zsh", default: []].filter { $0.hasPrefix("shell-starship-init:") }), state: .saving, expected: selection)
+            shellScriptPaths: manualScriptPaths(for: authorizedShellScripts), shellPlaintextIDs: selectedEnvironmentIDs, shellSettings: runtime.shellSettingsSupported, shellCompletion: runtime.shellCompletionSupported, homebrewEnvironment: runtime.homebrewEnvironmentSupported, starship: runtime.starshipSupported, shellIntegrations: runtime.shellIntegrationsSupported, starshipActivationIDs: selection.items["shell-zsh", default: []].filter(ShellIntegration.isActivation)), state: .saving, expected: selection)
     }
     private func run(_ request: CoreRequest, state next: CaptureFlowState, expected: CoreCaptureSelection?) {
         savingAttempted = next == .saving

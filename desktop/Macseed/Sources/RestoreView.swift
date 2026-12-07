@@ -203,7 +203,7 @@ struct RestoreSelectionContent: View {
     @RestoreViewState<Set<String>> private var expanded = []
     private var areas: [CoreRestoreInspection.Area] { RestoreSelectionPresentation.ordered(model.selectionAreas) }
     private var integrations: ShellSettingsSelection {
-        ShellSettingsSelection(items: model.starshipItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectShellItems)
+        ShellSettingsSelection(items: model.integrationItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectShellItems)
     }
     private var shellSettings: ShellSettingsSelection {
         ShellSettingsSelection(items: model.shellSettingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectShellItems)
@@ -218,7 +218,7 @@ struct RestoreSelectionContent: View {
     private func disclosureIDs(advanced: Bool) -> Set<String> {
         RestoreSelectionPresentation.disclosureIDs(areas, advanced: advanced, secureAvailable: model.inspection?.secureComponent == true)
             .union(advanced && !model.shellScriptCandidates.isEmpty ? [ShellCommandPresentation.scriptsID] : [])
-            .union(advanced ? (shellSettings.disclosureIDs + (model.starshipItems.isEmpty ? [] : [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID])) : [])
+            .union(advanced ? (shellSettings.disclosureIDs + integrations.integrationDisclosureIDs) : [])
             .union(advanced && !environmentIDs.isEmpty ? [DeveloperSelectionGroup.environmentID] : [])
     }
     private var treeExpansion: Binding<Set<String>> {
@@ -248,7 +248,7 @@ struct RestoreSelectionContent: View {
                 developerSummary: { DeveloperSelectionGroup.summary(model.developerGroupState($0), available: model.developerGroupAvailable($0)) },
                 shellCustomCommands: !model.shellScriptCandidates.isEmpty || areas.contains { $0.id == "shell-zsh" && $0.selectionMode == "items" && $0.items.contains { !CoreCaptureInventoryRow.Item.isEnvironmentID($0.id) } },
                 shellCommandsSummary: DeveloperSelectionGroup.summary(commandsState, available: true),
-                environmentStatus: AnyView(CaptureStatusText(title: CaptureStatusText.selectionCount(environmentSelected.count, total: environmentIDs.count), secondary: environmentSelected.isEmpty)),
+                environmentStatus: AnyView(CaptureStatusText.parentSelection(environmentSelected.count, total: environmentIDs.count)),
                 environmentSelection: AnyView(NativeSelectionCheckbox("", state: SelectionState.summarize(selected: environmentSelected, children: Array(environmentIDs)),
                     accessibilityTitle: "Select Variables & PATH", helpText: ShellDeclarationHelp.group(model.shellEnvironmentItems.map { .init(itemID: $0.id, label: $0.label, environment: $0.environment) }, capture: false), mixedSelectsAll: false) { model.selectShellItems(environmentIDs, included: $0) }),
                 environmentItems: environmentIDs.isEmpty ? nil : AnyView(VStack(alignment: .leading, spacing: 0) {
@@ -262,8 +262,8 @@ struct RestoreSelectionContent: View {
                 settingsSelection: shellSettings.checkbox(model.shellSettingItems, title: DeveloperSelectionGroup.settingsTitle),
                 settingsItems: shellSettings.rows(expanded: treeExpansion),
                 integrationsStatus: AnyView(integrations.parentStatus),
-                integrationsSelection: integrations.checkbox(model.starshipItems, title: DeveloperSelectionGroup.integrationsTitle),
-                integrationsItems: integrations.starshipRows(expanded: treeExpansion),
+                integrationsSelection: integrations.checkbox(model.integrationItems, title: DeveloperSelectionGroup.integrationsTitle),
+                integrationsItems: integrations.integrationRows(expanded: treeExpansion),
                 shellCommandsSelection: AnyView(NativeSelectionCheckbox("", state: commandsState,
                     accessibilityTitle: "Select Custom Commands", mixedSelectsAll: false) { model.selectShellParent(included: $0, commandsOnly: true) }
                     .disabled(!model.developerGroupAvailable(.shell) || model.runtime.isActive)),
@@ -851,8 +851,7 @@ struct RestorePreviewContent: View {
                     return previewDomain
                 }, leadingContent: listLeadingContent,
                     restoreSettingsPreview: true, restorePreviewHierarchy: true, settingsCategories: visibleSettings, itemTitles: itemTitles,
-                    expansion: categoryExpansion.map { binding in Binding(get: { binding.wrappedValue ? RestorePreviewHierarchy.disclosureIDs(visibleDomains, settings: visibleSettings)
-                        .union(plannedShellScripts.isEmpty ? [] : [ShellCommandPresentation.scriptsID]) : [] }, set: { binding.wrappedValue = !$0.isEmpty }) },
+                    expansion: categoryExpansion.map { binding in Binding(get: { binding.wrappedValue ? RestorePreviewHierarchy.disclosureIDs(visibleDomains, settings: visibleSettings, plannedShellScripts: plannedShellScripts) : [] }, set: { binding.wrappedValue = !$0.isEmpty }) },
                     settingsExpansion: categoryExpansion, prerequisiteReasons: prerequisites.sharedReasons, plannedShellScripts: plannedShellScripts)
                 .environment(\.restoreTrailingSamples, manualWork.map { [RestoreTrailingSample(title: $0.categoryStatus, disclosure: false)] } ?? [])
                 // Use the workspace's outer padding for the native scrollbar;
@@ -1494,14 +1493,20 @@ struct RestoreResultSummaryView: View {
         [.clean, .attention].contains(outcome) ? "Complete" : "Verification"
     }
     var attentionExplanation: String? {
-        guard summary.attentionCount != 0 || !summary.issues.isEmpty else { return nil }
-        // A category diagnostic can leave the operation issue total unknown.
-        // Show the existing Core unresolved total with its precise meaning;
-        // never infer a total from repeated category/leaf warning labels.
-        if !verificationNotRun, summary.automaticAttentionCount == nil, summary.manualAttentionCount == 0,
-           let verification, verification.complete, let count = verification.unresolved, count > 0 {
-            return "\(count) Unresolved"
+        if !verificationNotRun, let verification, verification.complete {
+            let counts = [(verification.mismatch, "Mismatch"), (verification.unverified, "Unverified"),
+                          (verification.unresolved, "Unresolved")]
+            // Verification and coverage describe different sets. Keep the two
+            // counts labelled and never sum them with a failed module or plan row.
+            if (verification.mismatch ?? 0) > 0 || (verification.unverified ?? 0) > 0 ||
+                (summary.automaticAttentionCount == nil && summary.manualAttentionCount == 0 && (verification.unresolved ?? 0) > 0) {
+                var parts = counts.compactMap { count, title in count.flatMap { $0 > 0 ? "\($0) \(title)" : nil } }
+                if summary.manualMissingCount > 0 { parts.append("\(summary.manualMissingCount) to install") }
+                if summary.manualUnverifiedCount > 0 { parts.append("\(summary.manualUnverifiedCount) to check") }
+                return parts.joined(separator: " · ")
+            }
         }
+        guard summary.attentionCount != 0 || !summary.issues.isEmpty else { return nil }
         return summary.attentionCaption.isEmpty ? "Rebuild work needs review" : summary.attentionCaption
     }
     var body: some View {

@@ -180,10 +180,9 @@ struct CaptureView: View {
                         shellCommandsAttention: { CaptureReviewPresentation.attention($0.flatMap(\.categories).map(\.customCommands), model: model) },
                         reviewSelection: true, secureIssue: model.secureReviewIssue,
                         environmentIssue: model.environmentInspectionFailed ? (model.environmentNotes.isEmpty ? "Couldn’t inspect Variables & PATH." : model.environmentNotes.joined(separator: "\n")) : nil,
-                        environmentStatus: AnyView(CaptureStatusText(title: model.environmentInspectionFailed ? "Needs Attention" : model.environmentSelectionState == .none
-                            ? DeveloperSelectionGroup.summary(.none, available: !model.environmentItems.isEmpty)
-                            : CaptureStatusText.selectionCount(model.environmentSelectedCount, total: model.environmentItems.count),
-                            state: model.environmentInspectionFailed ? .attention : nil, secondary: model.environmentSelectionState == .none)),
+                        environmentStatus: AnyView(model.environmentInspectionFailed
+                            ? CaptureStatusText(title: "Needs Attention", state: .attention)
+                            : CaptureStatusText.parentSelection(model.environmentSelectedCount, total: model.environmentItems.count)),
                         environmentSelection: AnyView(NativeSelectionCheckbox("", state: model.environmentSelectionState,
                             accessibilityTitle: "Select Variables & PATH", helpText: ShellDeclarationHelp.group(model.environmentItems, capture: true, coverage: model.environmentNotes), mixedSelectsAll: false, setIncluded: model.selectEnvironmentItems)
                             .disabled(model.environmentItems.isEmpty || runtime.isActive)),
@@ -192,8 +191,8 @@ struct CaptureView: View {
                         settingsSelection: shellSettings.checkbox(model.settingItems, title: DeveloperSelectionGroup.settingsTitle),
                         settingsItems: shellSettings.rows(expanded: treeExpansion),
                         integrationsStatus: AnyView(integrations.parentStatus),
-                        integrationsSelection: integrations.checkbox(model.starshipItems, title: DeveloperSelectionGroup.integrationsTitle),
-                        integrationsItems: integrations.starshipRows(expanded: treeExpansion),
+                        integrationsSelection: integrations.checkbox(model.integrationItems, title: DeveloperSelectionGroup.integrationsTitle),
+                        integrationsItems: integrations.integrationRows(expanded: treeExpansion),
                         shellCommandsSelection: AnyView(NativeSelectionCheckbox("", state: model.developerGroupState(.shell, commandsOnly: true),
                             accessibilityTitle: "Select Custom Commands", mixedSelectsAll: false) { model.selectShellParent(included: $0) }
                             .disabled(!model.customCommandsAvailable || runtime.isActive)),
@@ -342,7 +341,7 @@ struct CaptureView: View {
         }
     }
     private var integrations: ShellSettingsSelection {
-        ShellSettingsSelection(items: model.starshipItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: [])
+        ShellSettingsSelection(items: model.integrationItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: [])
     }
     var shellSettings: ShellSettingsSelection {
         ShellSettingsSelection(items: model.settingItems, selected: model.selectedItems["shell-zsh"] ?? [], select: model.selectDeclarations, captureCoverage: model.environmentItems.isEmpty ? model.environmentNotes : [])
@@ -363,7 +362,7 @@ struct CaptureView: View {
         }.padding(.leading, 16 + CaptureChildRowGrid.leadingInset + 2 * CaptureReviewPresentation.hierarchyStep).padding(.trailing, 16)
     }
     private func disclosureIDs(in scope: CaptureSelectionScope) -> Set<String> {
-        let ids = model.reviewCategories.map(\.id) + [CaptureHierarchy.secureTransferID] + (shellSettings.disclosureIDs + (model.starshipItems.isEmpty ? [] : [DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.starshipID]))
+        let ids = model.reviewCategories.map(\.id) + [CaptureHierarchy.secureTransferID] + (shellSettings.disclosureIDs + integrations.integrationDisclosureIDs)
             + (model.showsCustomCommands ? [ShellCommandPresentation.commandsID] : [])
             + (model.environmentItems.isEmpty && !model.environmentInspectionFailed ? [] : [DeveloperSelectionGroup.environmentID])
             + (model.supportsManualScripts || !model.shellScriptCandidates.isEmpty ? [ShellCommandPresentation.scriptsID] : [])
@@ -540,9 +539,11 @@ struct CaptureActionsView: View {
         panel.prompt = "Choose Destination"
         let shell = selection.items["shell-zsh"] ?? []
         let instruction: String
-        if shell.contains(where: { $0.hasPrefix("shell-starship-init:") }) {
+        if shell.contains(where: { [.fzf, .zoxide].contains(ShellIntegration.provider($0)) }) {
+            instruction = "Choose a file to save the selected Shell requirements as plaintext, including executable shell initialization."
+        } else if shell.contains(where: { $0.hasPrefix("shell-starship-init:") }) {
             instruction = "Choose a file to save the selected Shell requirements as plaintext, including the executable Starship initializer."
-        } else if shell.contains(where: CoreCaptureInventoryRow.Item.isStarshipID) {
+        } else if shell.contains(where: CoreCaptureInventoryRow.Item.isIntegrationID) {
             instruction = "Choose a file to save the selected Shell requirements as plaintext."
         } else {
             instruction = "Choose a file."

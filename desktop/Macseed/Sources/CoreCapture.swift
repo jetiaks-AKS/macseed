@@ -6,7 +6,7 @@ enum CoreCaptureCounts {
     static func shell(items: Set<String>, scripts: Set<String>) -> [String: Int] {
         let environment = items.filter(CoreCaptureInventoryRow.Item.isEnvironmentID).count
         let settings = items.filter(CoreCaptureInventoryRow.Item.isSettingID).count
-        let integrations = items.filter(CoreCaptureInventoryRow.Item.isStarshipID).count
+        let integrations = items.filter(CoreCaptureInventoryRow.Item.isIntegrationID).count
         var counts = ["aliases_functions": items.count - environment, "scripts": scripts.count, "variables_path": environment - settings - integrations]
         if integrations > 0 { counts["integrations"] = integrations }
         if settings > 0 { counts["settings"] = settings }
@@ -191,7 +191,9 @@ struct CoreCaptureShellObservation: Decodable {
         if !codes.isDisjoint(with: ["ambiguous_definition", "ambiguous_load"]) { return "Functions are excluded because definitions or load relationships are ambiguous." }
         return "Functions are excluded because this Shell configuration could not be safely qualified."
     }
-    func coverageMessage(aliasCount: Int, saved: Bool = false, includeRuntimeLimit: Bool = true) -> String? {
+    func coverageMessage(aliasCount: Int, saved: Bool = false, includeRuntimeLimit: Bool = true,
+                         inspectionIssue: String? = nil) -> String? {
+        if let inspectionIssue, status == .observed || aliasCount == 0 { return inspectionIssue }
         if status == .observed && !codes.isEmpty {
             let scope = codes.isDisjoint(with: ["ambiguous_function", "ambiguous_alias", "ambiguous_source_command"])
                 ? "Startup initialization and unsupported source relationships are outside the saved scope."
@@ -201,7 +203,7 @@ struct CoreCaptureShellObservation: Decodable {
         }
         guard let notice else { return nil }
         let aliases = "\(aliasCount) \(aliasCount == 1 ? "Alias" : "Aliases")"
-        return (saved ? aliases + " saved. " : aliases + " eligible to save. ") + notice
+        return (saved ? aliases + " saved. " : aliases + " eligible to save. ") + (inspectionIssue ?? notice)
             + " Other Shell settings and dependencies may remain outside the saved scope."
     }
 }
@@ -346,7 +348,7 @@ struct CoreCapturePublication: Decodable {
         var shellScriptCandidates: [CoreShellScript]? = nil
         var shellFunctionalCounts: [String: Int]? = nil
         var restoreSupported: Bool? = nil
-        var typedShell: Bool { [1, 2, 3, 4, 5].contains(requiredFeatures?["shell-state"] ?? 0) }
+        var typedShell: Bool { [1, 2, 3, 4, 5, 6].contains(requiredFeatures?["shell-state"] ?? 0) }
         enum CodingKeys: String, CodingKey {
             case formatVersion = "format_version", selectedCategories = "selected_categories"
             case selectedItemCounts = "selected_item_counts", secureComponent = "secure_component"
@@ -390,13 +392,19 @@ struct CoreCapturePublication: Decodable {
             selectedIDs.contains($0.itemID) && $0.environment?.homebrewEnvironment == true
         }
         let captureOnly = preparation.inventory.flatMap(\.items).contains { selectedIDs.contains($0.itemID) && $0.environment?.captureOnly == true }
-        guard CoreRestoreInspection.supportsBundleFeatures(bundle.requiredFeatures),
+        let placementOnly = bundle.requiredFeatures?["shell-integration-placement"] == 1
+        let activations = selectedIDs.filter(ShellIntegration.isActivation)
+        guard Set(activations.compactMap(ShellIntegration.provider)).count == activations.count,
+              CoreRestoreInspection.supportsBundleFeatures(bundle.requiredFeatures),
               homebrew == (bundle.requiredFeatures?["homebrew-environment"] == 1),
-              integrations == (bundle.requiredFeatures?["starship"] == 1),
-              integrations == (bundle.requiredFeatures?["shell-state"] == 5),
-              integrations || completion == (bundle.requiredFeatures?["shell-state"] == 4),
-              integrations || settings == [3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
-              selectedEnvironment == ([2, 3, 4, 5].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
+              selectedIDs.contains(where: { ShellIntegration.provider($0) == .starship }) == (bundle.requiredFeatures?["starship"] == 1),
+              selectedIDs.contains(where: { [.fzf, .zoxide].contains(ShellIntegration.provider($0)) }) == (bundle.requiredFeatures?["shell-integrations"] == 1),
+              (!placementOnly || (bundle.requiredFeatures?["shell-integrations"] == nil && selectedEnvironment)),
+              (placementOnly || bundle.requiredFeatures?["shell-integrations"] == 1) == (bundle.requiredFeatures?["shell-state"] == 6),
+              placementOnly || integrations == [5, 6].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
+              placementOnly || integrations || completion == (bundle.requiredFeatures?["shell-state"] == 4),
+              placementOnly || integrations || settings == [3, 4].contains(bundle.requiredFeatures?["shell-state"] ?? 0),
+              selectedEnvironment == ([2, 3, 4, 5, 6].contains(bundle.requiredFeatures?["shell-state"] ?? 0)),
               bundle.shellFunctionalCounts == (selectedEnvironment ? shellCounts : nil),
               !selectedEnvironment || bundle.restoreSupported == !captureOnly else { throw CoreRuntimeError.malformedEvent }
         guard bundle.requiredFeatures?["shell-state"] == nil || bundle.typedShell,

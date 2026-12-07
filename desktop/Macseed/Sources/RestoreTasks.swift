@@ -1110,6 +1110,15 @@ struct RestoreResultSummary {
                 nextAction: "Review the launcher installation before retrying."), at: 0)
             representedScopes.insert("launcher")
         }
+        // A category row can account for a failure in the list while its module
+        // still needs to appear alongside an independent launcher failure in the heading.
+        let failedScopes = RestoreExecutionPresentation.operationRecords(events: result.diagnosticEvents, payload: result.structuredEvidence)
+            .filter { $0["outcome"]?.string == "failure" && $0["item_id"]?.string == "scope" }
+            .compactMap { $0["domain"]?.string }
+        for domain in automatic where failedScopes.contains(domain.id) {
+            let title = DeveloperSelectionGroup.group(for: domain.id) == .shell ? DeveloperSelectionGroup.shell.title : domain.title
+            if !independentIssueTitles.contains(title) { independentIssueTitles.append(title) }
+        }
         // Stable finding identities retain independent operation failures outside plan rows.
         // Repeated module/terminal consequences do not manufacture extra issues.
         for finding in result.findings {
@@ -1188,14 +1197,16 @@ extension TaskDomainPresentation {
                 return CoreCaptureInventoryRow.Item.isSettingID(identity)
                     || (title == DeveloperSelectionGroup.settingsTitle && (identity == ".zshrc" || identity.hasPrefix("opaque:")))
             }
-            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
-            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") && !CoreCaptureInventoryRow.Item.isStarshipID($0.sourceItemID ?? "") }
+            let integrations = declarations.filter { CoreCaptureInventoryRow.Item.isIntegrationID($0.sourceItemID ?? "") }
+            let environment = declarations.filter { !CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") && !CoreCaptureInventoryRow.Item.isIntegrationID($0.sourceItemID ?? "") }
             return [child(ShellCommandPresentation.commandsID, "Custom Commands", "terminal", aliases + scripts),
                     child(DeveloperSelectionGroup.environmentID, "Variables & PATH", "list.bullet.rectangle", environment),
                     child(DeveloperSelectionGroup.settingsID, DeveloperSelectionGroup.settingsTitle, "slider.horizontal.3", settings),
                     child(DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", integrations)].compactMap { $0 }
         case DeveloperSelectionGroup.integrationsID:
-            return [TaskDomainPresentation(id: DeveloperSelectionGroup.starshipID, title: "Starship", symbol: "terminal", items: resultVisibleItems)]
+            return ShellIntegration.allCases.compactMap { provider in
+                child(provider.id, provider.rawValue, "terminal", resultVisibleItems.filter { ShellIntegration.provider($0.sourceItemID ?? "") == provider })
+            }
         case DeveloperSelectionGroup.settingsID:
             return ShellSettingGroup.sections(resultVisibleItems, by: \.item.shellSettingGroup).map { group, members in
                 TaskDomainPresentation(id: group.disclosureID, title: group.title, symbol: "list.bullet",

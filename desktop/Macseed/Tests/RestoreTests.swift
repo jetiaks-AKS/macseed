@@ -727,7 +727,7 @@ import CryptoKit
     @MainActor static func secureRestoreLayout(_ model: RestoreModel, _ runtime: CoreRuntime, phase: String) async throws {
         guard !CommandLine.arguments.contains("--no-renders") else { return }
         _ = NSApplication.shared
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HSecureRestore")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HSecureRestore")
         func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] {
             (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants($0, T.self) }
         }
@@ -1037,7 +1037,7 @@ import CryptoKit
             return
         }
         await choose(bundle)
-        try fm.createDirectory(at: URL(fileURLWithPath: "build/Debug/Stage16HSecureRestore"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: DesktopTestArtifacts.directory.appendingPathComponent("Stage16HSecureRestore"), withIntermediateDirectories: true)
         try await secureRestoreLayout(restore, runtime, phase: "passphrase-selection")
         try await preview(.importRequired)
         try install(); try await preview(.allMatch)
@@ -1428,7 +1428,7 @@ import CryptoKit
         let runtime = CoreRuntime(operationLogs: logs, secureClock: { clock.now() })
         let location = CoreLocation(root: core, python: python, home: home, temporaryBase: root, toolDirectories: [bin])
         let model = RestoreModel(runtime: runtime, location: location)
-        let output = URL(fileURLWithPath: "build/Debug/Stage16HSecureRestore")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("Stage16HSecureRestore")
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         func snapshot() throws -> [String: Data] {
             var result: [String: Data] = [:]
@@ -1583,7 +1583,7 @@ import CryptoKit
             precondition(model.privateDestinations == nil, "Configuration must not select Secure Transfer")
             if !CommandLine.arguments.contains("--no-renders") {
                 _ = NSApplication.shared
-                let renderDirectory = URL(fileURLWithPath: "build/Debug/SecureDestinations")
+                let renderDirectory = DesktopTestArtifacts.directory.appendingPathComponent("SecureDestinations")
                 try fm.createDirectory(at: renderDirectory, withIntermediateDirectories: true)
                 for dark in [false, true] {
                     NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -2056,7 +2056,7 @@ import CryptoKit
     // independently exercised by the disposable-HOME Python fixture tests.
     @MainActor static func renderSSHFixture(_ model: RestoreModel, _ runtime: CoreRuntime, name: String) async throws {
         guard !CommandLine.arguments.contains("--no-renders") else { return }
-        let output = URL(fileURLWithPath: "build/Debug/SSHFinalUX")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SSHFinalUX")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         _ = NSApplication.shared; NSApp.appearance = NSAppearance(named: .aqua)
         let view = VStack(alignment: .leading, spacing: 18) {
@@ -2318,7 +2318,7 @@ import CryptoKit
                 fullHost.layoutSubtreeIfNeeded(); fullHost.displayIfNeeded()
                 let bitmap = fullHost.bitmapImageRepForCachingDisplay(in: fullHost.bounds)!
                 fullHost.cacheDisplay(in: fullHost.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestoreUnified-\(state)-full-\(width).png"))
+                try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreUnified-\(state)-full-\(width).png"))
                 fullWindow.close()
             }
             let host = NSHostingView(rootView: content)
@@ -2361,7 +2361,7 @@ import CryptoKit
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
             precondition(bitmap.pixelsWide == Int(CGFloat(width) * window.backingScaleFactor))
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestoreUnified-\(state)\(expanded ? "-expanded" : "")-\(width).png"))
+            try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreUnified-\(state)\(expanded ? "-expanded" : "")-\(width).png"))
             if state.hasPrefix("shell-custom-file-preview-"), model.canRebuild {
                 let recognition = VNRecognizeTextRequest(); recognition.recognitionLevel = .accurate
                 try VNImageRequestHandler(cgImage: bitmap.cgImage!, options: [:]).perform([recognition])
@@ -2398,7 +2398,7 @@ import CryptoKit
                 precondition(scroll.documentVisibleRect.minY > original, "Inventory must scroll independently of the footer")
                 let bottom = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bottom)
-                try bottom.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestoreUnified-\(state)-bottom-\(width).png"))
+                try bottom.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreUnified-\(state)-bottom-\(width).png"))
             }
             window.close()
         }
@@ -3379,7 +3379,7 @@ import CryptoKit
                 host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                 let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/RestoreSelection-\(name)\(suffix)-\(width).png"))
+                try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("RestoreSelection-\(name)\(suffix)-\(width).png"))
             }
             precondition(model.selection == selection && model.preparation == nil)
             window.close()
@@ -3529,7 +3529,7 @@ import CryptoKit
         setbuf(stdout, nil)
         _ = NSApplication.shared
         let fm = FileManager.default, secureID = CoreRestorePreparation.secureDomain
-        let output = URL(fileURLWithPath: "build/Debug/SecureDestinationsUI")
+        let output = DesktopTestArtifacts.directory.appendingPathComponent("SecureDestinationsUI")
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         func json(_ value: Any, _ name: String) throws {
             try JSONSerialization.data(withJSONObject: value).write(to: core.appendingPathComponent(name))
@@ -3914,7 +3914,7 @@ import CryptoKit
             precondition(masters.count == 4 && masters.allSatisfy(\.isEnabled))
             let x = masters.map { $0.convert($0.bounds, to: host).minX }
             precondition(x.max()! - x.min()! < 1)
-            let output = URL(fileURLWithPath: "build/Debug/DeveloperSelection")
+            let output = DesktopTestArtifacts.directory.appendingPathComponent("DeveloperSelection")
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
             let image = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: image)
@@ -3948,14 +3948,19 @@ import CryptoKit
     }
 
     @MainActor static func completionContracts() throws {
+        _ = NSApplication.shared
         func inspection(_ version: Int, _ group: ShellSettingGroup?, marker: Bool? = nil, feature: Int? = nil,
-                        captureOnly: Bool = false, integration: String? = nil, starship: Int? = nil,
-                        sibling: ShellSettingGroup? = nil) -> CoreRestoreInspection {
+                        captureOnly: Bool = false, integration: String? = nil, starship: Int? = nil, tools: Int? = nil,
+                        sibling: ShellSettingGroup? = nil, placement: Int? = nil, duplicate: Bool = false) -> CoreRestoreInspection {
             let id = (integration ?? (group == nil ? "shell-initializer:" : "shell-setting:")) + String(repeating: "a", count: 64)
             let item = CoreRestoreInspection.Item(itemID: id, label: "Saved setting", environment:
                 .init(explanation: "Saved declaration", context: "Interactive", origin: ".zshrc", homebrewEnvironment: marker,
                       settingGroup: group, captureOnly: captureOnly))
             var items = [item]
+            if duplicate, let integration {
+                items.append(.init(itemID: integration + String(repeating: "d", count: 64),
+                    label: "Second initializer", environment: item.environment))
+            }
             if let sibling {
                 items.append(.init(itemID: "shell-setting:" + String(repeating: "c", count: 64), label: "Saved setting",
                     environment: .init(explanation: "Saved declaration", context: "Interactive", origin: ".zshrc", settingGroup: sibling, captureOnly: false)))
@@ -3963,6 +3968,8 @@ import CryptoKit
             let area = CoreRestoreInspection.Area(domain: "shell-zsh", label: "Shell", selectionMode: "items",
                 availability: "available", reason: nil, items: items)
             var required = ["shell-state": version]
+            required["shell-integration-placement"] = placement
+            required["shell-integrations"] = tools
             required["starship"] = starship
             required["homebrew-environment"] = feature
             return CoreRestoreInspection(requiredFeatures: required,
@@ -4011,6 +4018,25 @@ import CryptoKit
             precondition(integration.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: supported)))
             for invalid in [inspection(4, nil, integration: prefix, starship: 1), inspection(5, nil, integration: prefix)] {
                 do { try invalid.validate(); preconditionFailure("Unbound Starship feature admitted") }
+                catch CoreRuntimeError.malformedEvent {}
+            }
+        }
+        for prefix in ["shell-fzf-init:", "shell-zoxide-init:"] {
+            let integration = inspection(6, nil, integration: prefix, tools: 1)
+            try integration.validate()
+            precondition(!integration.canRestore(using: legacy))
+            var features = supported
+            features["shell_integrations"] = .object(["version": .integer(1), "restore_supported": .bool(true),
+                "required_feature": .object(["shell-integrations": .integer(1)])])
+            precondition(integration.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: features)))
+            let comparisonOnly = inspection(6, nil, placement: 1)
+            try comparisonOnly.validate()
+            precondition(!comparisonOnly.canRestore(using: legacy))
+            precondition(comparisonOnly.canRestore(using: CoreCapabilities(protocolVersion: 1, productVersion: "fixture", operations: [], features: features)))
+            for invalid in [inspection(6, nil, integration: prefix, tools: 1, duplicate: true),
+                            inspection(6, nil, integration: prefix, tools: 1, placement: 1),
+                            inspection(2, nil, placement: 1), inspection(5, nil, integration: prefix, tools: 1), inspection(6, nil, integration: prefix)] {
+                do { try invalid.validate(); preconditionFailure("Unbound integration feature admitted") }
                 catch CoreRuntimeError.malformedEvent {}
             }
         }
@@ -4105,16 +4131,34 @@ import CryptoKit
         precondition(!disclosure.contains(DeveloperSelectionGroup.environmentID))
         let selection = ShellSettingsSelection(items: items, selected: [items[1].itemID], select: { _, _ in })
         precondition(selection.state(for: items) == .mixed)
-        let host = NSHostingView(rootView: selection.starshipRows(expanded: .constant([DeveloperSelectionGroup.starshipID]))!.frame(width: 720))
+        let host = NSHostingView(rootView: selection.integrationRows(expanded: .constant([DeveloperSelectionGroup.starshipID]))!.frame(width: 720))
         host.frame.size = host.fittingSize
         host.layoutSubtreeIfNeeded()
         func boxes(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(boxes) }
         let controls = boxes(host).filter { $0.target is NativeSelectionCheckbox.Coordinator }
         precondition(Set(controls.compactMap { $0.accessibilityLabel() }) == Set(["Select Starship", "Initialize Starship", "Prompt configuration"]))
         precondition(controls.first { $0.accessibilityLabel() == "Prompt configuration" }?.state == .on)
+        let extra: [CoreCaptureInventoryRow.Item] = [ShellIntegration.fzf, .zoxide].map { provider in
+            .init(itemID: provider.id + "-init:" + String(repeating: "d", count: 64), label: "Initialize " + provider.rawValue,
+                  environment: .init(explanation: "Fixture", context: "Interactive shells", origin: ".zshrc", captureOnly: false))
+        }
+        let mixedItems = items + extra
+        let integrationSelection = ShellSettingsSelection(items: mixedItems, selected: Set(extra.map(\.itemID)), select: { _, _ in })
+        precondition(integrationSelection.providers == [.starship, .fzf, .zoxide])
+        precondition(integrationSelection.state(for: mixedItems) == .mixed)
+        let mixedTree = NSHostingView(rootView: integrationSelection.integrationRows(expanded: .constant(Set(integrationSelection.integrationDisclosureIDs)))!.frame(width: 720))
+        mixedTree.frame.size = mixedTree.fittingSize
+        mixedTree.layoutSubtreeIfNeeded()
+        let visible = Set(boxes(mixedTree).compactMap { $0.accessibilityLabel() })
+        precondition(["Select fzf", "Initialize fzf", "Select zoxide", "Initialize zoxide"].allSatisfy(visible.contains))
+        let activationIDs = mixedItems.map(\.itemID).filter(ShellIntegration.isActivation)
+        let request = try CoreRequest(restore, starshipActivationIDs: activationIDs).encoded()
+        let wire = try JSONDecoder().decode(CoreJSON.self, from: request)
+        precondition(wire.object?["parameters"]?.object?["starship_activation_ids"] == .array(activationIDs.map(CoreJSON.string)))
         print("PASS: Native Shell feature negotiation and inventory version binding")
     }
     @MainActor static func main() async throws {
+        defer { DesktopTestArtifacts.finish() }
         try completionContracts()
         if CommandLine.arguments.contains("--completion-contracts-only") { return }
         if CommandLine.arguments.contains("--shell-recovery-core-only") || CommandLine.arguments.contains("--shell-closure-review-only") {
@@ -5143,7 +5187,7 @@ import CryptoKit
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/Restore-macOS-Selection.png"))
+            try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("Restore-macOS-Selection.png"))
             window.close()
             print("PASS: Six category selections, parent all/mixed/none, independent exclusion, Preview invalidation; native Selection render")
             return
@@ -5252,7 +5296,7 @@ import CryptoKit
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "build/Debug/FinalCorrections-Restore-Selection.png"))
+            try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent("FinalCorrections-Restore-Selection.png"))
             window.close()
             print("PASS: Review Cancel/reset, discard/keep confirmation, session ownership, active/inspect/prepare/preview/confirm/rebuild/result guards, Bundle/Status preservation and fresh reinspection; one native render")
             return

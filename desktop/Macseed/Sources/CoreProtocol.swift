@@ -68,6 +68,19 @@ enum ShellSettingGroup: String, Decodable, CaseIterable, Sendable {
     var disclosureID: String { "shell-settings-" + rawValue }
 }
 
+enum ShellIntegration: String, CaseIterable {
+    case starship = "Starship", fzf, zoxide
+    var id: String { "shell-" + rawValue.lowercased() }
+    static func provider(_ identity: String) -> Self? {
+        let local = identity.hasPrefix("shell-zsh:") ? String(identity.dropFirst("shell-zsh:".count)) : identity
+        if local.hasPrefix("shell-starship-config:") { return .starship }
+        return allCases.first { local.hasPrefix($0.id + "-init:") }
+    }
+    static func isActivation(_ identity: String) -> Bool {
+        allCases.contains { identity.hasPrefix($0.id + "-init:") }
+    }
+}
+
 struct CoreCaptureInventoryRow: Decodable, Sendable {
     let domain: String
     let status: String
@@ -102,15 +115,15 @@ struct CoreCaptureInventoryRow: Decodable, Sendable {
             if isSettingID(id) { return "setting_declaration" }
             if id.hasPrefix("shell-variable:") { return "variable_declaration" }
             if id.hasPrefix("shell-starship-config:") { return "starship_configuration" }
-            if id.hasPrefix("shell-initializer:") || id.hasPrefix("shell-starship-init:") { return "initializer_declaration" }
+            if id.hasPrefix("shell-initializer:") || ShellIntegration.isActivation(id) { return "initializer_declaration" }
             return "path_operation"
         }
-        static func isStarshipID(_ id: String) -> Bool {
-            id.hasPrefix("shell-starship-init:") || id.hasPrefix("shell-starship-config:")
+        static func isIntegrationID(_ id: String) -> Bool {
+            ShellIntegration.provider(id) != nil
         }
         static func isSettingID(_ id: String) -> Bool { id.hasPrefix("shell-setting:") }
         static func isEnvironmentID(_ id: String) -> Bool {
-            id.range(of: #"^shell-(variable|path-operation|initializer|setting|starship-init|starship-config):[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+            id.range(of: #"^shell-(variable|path-operation|initializer|setting|fzf-init|zoxide-init|starship-init|starship-config):[0-9a-f]{64}\z"#, options: .regularExpression) != nil
         }
         enum CodingKeys: String, CodingKey { case itemID = "item_id", label, environment }
     }
@@ -293,13 +306,14 @@ struct CoreRequest: Sendable {
     let shellScriptSelection: [String]?
     let shellScriptPolicy: String?
     let shellScriptPaths: [String]
+    let shellIntegrations: Bool
     let starship: Bool
     let starshipActivationIDs: [String]
     let homebrewEnvironment: Bool
     let shellCompletion: Bool
     let shellSettings: Bool
     let shellPlaintextIDs: [String]?
-    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false, shellCompletion: Bool = false, homebrewEnvironment: Bool = false, starship: Bool = false, starshipActivationIDs: [String] = []) {
+    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false, shellCompletion: Bool = false, homebrewEnvironment: Bool = false, starship: Bool = false, shellIntegrations: Bool = false, starshipActivationIDs: [String] = []) {
         self.command = command
         self.operationID = operationID
         self.externalIdentityPaths = externalIdentityPaths
@@ -309,6 +323,7 @@ struct CoreRequest: Sendable {
         self.shellScriptSelection = shellScriptSelection
         self.shellScriptPolicy = shellScriptPolicy
         self.shellSettings = shellSettings
+        self.shellIntegrations = shellIntegrations
         self.starship = starship
         self.starshipActivationIDs = starshipActivationIDs
         self.homebrewEnvironment = homebrewEnvironment
@@ -327,6 +342,7 @@ struct CoreRequest: Sendable {
         if let shellPlaintextIDs {
             guard [.capturePrepare, .captureExecute].contains(command.operation),
                   var parameters = fields["parameters"]?.object else { throw CoreRuntimeError.invalidRequest }
+            if shellIntegrations { parameters["shell_integrations"] = .bool(true) }
             if starship { parameters["starship"] = .bool(true) }
             if homebrewEnvironment { parameters["homebrew_environment"] = .bool(true) }
             if shellCompletion {
@@ -340,10 +356,10 @@ struct CoreRequest: Sendable {
         }
         if !starshipActivationIDs.isEmpty {
             guard [.captureExecute, .restoreExecute].contains(command.operation),
-                  starshipActivationIDs.count == 1, let id = starshipActivationIDs.first,
-                  id.hasPrefix("shell-starship-init:"), CoreCaptureInventoryRow.Item.isEnvironmentID(id),
+                  Set(starshipActivationIDs.compactMap(ShellIntegration.provider)).count == starshipActivationIDs.count,
+                  starshipActivationIDs.allSatisfy({ ShellIntegration.isActivation($0) && CoreCaptureInventoryRow.Item.isEnvironmentID($0) }),
                   var parameters = fields["parameters"]?.object else { throw CoreRuntimeError.invalidRequest }
-            parameters["starship_activation_ids"] = .array([.string(id)])
+            parameters["starship_activation_ids"] = .array(starshipActivationIDs.map(CoreJSON.string))
             fields["parameters"] = .object(parameters)
         }
         if !shellScriptPaths.isEmpty {
@@ -498,6 +514,11 @@ struct CoreCapabilities: Decodable, Sendable {
         let feature = features?["homebrew_environment"]?.object
         return supportsEnvironmentRecovery && feature?["version"]?.integer == 1 && feature?["restore_supported"]?.boolean == true
             && feature?["required_feature"]?.object?["homebrew-environment"]?.integer == 1
+    }
+    var supportsShellIntegrations: Bool {
+        let feature = features?["shell_integrations"]?.object
+        return supportsEnvironmentRecovery && feature?["version"]?.integer == 1 &&
+            feature?["restore_supported"]?.boolean == true && feature?["required_feature"]?.object?["shell-integrations"]?.integer == 1
     }
     var supportsStarship: Bool {
         let feature = features?["starship"]?.object
