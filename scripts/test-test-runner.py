@@ -226,9 +226,13 @@ class RunnerTests(unittest.TestCase):
         tree.scan.return_value = {123: None}
         tree.stop.return_value = False
         output = io.StringIO()
-        with patch.object(desktop, 'process_table'), patch.object(desktop, 'ProcessTree', return_value=tree), \
-                patch.object(desktop.subprocess, 'Popen', return_value=child), redirect_stdout(output):
+        with patch.object(desktop.tempfile, 'tempdir', str(self.root)), \
+                patch.object(desktop, 'process_table'), patch.object(desktop, 'ProcessTree', return_value=tree), \
+                patch.object(desktop.subprocess, 'Popen', return_value=child) as launch, redirect_stdout(output):
             self.assertEqual(desktop.run(['fixture'], 1), 2)
+        scratch = Path(launch.call_args.kwargs['env']['MACSEED_DESKTOP_TEST_ROOT'])
+        self.assertEqual(scratch.parent, self.root.resolve())
+        self.assertTrue(scratch.is_dir(), 'Unconfirmed cleanup must preserve the child scratch directory')
         self.assertIn('"reason": "unconfirmed_cleanup"', output.getvalue())
         self.assertNotIn('"status": "PASS"', output.getvalue())
 

@@ -2181,7 +2181,7 @@ private struct CaptureRefinementHost: View {
         let globalHeading = review.components(separatedBy: "WorkflowList {")[0]
         precondition(!globalHeading.contains("Controls(") && !globalHeading.contains("Button("))
         precondition(review.contains("secureTransferGroup: AnyView(CaptureSecureTransferView("))
-        let grouping = capturePresentation.components(separatedBy: "struct CaptureGroupedContent<")[1].components(separatedBy: "struct CaptureTaskPresentation")[0]
+        let grouping = capturePresentation.components(separatedBy: "struct CaptureGroupedContent<")[1].components(separatedBy: "\n}\n")[0]
         precondition(grouping.components(separatedBy: "WorkspaceCardSurface()").count - 1 == 2)
         precondition(grouping.contains("capture.container.ordinary") && grouping.contains("capture.container.experienced"))
         precondition(grouping.contains("CaptureHierarchy.ordinaryGroups") && !capturePresentation.contains("Compatibility & Dependencies"))
@@ -2215,7 +2215,7 @@ private struct CaptureRefinementHost: View {
         let nested = restore.components(separatedBy: "struct RestoreMacOSAreaDetails:")[1].components(separatedBy: "enum RestoreStatusTone:")[0]
         // Included settings are read-only labels; Core's domain/item selection
         // remains in the surrounding Review controls, not these details.
-        precondition(nested.contains("ForEach(area.items) { item in Text(item.label) }"))
+        precondition(nested.contains("ForEach(area.displayItems) { item in Text(item.label) }"))
         precondition(!nested.contains("NativeSelectionCheckbox") && !nested.contains("Toggle("))
         precondition(!nested.contains("model.selectArea") && !nested.contains("model.selectItem"))
         print("PASS: Unified group order, domain identity, exact setting labels, blue SF Symbols, shared card geometry and independent disclosure/selection")
@@ -3176,7 +3176,7 @@ private struct CaptureRefinementHost: View {
                             WorkflowContentViewport(pinned: true) {
                                 VStack(alignment: .leading, spacing: 20) {
                                     WorkspaceHeader(title: ProductTask.capture.title, subtitle: ProductTask.capture.subtitle, symbol: ProductTask.capture.symbol)
-                                    CaptureResultContent(result: result)
+                                    CaptureResultContent(result: result, expansion: name == "many" ? .constant(["homebrew-packages"]) : nil)
                                         .background(GeometryReader { Color.clear.preference(key: WorkflowAnchorFrames.self, value: ["result": $0.frame(in: .named("result"))]) })
                                 }.modifier(WorkspaceContentGeometry())
                             }
@@ -5076,15 +5076,21 @@ private struct CaptureRefinementHost: View {
         let legacy = CoreRestoreInspection(formatVersion: 1, selectedCategories: [], selectedItemCounts: [package.id: 0], secureComponent: false,
             restoreSelection: .init(groups: [.init(id: "Homebrew", domains: [package.id])], inventory: [package]))
         precondition(RestoreSelectionPresentation.includedAreas(legacy).isEmpty, "Explicit zero selected items must not expose legacy inventory")
-        let shellItems = ["shell-alias:", "shell-script:", "shell-variable:"].map { prefix in
+        func shellItem(_ prefix: String, planned: Bool = false) -> TaskItemPresentation {
             let id = prefix + String(repeating: "a", count: 64)
-            let item = DisplayItem(id: "shell-zsh:" + id, title: prefix, status: .matching, action: "")
-            return TaskItemPresentation(id: item.id, item: item, state: .matching, sourceDomain: "shell-zsh", sourceItemID: id)
+            let item = DisplayItem(id: "shell-zsh:" + id, title: prefix, status: planned ? .ready : .matching, action: "")
+            return TaskItemPresentation(id: item.id, item: item, state: planned ? .planned : .matching, sourceDomain: "shell-zsh", sourceItemID: id)
         }
+        let shellItems = ["shell-alias:", "shell-script:", "shell-variable:"].map { shellItem($0) }
         let shell = TaskDomainPresentation(id: "shell-zsh", title: "Shell", symbol: "terminal", items: shellItems)
         let resultGroups = shell.rebuildResultChildren
         precondition(resultGroups.map(\.items.count) == [2, 1] && resultGroups.first?.rebuildResultChildren.map(\.items.count) == [1, 1] && resultGroups.last?.id == DeveloperSelectionGroup.environmentID)
-        precondition(RestorePreviewHierarchy.disclosureIDs([shell], settings: []).contains(DeveloperSelectionGroup.environmentID))
+        precondition(!RestorePreviewHierarchy.disclosureIDs([shell], settings: []).contains(DeveloperSelectionGroup.environmentID))
+        let mixedPreview = TaskDomainPresentation(id: shell.id, title: shell.title, symbol: shell.symbol,
+            items: shellItems.prefix(2) + [shellItem("shell-variable:", planned: true)], previewOnly: true)
+        let disclosures = RestorePreviewHierarchy.disclosureIDs([mixedPreview], settings: [])
+        precondition(disclosures.contains(DeveloperSelectionGroup.environmentID) && !disclosures.contains(ShellCommandPresentation.commandsID),
+            "Preview exposes the planned variable and hides the matching commands")
         let checkGroups = EnvironmentComparisonDomain.shellChildren(.init(id: shell.id, title: shell.title, symbol: shell.symbol, items: shellItems.map(\.item)))
         precondition(checkGroups.map(\.items.count) == [1, 1, 1] && checkGroups.last?.items.first?.id == shellItems.last?.id)
         let path = "bin/example"
@@ -5354,31 +5360,6 @@ private struct CaptureRefinementHost: View {
         print("PASS: canonical developer labels/groups/accent, selective native help, protected legacy taxonomy, consent and all-match/Preview semantics")
     }
     @MainActor static func selectionHelpChecks() async throws {
-        // postEvent wakes AppKit by stopping its run loop. Swift's command-line
-        // async-main executor exits when its outer CFRunLoop stops, even if the
-        // test task is suspended. Own a nested loop until this fixture finishes.
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
-                MainActor.assumeIsolated {
-                    var result: Result<Void, Error>?
-                    Task { @MainActor in
-                        do { try await selectionHelpChecksInEventLoop(); result = .success(()) }
-                        catch { result = .failure(error) }
-                        CFRunLoopStop(CFRunLoopGetMain())
-                    }
-                    while result == nil {
-                        let status = CFRunLoopRunInMode(.defaultMode, Date.distantFuture.timeIntervalSinceNow, false)
-                        precondition(status != .finished || result != nil, "Native help event loop lost its sources")
-                    }
-                    continuation.resume(with: result!)
-                }
-            }
-            CFRunLoopWakeUp(CFRunLoopGetMain())
-        }
-        await Task.yield()
-        print("PASS: selection-help event loop completed and returned to async main")
-    }
-    @MainActor static func selectionHelpChecksInEventLoop() async throws {
         setbuf(stdout, nil)
         _ = NSApplication.shared; NSApp.setActivationPolicy(.accessory)
         let previousAppearance = NSApp.appearance
@@ -7306,7 +7287,8 @@ private struct CaptureRefinementHost: View {
                         ("git-repositories", "Repositories / Worktrees"), ("workspace-folders", "Folders"),
                         ("ssh-configuration", "Configuration")].map { id, title in
                 TaskDomainPresentation(id: id, title: title, symbol: "folder",
-                    items: id == "shell-zsh" ? [item(id, "shell-alias:fixture"), item(id, "shell-script:fixture")]
+                    items: id == "shell-zsh" ? [item(id, "shell-alias:" + String(repeating: "a", count: 64)),
+                                                item(id, "shell-script:" + String(repeating: "b", count: 64))]
                         : id == "macos-settings" ? [item("macos-finder", "fixture"), item("macos-dock", "fixture")]
                         : [item(id, "fixture")], previewOnly: true)
             }
@@ -7317,9 +7299,10 @@ private struct CaptureRefinementHost: View {
             let parents = ["Applications & Tools", "Application Extras", "macOS Settings", "Git", "Workspace", "SSH", "Shell"]
             let topIDs = Set([CaptureHierarchy.sectionID(.applicationsTools), CaptureHierarchy.sectionID(.vscode), "macos-settings"]
                 + DeveloperSelectionGroup.allCases.map(\.id))
-            let total = rows.flatMap(\.previewItems).count
-            for (width, expansion) in [CGFloat(420), 985].flatMap({ width in [Set<String>(), topIDs, tree].map { (width, $0) } }) {
-                let expanded = expansion == tree
+            let commandsID = ShellCommandPresentation.commandsID
+            precondition(tree.isSuperset(of: [commandsID, ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID]))
+            let layouts = [Set<String>(), topIDs, topIDs.union([commandsID]), tree]
+            for (width, expansion) in [CGFloat(420), 985].flatMap({ width in layouts.map { (width, $0) } }) {
                 let view = TaskDomainList(domains: rows, stateTitles: [.planned: "Changes Planned"],
                     restoreSettingsPreview: true, restorePreviewHierarchy: true, settingsCategories: settings,
                     expansion: .constant(expansion)).frame(width: width)
@@ -7328,38 +7311,64 @@ private struct CaptureRefinementHost: View {
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
                 defer { window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
+                let headers = elements(host).filter { [.button, .disclosureTriangle].contains($0.accessibilityRole?()) }
+                    .compactMap { $0.accessibilityLabel?() }
+                func label(for name: String) -> String? {
+                    headers.first { $0 == name || $0.hasPrefix(name + ",") }
+                }
                 func header(_ name: String) -> String {
-                    let node = elements(host).first { [.button, .disclosureTriangle].contains($0.accessibilityRole?())
-                        && ($0.accessibilityLabel?() == name || $0.accessibilityLabel?()?.hasPrefix(name + ",") == true) }
-                    precondition(node != nil, "Missing Preview category: " + name)
-                    return node!.accessibilityLabel?() ?? ""
+                    guard let text = label(for: name) else { preconditionFailure("Missing Preview category: " + name) }
+                    return text
                 }
                 for name in parents {
                     let label = header(name)
                     precondition(label.contains(title) == expansion.isEmpty, "Preview container status: " + label)
                     precondition(label.components(separatedBy: ", ").contains(badge), "Main badge remains visible: " + label)
                 }
+                let shellOpen = expansion.contains(DeveloperSelectionGroup.shell.id)
+                let commandsOpen = expansion.contains(commandsID)
+                precondition((label(for: "Custom Commands") != nil) == shellOpen)
+                for name in ["Aliases & Functions", "Scripts"] {
+                    precondition((label(for: name) != nil) == commandsOpen, "Preview command category visibility: " + name)
+                    if commandsOpen {
+                        let label = header(name)
+                        precondition(label.contains(title) && label.components(separatedBy: ", ").contains(badge),
+                            "Functional command status and badge persist through disclosure: " + label)
+                    }
+                }
+                if shellOpen {
+                    let label = header("Custom Commands")
+                    precondition(label.contains(title) == !commandsOpen && label.components(separatedBy: ", ").contains(badge),
+                        "Custom Commands aggregate status follows disclosure and retains its badge: " + label)
+                }
                 if !expansion.isEmpty {
-                    precondition(header("VS Code").contains(title) == !expanded, "Intermediate status follows disclosure")
-                    for name in ["VS Code", "Homebrew Applications", "Finder", "Dock", "Repositories / Worktrees", "Folders", "Configuration", "Aliases & Functions", "Scripts"] {
+                    let vscodeOpen = expansion.contains(CaptureHierarchy.Group.vscode.id)
+                    precondition(header("VS Code").contains(title) == !vscodeOpen, "Intermediate status follows disclosure")
+                    for name in ["VS Code", "Homebrew Applications", "Finder", "Dock", "Repositories / Worktrees", "Folders", "Configuration"] {
                         let label = header(name)
                         if name != "VS Code" { precondition(label.contains(title), "Functional category keeps its status: " + label) }
                         precondition(label.components(separatedBy: ", ").contains(badge), "Level 2 badge persists through disclosure: " + label)
                     }
-                    if expanded {
+                    if vscodeOpen {
                         precondition(header("Extensions").contains(title), "Level 3 functional status remains visible")
                         precondition(!header("Extensions").components(separatedBy: ", ").contains(badge), "No level 3 badge")
                     }
                 }
                 let counts = RestorePreviewMetrics.counts(rows)
-                precondition(counts.changes + counts.attention == total && counts.matching == 0, "Parent badges add no summary contributions")
+                precondition(counts == (state == .planned ? 9 : 0, state == .planned ? 0 : 9, 0),
+                    "Seven domains cover nine requirements. Parent badges add no summary contributions.")
             }
             for row in rows {
                 precondition(!RestorePreviewCategoryStatus(domain: row, stateTitles: [:], parentState: state, expanded: true).isRedundant)
                 var independent = row; independent.resultCategoryIssue = true
                 precondition(!RestorePreviewCategoryStatus(domain: independent, stateTitles: [:], expanded: true, containsCategories: true).isRedundant)
             }
-            precondition(RestorePreviewMetrics.badges(rows[3]).map(\.1) == [2], "Shell items are counted once")
+            let shell = rows.first { $0.id == "shell-zsh" }!
+            let summary = RestorePreviewHierarchy.summary(DeveloperSelectionGroup.shell, rows: [shell])
+            for domain in [shell, summary] {
+                let badges = RestorePreviewMetrics.badges(domain)
+                precondition(badges.map(\.0) == [badge] && badges.map(\.1) == [2], "Shell counts one alias and one script")
+            }
         }
         // Inspect the real leaf variants. Their accessible status remains even
         // when its visual frame contains only the existing icon.
@@ -7420,7 +7429,7 @@ private struct CaptureRefinementHost: View {
                 }
             }
         }
-        print("PASS: Preview badges on levels 1/2 only at 420/985 pt; category status movement and summary counts preserved; planned leaf icons retain accessible status/explanations; other leaf statuses retained; no screenshots")
+        print("PASS: Preview Shell and Custom Commands disclosures, functional statuses, badges and summary counts at 420/985 pt. Leaf statuses and explanations remain accessible.")
     }
 
     @MainActor static func hierarchicalWarningChecks() async throws {
@@ -8248,7 +8257,28 @@ private struct CaptureRefinementHost: View {
         print("PASS: Rebuild Result status movement, two-level counters, authoritative 8 Verified/1 Unresolved, concise Shell coverage, flat Process/Result sections and ordering, operational updates, View Log routing, 420/985 pt geometry; no saved screenshots or real Rebuild")
     }
 
-    @MainActor static func main() async {
+    @MainActor static func main() {
+        if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--appearance-read" {
+            let stored = UserDefaults(suiteName: CommandLine.arguments[2])!.string(forKey: DesktopAppearance.preferenceKey)
+            precondition(stored == CommandLine.arguments[3])
+            return
+        }
+        // AppKit can stop the run loop while a popover or input fixture is suspended.
+        // Keep servicing events until the selected checks and their cleanup return.
+        var completed = false
+        Task { @MainActor in
+            await runSelectedChecks()
+            completed = true
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        while !completed {
+            let status = CFRunLoopRunInMode(.defaultMode, Date.distantFuture.timeIntervalSinceNow, false)
+            precondition(status != .finished || completed, "Presentation test run loop lost its sources")
+        }
+        print("PASS: PresentationTests completed")
+    }
+
+    @MainActor static func runSelectedChecks() async {
         defer { DesktopTestArtifacts.finish() }
         setbuf(stdout, nil)
         print("CHECK: PresentationTests entry")
@@ -8477,11 +8507,6 @@ private struct CaptureRefinementHost: View {
         precondition(OperationMetricsLayout.columns(width: 477, count: 4) == 3)
         precondition(OperationMetricsLayout.columns(width: 478, count: 4) == 4)
 
-        if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--appearance-read" {
-            let stored = UserDefaults(suiteName: CommandLine.arguments[2])!.string(forKey: DesktopAppearance.preferenceKey)
-            precondition(stored == CommandLine.arguments[3])
-            return
-        }
         #if DEBUG
         precondition(RestoreDebugScenarios.shared.selected == .real)
         precondition(RestoreDebugScenario.real.domains.isEmpty)
@@ -8672,7 +8697,7 @@ private struct CaptureRefinementHost: View {
         let restoreView = try! String(contentsOf: sources.appendingPathComponent("RestoreView.swift"), encoding: .utf8)
         let restoreModel = try! String(contentsOf: sources.appendingPathComponent("RestoreModel.swift"), encoding: .utf8)
         precondition(restoreView.contains("NSOpenPanel()") && restoreView.contains("panel.canChooseDirectories = false"))
-        precondition(restoreView.contains("canRebuild: model.canRebuild") && restoreView.contains(".disabled(!canRebuild || rebuild == nil)") && restoreView.contains("model.confirmRebuild()"))
+        precondition(restoreView.contains("canRebuild: model.canRebuild") && restoreView.contains(".disabled(!canRebuild || rebuild == nil)"))
         precondition(restoreView.contains("await model.checkPrerequisites()") && restoreView.contains("\"Fix Issues…\"") && restoreView.contains("checkAgain?()"))
         precondition(restoreView.contains("needsRefresh || retrying"))
         precondition(restoreView.contains(".disclosureGroupStyle(TaskDisclosureStyle())") && restoreView.contains("CaptureChildRowGrid.leadingInset"))
@@ -8756,7 +8781,7 @@ private struct CaptureRefinementHost: View {
         precondition(RestoreRowGrid.titleInset == RestoreRowGrid.checkboxWidth + RestoreRowGrid.disclosureWidth + RestoreRowGrid.iconWidth + RestoreRowGrid.spacing * 3)
         precondition(restoreView.contains(".disclosureGroupStyle(TaskDisclosureStyle())"))
         precondition(content.contains(".frame(width: TaskRowLayout.iconWidth)") && restoreView.contains("WorkspaceCategoryIcon(symbol: symbol)"))
-        precondition(restoreView.contains("ItemDetails(items: notices).padding(.leading, RestoreRowGrid.titleInset + hierarchyIndent)"))
+        precondition(restoreView.contains("ItemDetails(items: notices, compactAttention: true).padding(.leading, RestoreRowGrid.titleInset + hierarchyIndent)"))
         secureRestoreAvailabilityChecks(restoreView)
         // Views may reference the operation type for logs, but only the model
         // constructs Execute requests and starts the Core operation.
@@ -8766,13 +8791,14 @@ private struct CaptureRefinementHost: View {
         let executePattern = #"CoreRequest\s*\(\s*\.restoreExecute\s*\(\s*path\s*:\s*source\.path\s*,\s*disabledGroups\s*:\s*\[\s*\]\s*,"#
             + #"\s*includeSecure\s*:\s*includeSecure\s*,\s*preparedID\s*:\s*plan\.preparedPlanID\s*,"#
             + #"\s*selection\s*:\s*selection\s*,\s*secureComparison\s*:\s*plan\.secureComparison\s*\)\s*,\s*restoreDestinations\s*:\s*privateDestinations\s*,"#
-            + #"\s*sshApprovals\s*:\s*privateSSHApprovals\s*\)"#
-        precondition(restoreView.contains("model.confirmRebuild()")
+            + #"\s*sshApprovals\s*:\s*privateSSHApprovals\s*,\s*shellScriptIDs\s*:\s*\(plan\.shellScripts\s*\?\?\s*\[\]\)\.map\(\\\.id\)\s*,"#
+            + #"\s*shellScriptSelection\s*:\s*shellScriptSelection\s*,\s*starshipActivationIDs\s*:\s*plan\.starshipActivationIDs\s*\?\?\s*\[\]\s*\)"#
+        precondition(restoreView.contains("rebuild: model.confirmRebuild)") && restoreView.contains("Button(\"Rebuild\", action: rebuild)")
             && confirmRebuild.range(of: executePattern, options: .regularExpression) != nil
             && confirmRebuild.contains("runtime.start(request, location: location)"),
             "Confirmed Rebuild must dispatch the selected scope, prepared secure comparison and explicit SSH approvals through the model")
         let executeGuard = confirmRebuild.components(separatedBy: "let request =")[0].filter { !$0.isWhitespace }
-        precondition(executeGuard.contains("guardstate==.confirming,!runtime.isActive")
+        precondition(executeGuard.contains("guardstate==.confirming,shellScriptConsentReady,!runtime.isActive")
             && executeGuard.contains("plan.selection==canonicalSelection,plan.includeSecure==includeSecure")
             && executeGuard.contains("plan.sshDependenciesReady")
             && executeGuard.contains("!includeSecure||plan.secureComparedReadyelse{return}"),
