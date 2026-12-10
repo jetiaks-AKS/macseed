@@ -110,12 +110,28 @@ def qualify(pair, deadline, *, configuration_only=False):
             os.fchmod(stream.fileno(), 0o600)
             stream.write(private)
         # An empty passphrase is explicit; stdin/askpass/agent cannot unlock a key.
-        result = subprocess.run(['/usr/bin/ssh-keygen', '-y', '-P', '', '-f', str(candidate)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
-                                     'SSH_ASKPASS_REQUIRE': 'never'}, timeout=remaining,
-                                start_new_session=True)
-        if configuration_only and result.returncode and b'incorrect passphrase supplied' in result.stderr:
+        def derive(stderr):
+            return subprocess.run(['/usr/bin/ssh-keygen', '-y', '-P', '', '-f', str(candidate)],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
+                                  env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
+                                       'SSH_ASKPASS_REQUIRE': 'never'}, timeout=remaining,
+                                  start_new_session=True)
+
+        locked = False
+        if configuration_only:
+            # A nonblocking writer bounds diagnostics to the kernel pipe and
+            # cannot stall keygen. Only the exact C-locale failure qualifies.
+            reader, writer = os.pipe()
+            with os.fdopen(reader, 'rb') as errors:
+                with os.fdopen(writer, 'wb') as sink:
+                    os.set_blocking(writer, False)
+                    result = derive(sink)
+                expected = f'Load key "{candidate}": incorrect passphrase supplied to decrypt private key'.encode()
+                diagnostic = errors.read(len(expected) + 3)
+                locked = result.returncode != 0 and diagnostic in (expected + b'\n', expected + b'\r\n')
+        else:
+            result = derive(subprocess.DEVNULL)
+        if locked:
             # Compare the public metadata of the pinned pair. Keep the two files
             # under unrelated names so ssh-keygen cannot fall back to a sidecar.
             sidecar = Path(temporary) / 'public'

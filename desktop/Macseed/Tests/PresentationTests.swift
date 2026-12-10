@@ -7812,7 +7812,10 @@ private struct CaptureRefinementHost: View {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: output).appendingPathComponent("Check-\(width)-\(dark ? "dark" : "light").png"))
             }
-            for title in ["Shell", "Custom Commands", "Aliases & Functions", "Scripts", "fixture.sh", "Shell coverage", "unverified requirements"] { precondition(text.contains(title), "Missing native Check content: " + title + " in " + text) }
+            for title in ["Match 4", "Needs Attention 3", "Shell", "Custom Commands", "Aliases & Functions",
+                          "Scripts", "fixture.sh", "Shell coverage", "Required folder is missing."] {
+                precondition(text.contains(title), "Missing native Check content: " + title + " in " + text)
+            }
             let scriptsDisclosure = elements(host).first { $0.accessibilityRole?() == .disclosureTriangle && $0.accessibilityLabel?()?.hasPrefix("Scripts,") == true }
             try await press(scriptsDisclosure)
             precondition(!labels(host).contains("fixture.sh") && button("Collapse All" + standard) != nil && button("Expand All" + local) != nil)

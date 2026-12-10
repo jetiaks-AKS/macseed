@@ -54,19 +54,12 @@ curl(){ [[ "$*" == *-fsSI* ]]; }
 xcode-select(){ return 0; }
 sw_vers(){ echo 99; }
 sudo(){ echo preflight >> "$AUDIT_EVENTS"; return 0; }
-git(){
-    if [[ "${1:-}" == clone ]]; then
-        echo clone >> "$AUDIT_EVENTS"
-        [[ "${AUDIT_REQUIRE_CONFIG:-0}" != 1 || -f "$HOME/.ssh/config" ]] || return 97
-        [[ "${AUDIT_REQUIRE_KEY:-0}" != 1 || -f "$HOME/.ssh/id_ed25519" ]] || return 98
-        /usr/bin/git clone "$AUDIT_ORIGIN" "$3" || return 2
-        /usr/bin/git -C "$3" remote set-url origin "$2"
-    else
-        /usr/bin/git "$@"
-    fi
-}
 ''')
-        self.env = dict(os.environ, HOME=str(self.home),
+        git = self.tools / "git"
+        shutil.copyfile(ROOT / "scripts/fixtures/restore-prerequisites-git.py", git)
+        git.chmod(0o700)
+        self.env = dict({k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "AUDIT_"))},
+                        HOME=str(self.home), TMPDIR=str(self.root), GIT_ALLOW_PROTOCOL="file",
                         PATH=str(self.tools) + ":/usr/bin:/bin:/usr/sbin:/sbin",
                         BASH_ENV=str(self.spies), AUDIT_EVENTS=str(self.events),
                         BS_INSTALL_DIR=str(self.root / "missing-prefix/bin"),
@@ -92,7 +85,6 @@ git(){
             subprocess.run(["/usr/bin/git", "-C", str(origin), "-c", "user.name=Fixture",
                             "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty",
                             "-m", "fixture"], check=True, capture_output=True, env=self.env)
-            self.env["AUDIT_ORIGIN"] = str(origin)
             self.env["AUDIT_REQUIRE_CONFIG"] = "1" if ssh else "0"
             self.env["AUDIT_REQUIRE_KEY"] = "1" if secure else "0"
             content = ('[demo]\nNAME="demo"\nPATH="/Users/source/Work/demo"\n'
@@ -125,6 +117,21 @@ git(){
                 cwd=ROOT, env=dict(self.env, HOME=str(source)))
             self.assertEqual(status, 0)
         bundle.pack(self.stage, self.archive, "/Users/source")
+
+    def tearDown(self):
+        if self.events.exists():
+            self.assertNotIn("rejected_git", self.events.read_text().splitlines())
+
+    def assert_checkout(self):
+        target = self.home / "Work/demo"
+        self.assertTrue((target / ".git").is_dir())
+        def git(path, *args):
+            return subprocess.check_output(["/usr/bin/git", "-C", str(path), *args],
+                                           env=self.env, text=True).strip()
+        self.assertEqual(git(target, "remote", "get-url", "origin"), "git@bundle-host:demo")
+        self.assertEqual(git(target, "branch", "--show-current"), "main")
+        self.assertEqual(git(target, "rev-parse", "HEAD"), git(self.root / "origin", "rev-parse", "HEAD"))
+        self.assertEqual(self.events.read_text().splitlines().count("clone"), 1)
 
     def restore(self, answers="\ny\n"):
         return subprocess.run(["./bootstrap.sh", "--restore", str(self.archive)],
@@ -161,10 +168,10 @@ git(){
 
     def test_selected_ssh_configuration_precedes_repository_transport(self):
         self.prepare(ssh=True, repository=True)
+        self.env["AUDIT_ALLOW_CLONE"] = "1"
         result = self.restore()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertTrue((self.home / "Work/demo/.git").is_dir())
-        self.assertEqual(self.events.read_text().splitlines().count("clone"), 1)
+        self.assert_checkout()
         # Same inputs converge: no second clone and no SSH replacement.
         before = (self.home / ".ssh/config").stat().st_ino
         result = self.restore()
@@ -218,14 +225,6 @@ fi
 
     def test_ssh_configuration_conflict_preserves_target_and_stops_clone(self):
         self.prepare(ssh=True, repository=True)
-        # This is a prerequisite refusal check, never a clone E2E: even a
-        # regression must not reach the fixture's real local Git transport.
-        self.spies.write_text(self.spies.read_text() + '''
-git(){
-    if [[ "${1:-}" == clone ]]; then echo unexpected_clone >> "$AUDIT_EVENTS"; return 99; fi
-    /usr/bin/git "$@"
-}
-''')
         (self.home / ".ssh").mkdir(mode=0o700)
         target = self.home / ".ssh/config"
         original = "Host bundle-host\n    HostName conflicting.invalid\n"
@@ -235,14 +234,15 @@ git(){
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("Selected SSH configuration is not ready", result.stdout)
         self.assertEqual(target.read_text(), original)
-        self.assertNotIn("unexpected_clone", self.events.read_text())
+        self.assertNotIn("clone", self.events.read_text())
 
     @unittest.skipUnless(shutil.which("age"), "real age required")
     def test_confirmed_secure_import_precedes_repository_transport(self):
         self.prepare(ssh=True, repository=True, secure=True)
+        self.env["AUDIT_ALLOW_CLONE"] = "1"
         status, transcript = self.secure_restore()
         self.assertEqual(status, 1, transcript.decode(errors="replace"))
-        self.assertTrue((self.home / "Work/demo/.git").is_dir())
+        self.assert_checkout()
         self.assertEqual((self.home / ".ssh/id_ed25519").read_bytes(),
                          (self.root / "source/.ssh/id_ed25519").read_bytes())
         self.assertNotIn(b"fixture-secret", transcript)
@@ -259,9 +259,10 @@ git(){
     @unittest.skipUnless(shutil.which("age"), "real age required")
     def test_selected_identity_without_ssh_configuration_precedes_clone(self):
         self.prepare(repository=True, secure=True)
+        self.env["AUDIT_ALLOW_CLONE"] = "1"
         status, transcript = self.secure_restore()
         self.assertEqual(status, 1, transcript.decode(errors="replace"))
-        self.assertTrue((self.home / "Work/demo/.git").is_dir())
+        self.assert_checkout()
         self.assertFalse((self.home / ".ssh/config").exists())
 
     @unittest.skipUnless(shutil.which("age"), "real age required")

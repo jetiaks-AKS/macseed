@@ -122,6 +122,8 @@ class IdentityDependencyTests(unittest.TestCase):
         target = self.install(source=locked)
         rows = self.assess([('locked', ['~/.ssh/id_fixture'])])
         self.assertEqual(rows[0]['references'][0]['status'], 'unresolved')
+        reference = self.assess([('locked', ['~/.ssh/id_fixture'])], configuration_only=True)[0]['references'][0]
+        self.assertEqual((reference['status'], reference['reason']), ('reference_observed', 'matching_public_envelope'))
         target.write_bytes(b'not a key')
         self.assertEqual(self.assess([('invalid', ['~/.ssh/id_fixture'])])[0]['references'][0]['status'], 'unresolved')
 
@@ -171,7 +173,14 @@ class IdentityDependencyTests(unittest.TestCase):
     def test_private_derivation_transport_and_cleanup(self):
         target = self.install()
         before = set(Path('/private/tmp').glob('macseed-dependency-*'))
-        with patch.object(dependencies.subprocess, 'run', wraps=subprocess.run) as run:
+        real_run = subprocess.run
+        def inspect_derivation(command, **options):
+            candidate = Path(command[-1])
+            self.assertEqual(command[:-1], ['/usr/bin/ssh-keygen', '-y', '-P', '', '-f'])
+            self.assertEqual(candidate.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(candidate.parent.stat().st_mode & 0o777, 0o700)
+            return real_run(command, **options)
+        with patch.object(dependencies.subprocess, 'run', side_effect=inspect_derivation) as run:
             self.assertEqual(self.assess([('private', ['~/.ssh/id_fixture'])])[0]['references'][0]['status'], 'local_satisfied')
         arguments, options = run.call_args
         for sensitive in (str(target), str(self.home), self.key.read_text(), Path(str(self.key) + '.pub').read_text()):
@@ -274,14 +283,15 @@ class IdentityResolutionTests(unittest.TestCase):
         plan = self.inspect(raw)
         context = self.execution_context(raw, plan)
         create = resolution.create
-        def changed(expected, home, target, validate):
+        def changed(expected, home, target, validate, controls):
             def recheck():
                 (self.home / '.ssh/nested').mkdir(mode=0o700)
                 validate()
-            return create(expected, home, target, recheck)
+            return create(expected, home, target, recheck, controls)
         with patch.object(resolution, 'create', side_effect=changed):
             with self.assertRaises(resolution.merge.PublicationUncertain):
                 resolution.apply(raw, str(self.home), context)
+        self.assertTrue((self.home / '.ssh/nested').is_dir())
         self.assertFalse((self.home / '.ssh/config').exists())
         self.assertEqual(len(list((self.home / '.ssh').glob('.macseed-ssh-pending-*'))), 1)
 
