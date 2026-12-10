@@ -1385,6 +1385,8 @@ os.execv(native,[native,*args])
 
 class PairProofTests(unittest.TestCase):
     def test_target_change_between_comparison_and_proof_is_not_matching(self):
+        from evidence import Evidence
+        from restore_destinations import Directory
         # Exercise the actual embedded production function with a deterministic
         # observer race. Both byte sets may already have valid crypto proofs.
         source = (ROOT / 'modules/migration/package.sh').read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY\n', 1)[0]
@@ -1396,7 +1398,8 @@ class PairProofTests(unittest.TestCase):
             pass
         for changed in (False, True):
             records = [('fixture', 'ssh-ed25519', 'unused', b'saved-private', b'saved-public')]
-            namespace = dict(home_check=lambda: None, ssh='/unused-fixture',
+            namespace = dict(home_check=lambda: None, home='/unused-home', ssh='/unused-fixture',
+                             control_namespaces={}, Directory=Directory, evidence=Evidence(),
                              target_directory=lambda _: '/unused-fixture',
                              os=type('OS', (), {'listdir': staticmethod(lambda _: ['fixture', 'fixture.pub']), 'path': type('Paths', (), {'lexists': staticmethod(lambda _: True), 'join': staticmethod(lambda *x: '/'.join(x))})}),
                              owned=lambda *args: None, checked_bytes=lambda path, mode: b'saved-public' if path.endswith('.pub') else b'saved-private',
