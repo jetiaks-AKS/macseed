@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
@@ -2017,6 +2018,289 @@ class SSHMergeTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_ino, after.st_ino)
         self.assertEqual(list(self.directory.glob('.macseed-ssh-predecessor-*')), retained)
 
+    def test_everyday_ordered_defaults_and_native_equivalence(self):
+        config = ssh_merge.config
+        source = (b'ConnectionAttempts 3\nIdentityFile ~/.ssh/first\nHost one\n User first\n'
+                  b' IdentityFile ~/.ssh/second\n AddressFamily inet6\nHost *\n User fallback\n'
+                  b' IdentityFile ~/.ssh/third\n LogLevel VERBOSE\nHost two\n User shadowed\n'
+                  b' ConnectionAttempts 2\nHost *\n Compression yes\n AddressFamily any\n')
+        profiles, excluded, structural = config.parse(source, 3)
+        self.assertEqual((list(profiles), excluded, structural), (['one', 'two'], set(), False))
+        def options(raw, alias):
+            self.path.write_bytes(raw)
+            return subprocess.check_output(['/usr/bin/ssh', '-G', '-F', str(self.path), alias],
+                                           stderr=subprocess.DEVNULL)
+        for alias, entries in profiles.items():
+            narrowed = config.payload({alias: entries})
+            self.assertNotIn(b'Host *', narrowed)
+            self.assertNotIn(b'HostName', narrowed)
+            self.assertEqual(options(source, alias), options(narrowed, alias))
+        self.assertEqual(config.profile_values(profiles['one'])[1], [
+            '~/.ssh/first', '~/.ssh/second', '~/.ssh/third'])
+        self.assertEqual(dict(profiles['two'])['user'], 'fallback')
+        selected = config.payload({'one': profiles['one']})
+        header = b'# toolkit-ssh-snapshot: 3\n# status: ready\n# excluded-profiles: 0\n\n'
+        self.path.write_bytes(source)
+        detail = host_presentation.observe(header + selected, str(self.home))
+        self.assertEqual([(h['label'], h['state']) for h in detail['hosts']], [('one', 'matching')])
+        self.path.write_bytes(source.replace(b'IdentityFile ~/.ssh/first', b'IdentityFile ~/.ssh/changed'))
+        self.assertEqual(host_presentation.observe(header + selected, str(self.home))['hosts'][0]['state'], 'differing')
+        # A small input must not expand without bound through shared defaults.
+        large = b'IdentityFile ~/' + b'a' * 1000 + b'\n' + b''.join(
+            f'Host n{n}\n'.encode() for n in range(1100))
+        with self.assertRaisesRegex(config.Invalid, 'projection exceeds limit'):
+            config.parse(large, 3)
+        target = b'# unchanged\nHost unrelated\n Port 42\nHost *\n IdentityFile ~/.ssh/first\n'
+        merged, count = ssh_merge.candidate(selected, target, version=3)
+        self.assertEqual(count, 1)
+        self.assertTrue(merged.startswith(target))
+        self.assertEqual(options(source, 'one'), options(merged, 'one'))
+        for alias in ('unrelated', 'outside'):
+            self.assertEqual(options(target, alias), options(merged, alias))
+        self.assertEqual(ssh_merge.candidate(selected, merged, version=3), (merged, 0))
+        for conflict in (b'Host *\n User conflict\n', b'IdentityFile ~/.ssh/third\n',
+                         b'Host one\n User conflict\n', b'Host *\n ProxyCommand forbidden\n',
+                         b'Host one two\n', b'Include elsewhere\n', b'Match exec forbidden\n'):
+            with self.assertRaises(ssh_merge.Refused):
+                ssh_merge.candidate(selected, conflict, version=3)
+        self.assertTrue(config.parse(b'LocalCommand forbidden\nHost a\n', 3)[2])
+        for setting in (b'ConnectionAttempts 11', b'AddressFamily other', b'Compression maybe', b'LogLevel DEBUG3'):
+            self.assertEqual(config.parse(b'Host one\n ' + setting, 3)[1], {'one'})
+        self.assertEqual(config.parse(b'IdentityFile none\nHost one\n IdentityFile ~/.ssh/other\n', 3)[1], {'one'})
+
+    def test_connection_rules_match_native_and_reject_unsafe_forms(self):
+        config = ssh_merge.config
+        fragment = self.directory / 'rule.conf'
+        fragment.write_text('LocalForward 127.0.0.1:8401 localhost:80\nDynamicForward [::1]:8402\n')
+        declarations = (f'GatewayPorts no\nInclude {fragment}\nHost gateway\n HostName first.invalid\n'
+                        'Host workstation\n HostName second.invalid\n ProxyJump gateway\n'
+                        ' LocalForward 127.0.0.1:8401 localhost:80\n LocalForward 8403 [::1]:20\n'
+                        ' RemoteForward 8404 localhost:22\n RemoteForward [::1]:8405 target.invalid:443\n'
+                        ' ExitOnForwardFailure yes\n ExitOnForwardFailure no\n SessionType none\n RequestTTY no\n'
+                        ' ControlMaster auto\n ControlPath %d/.ssh/cm-%C\n ControlPersist 5m\n')
+        for clear in ('yes', 'no'):
+            self.path.write_text(declarations + ' ClearAllForwardings ' + clear + '\n')
+            expanded, _ = config.live_graph(self.path.read_bytes(), str(self.home))
+            profiles, rejected, structural, _ = config.parse_config(expanded, 5, included=True)
+            self.assertEqual((rejected, structural), (set(), False))
+            flat = self.home / 'selected'
+            flat.write_bytes(config.payload(profiles))
+            def observed(path):
+                return subprocess.check_output(['/usr/bin/ssh', '-G', '-F', str(path), 'workstation'],
+                                               stderr=subprocess.DEVNULL)
+            self.assertEqual(observed(self.path), observed(flat))
+            self.assertEqual(observed(flat).count(b'localforward '), 0 if clear == 'yes' else 2)
+            self.assertEqual([k for k, _ in profiles['workstation']].count('localforward'), 2)
+            target = fragment.read_bytes().splitlines(True)[0] + b'Host other\n HostName untouched.invalid\n'
+            merged, count = ssh_merge.candidate(flat.read_bytes(), target, version=5,
+                                                jumps=config.source_jumps(profiles, set()))
+            self.assertTrue(merged.startswith(target))
+            self.assertEqual(count, 2)
+        for raw in ('LocalForward 8000 localhost:80', 'LocalForward *:8000 localhost:80',
+                    'RemoteForward 127.0.0.1:0 example.invalid:22', 'DynamicForward 127.0.0.1:22',
+                    'RemoteForward 127.0.0.1:8000', 'LocalForward 127.0.0.1:8000 /some/socket',
+                    'LocalForward 127.0.0.1:8000 %h:80', 'GatewayPorts yes', 'ControlMaster no',
+                    'ControlMaster auto\n ControlPath ~/.ssh/constant', 'ControlPath /tmp/%C',
+                    'ControlMaster auto\n ControlPath ~/.ssh/cm/%C\n ControlPersist 0',
+                    'ControlMaster auto\n ControlPath ~/.ssh/cm/%C\n ControlPersist yes',
+                    'DynamicForward localhost:8000\n LocalForward 127.0.0.1:8000 localhost:80'):
+            self.assertEqual(config.parse(('Host one\n ' + raw + '\n').encode(), 5)[1], {'one'}, raw)
+        self.assertEqual(config.parse(b'Host one\n ControlMaster no\n ControlPath none\n', 5)[1], set())
+        self.assertEqual(config.parse(b'Host one\n ControlMaster auto\n ControlPath none\n', 5)[1], set())
+        template = b'Host one\n ControlMaster auto\n ControlPath %d/.ssh/cm.%C\n ControlPersist 5m\n'
+        equivalent = template.replace(b'%d/', b'~/').replace(b'5m', b'300')
+        self.assertEqual(ssh_merge.candidate(template, equivalent, version=5), (equivalent, 0))
+        self.assertEqual(config.parse(b'Host one\n ControlPath none\n', 4)[1], {'one'})
+        duplicates = b'Host left\n HostName same.invalid\nHost right\n HostName same.invalid\nHost *\n ControlMaster no\n ControlPath ~/.ssh/%C\n'
+        self.assertEqual(config.parse(duplicates, 5)[1], {'left', 'right'})
+        many = ''.join(f'Host h{i}\n ControlMaster auto\n ControlPath ~/.ssh/cm{i}-%C\n' for i in range(33)).encode()
+        header = b'# toolkit-ssh-snapshot: 5\n# status: ready\n# excluded-profiles: 0\n\n'
+        self.assertEqual(len(config.parse(many, 5)[1]), 33)
+        with self.assertRaises(config.Invalid):
+            config.snapshot(header + many.replace(b'\n ', b'\n    '))
+
+    def test_control_path_ownership_socket_collision_and_length(self):
+        import control_paths
+        import socket
+        with tempfile.TemporaryDirectory(prefix='m5-', dir='/private/tmp') as short:
+            root = Path(short) / '.ssh'
+            root.mkdir(mode=0o700)
+            parent = root / 'cm'
+            parent.mkdir(mode=0o700)
+            profiles = {'work': [('controlmaster', 'no'), ('controlpath', '~/.ssh/cm/%C')]}
+            def observe():
+                return control_paths.observe(short, profiles)
+            evidence = observe()
+            parent.chmod(0o755)
+            with self.assertRaises(ssh_merge.Refused):
+                observe()
+            parent.chmod(0o700)
+            self.assertEqual(observe(), evidence)
+            claimed = parent / ('a' * 40)
+            # An inert datagram fixture occupies a directory entry. No listener or SSH master runs.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as occupied:
+                occupied.bind(str(claimed))
+                with self.assertRaises(ssh_merge.Refused):
+                    observe()
+                self.assertTrue(stat.S_ISSOCK(claimed.lstat().st_mode))
+            claimed.unlink()
+            old = root / 'old'
+            parent.rename(old)
+            parent.symlink_to(old)
+            with self.assertRaises(ssh_merge.Refused):
+                observe()
+            parent.unlink()
+            parent.mkdir(mode=0o700)
+            self.assertNotEqual(observe(), evidence)
+            long_home = Path(short) / ('x' * 70)
+            long_home.mkdir()
+            with self.assertRaises(ssh_merge.Refused):
+                control_paths.observe(str(long_home), profiles, allow_create=True)
+            with patch.object(control_paths.os, 'getuid', return_value=os.getuid() + 1), self.assertRaises(ssh_merge.Refused):
+                observe()
+            subprocess.run(['/bin/chmod', '+a', 'everyone allow read', str(parent)], check=True)
+            with self.assertRaises(ssh_merge.Refused):
+                observe()
+
+    def test_control_path_namespace_respects_absent_identity_references(self):
+        config = ssh_merge.config
+        control = b'Host control\n ControlMaster no\n ControlPath ~/.ssh/cm/fixture-%C\n'
+        name = 'fixture-' + 'a' * 40
+        for root in ('~/.ssh/cm/', str(self.directory / 'cm') + '/'):
+            identity = ('Host other\n IdentityFile ' + root + name + '\n').encode()
+            with self.assertRaisesRegex(ssh_merge.Refused, 'control_path_unavailable'):
+                ssh_merge.candidate(control, identity, version=5, home=str(self.home))
+            profiles, rejected, structural, _ = config.parse_config(control + identity, 5, home=str(self.home))
+            self.assertEqual((list(profiles), rejected, structural), (['other'], {'control'}, False))
+        disjoint = ('Host other\n IdentityFile ~/.ssh/keys/' + name + '\n').encode()
+        self.assertEqual(ssh_merge.candidate(control, disjoint, version=5, home=str(self.home))[1], 1)
+        self.assertFalse((self.directory / 'cm').exists())
+
+    def test_include_graph_order_boundaries_and_proxy_dependencies(self):
+        config = ssh_merge.config
+        fragments = self.directory / 'conf.d'
+        fragments.mkdir(mode=0o700)
+        # Absolute fixture Includes keep native -G entirely inside this fixture.
+        (fragments / '10.conf').write_text('Host bastion\n IdentityFile ~/.ssh/fixture\n')
+        (fragments / '20.conf').write_text('User inherited\n')
+        (fragments / '25.conf').write_text('User lower-priority\n')
+        extra = self.directory / 'options.conf'
+        extra.write_text('Port 2200\n')
+        root = (f'Include {fragments}/*.conf\nHost work\n Include {extra}\n'
+                ' Port 2222\n ProxyJump git@bastion:2222\nHost direct\n ProxyJump none\n').encode()
+        self.path.write_bytes(root)
+        expanded, evidence = config.live_graph(root, str(self.home))
+        profiles, excluded, structural, _ = config.parse_config(expanded, 4, included=True)
+        self.assertEqual((list(profiles), excluded, structural), (['bastion', 'work', 'direct'], set(), False))
+        self.assertEqual(dict(profiles['work'])['port'], '2200')
+        self.assertEqual(dict(profiles['work'])['user'], 'inherited')
+        bindings = config.source_jumps(profiles, excluded)
+        self.assertEqual(set(bindings), {'bastion'})
+        flat = self.home / 'materialized'
+        flat.write_bytes(config.payload(profiles))
+        def native(path, alias):
+            return subprocess.check_output(['/usr/bin/ssh', '-G', '-F', str(path), alias], stderr=subprocess.DEVNULL)
+        for host in profiles:
+            self.assertEqual(native(self.path, host), native(flat, host))
+        first = fragments / '20.conf'
+        moved = fragments / '29.conf'
+        first.rename(moved)
+        reordered, order_digest = config.live_graph(root, str(self.home))
+        self.assertNotEqual(order_digest, evidence)
+        self.assertEqual(dict(config.parse_config(reordered, 4, included=True)[0]['work'])['user'], 'lower-priority')
+        self.assertIn(b'user lower-priority\n', native(self.path, 'work'))
+        moved.rename(self.home / 'outside-glob')
+        self.assertNotEqual(config.live_graph(root, str(self.home))[1], order_digest)
+        (self.home / 'outside-glob').rename(first)
+        self.assertEqual(config.live_graph(root, str(self.home))[0], expanded)
+        evidence = config.live_graph(root, str(self.home))[1]
+        self.assertEqual(ssh_merge.plan(flat.read_bytes(), str(self.home), version=4, jumps=bindings), ('noop', 0))
+        with self.assertRaisesRegex(ssh_merge.Refused, 'include_managed'):
+            ssh_merge.plan(flat.read_bytes() + b'Host another\n', str(self.home), version=4, jumps=bindings)
+        header = b'# toolkit-ssh-snapshot: 4\n# status: ready\n# excluded-profiles: 0\n\n'
+        snap = header + config.encode_body(profiles, evidence, bindings)
+        single = config.select_snapshot(snap, ['work'])
+        self.assertEqual(list(config.snapshot(single)[3]), ['work'])
+        self.assertNotIn(b'IdentityFile', single)
+        self.assertEqual(config.annotations(single)[1], bindings)
+        replacement = extra.with_suffix('.new')
+        replacement.write_bytes(extra.read_bytes())
+        replacement.replace(extra)
+        self.assertNotEqual(config.live_graph(root, str(self.home))[1], evidence)
+        for broken in (single.replace(b'# jump-profile', b'# other'), snap.replace(b'Port 2200', b'Port 2201').replace(
+                b'~/.ssh/fixture', b'~/.ssh/changed'), single.replace(b'snapshot: 4', b'snapshot: 3')):
+            with self.assertRaises(config.Invalid):
+                config.snapshot(broken)
+        for raw in (b'Host self\n ProxyJump self\n', b'Host a\n ProxyJump b\nHost b\n ProxyJump a\n',
+                    b'Host a\n ProxyJump absent\n'):
+            roster, omitted, _ = config.parse(raw, 4)
+            self.assertFalse(config.source_jumps(roster, omitted))
+            self.assertFalse(roster)
+            self.assertTrue(omitted)
+        for value in ('host1,host2', 'ssh://host', 'user@host:0', 'host:65536', '%h', 'node;cmd', '-flag'):
+            self.assertFalse(config.valid_value('proxyjump', value))
+        for existing in (b'Host old\n ProxyJump BASTION\n', b'Host *\n ProxyJump bastion\n'):
+            with self.assertRaisesRegex(ssh_merge.Refused, 'jump_dependency'):
+                ssh_merge.candidate(b'Host bastion\n', existing, version=4)
+        inherited = b'Host bastion\n ProxyJump none\nHost *\n ProxyJump bastion\nHost work\n'
+        roster, omitted, structural = config.parse(inherited, 4)
+        self.assertFalse(structural)
+        self.assertEqual(config.source_jumps(roster, omitted), {'bastion': config.profile_digest(roster['bastion'])})
+        self.assertEqual(config.jump_host(roster['work']), 'bastion')
+        extra.write_text('IdentityFile ~/.ssh/second\n')
+        self.path.write_text(f'IdentityFile ~/.ssh/first\nHost work\n Include {extra}\n IdentityFile ~/.ssh/third\n')
+        ordered, _ = config.live_graph(self.path.read_bytes(), str(self.home))
+        ordered_profiles = config.parse_config(ordered, 4, included=True)[0]
+        self.assertEqual(config.profile_values(ordered_profiles['work'])[1],
+                         ['~/.ssh/first', '~/.ssh/second', '~/.ssh/third'])
+        flat.write_bytes(config.payload(ordered_profiles))
+        self.assertEqual(native(self.path, 'work'), native(flat, 'work'))
+        # Relative paths nest from .ssh regardless of the including directory.
+        extra.write_text('Port 2200\n')
+        (fragments / '20.conf').write_text('Include ~/.ssh/options.conf\n')
+        self.path.write_bytes(b'Include conf.d/*.conf\nHost work\n')
+        self.assertIn(b'Port 2200', config.live_graph(self.path.read_bytes(), str(self.home))[0])
+        for bad in ('Include conf.d/20.conf', 'Include ../outside.conf', 'Include /etc/ssh/ssh.conf',
+                    'Include ~/.ssh/id_fixture', 'Include %d/part.conf'):
+            extra.write_text(bad + '\n')
+            with self.assertRaises(ValueError):
+                config.live_graph(self.path.read_bytes(), str(self.home))
+        extra.write_text('Port 2200\n')
+        extra.chmod(0o666)
+        with self.assertRaises(ValueError):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+        extra.chmod(0o600)
+        hardlink = fragments / '30.conf'
+        os.link(extra, hardlink)
+        with self.assertRaises(ValueError):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+        hardlink.unlink()
+        (fragments / '30.conf').symlink_to(extra)
+        with self.assertRaises(ValueError):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+        (fragments / '30.conf').unlink()
+        extra.write_text('Host unrelated\n User other\n')
+        self.path.write_bytes(b'Host work\n Include options.conf\n')
+        with self.assertRaises(ValueError):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+        for invalid_comment in (b'# malformed\0comment\n', b'# malformed\rcomment\n'):
+            extra.write_bytes(invalid_comment)
+            with self.assertRaises(ValueError):
+                config.live_graph(self.path.read_bytes(), str(self.home))
+        self.path.write_bytes(b'Include depth1.conf\nHost work\n')
+        for depth in range(1, 5):
+            (self.directory / f'depth{depth}.conf').write_text(
+                f'Include depth{depth + 1}.conf\n' if depth < 4 else 'Port 2222\n')
+        self.assertIn(b'Port 2222', config.live_graph(self.path.read_bytes(), str(self.home))[0])
+        (self.directory / 'depth4.conf').write_text('Include depth5.conf\n')
+        (self.directory / 'depth5.conf').write_text('Port 2222\n')
+        with self.assertRaisesRegex(ValueError, 'cycle or limit'):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+        self.path.write_bytes(b'Include options.conf\nHost work\n')
+        extra.write_text('User root\n' + '# padding\n' * 110000)
+        with self.assertRaises(ValueError):
+            config.live_graph(self.path.read_bytes(), str(self.home))
+
     def test_multiple_missing_with_existing_match_and_comments_only(self):
         selected = (b'Host existing\n    HostName existing.invalid\n    User fixture\n    Port 2222\n' +
                     self.expected + b'Host second\n    HostName second.invalid\n')
@@ -2067,6 +2351,31 @@ class SSHMergeTests(unittest.TestCase):
         with patch.object(ssh_merge, 'swap_supported', side_effect=ssh_merge.Refused('publication_unavailable')):
             with self.assertRaises(ValueError): self.publish()
         self.assertEqual(list(self.directory.iterdir()), [self.path])
+
+        # Model a predecessor group the publisher cannot set on a staged file.
+        directory = os.open(self.directory, os.O_DIRECTORY)
+        try:
+            raw, info, attrs = ssh_merge.observed_file(directory)
+        finally:
+            os.close(directory)
+        foreign = next(g for g in range(1000, 100000) if g not in [os.getegid(), *os.getgroups(), info.st_gid])
+        with patch.object(ssh_merge, 'observed_file', return_value=(raw, SimpleNamespace(st_gid=foreign), attrs)):
+            with self.assertRaisesRegex(ssh_merge.Refused, 'unsupported_metadata'):
+                ssh_merge.plan(self.expected, str(self.home), version=3)
+        self.path.unlink()
+        self.directory.rmdir()
+        with patch.object(ssh_merge, 'swap_supported', side_effect=ssh_merge.Refused('publication_unavailable')):
+            with self.assertRaisesRegex(ssh_merge.Refused, 'publication_unavailable'):
+                ssh_merge.plan(self.expected, str(self.home), version=3)
+        self.assertFalse(self.directory.exists())
+        subprocess.run(['/bin/chmod', '+a', 'everyone deny add_subdirectory', str(self.home)], check=True)
+        try:
+            with self.assertRaisesRegex(ssh_merge.Refused, 'unsafe_target'):
+                ssh_merge.plan(self.expected, str(self.home), version=3)
+            self.assertFalse(self.directory.exists())
+        finally:
+            subprocess.run(['/bin/chmod', '-N', str(self.home)], check=True)
+
 
     def test_stale_bytes_and_identical_inode_replacement_refused(self):
         for raw in (self.original + b'\n# edit\n', self.original):
@@ -2288,6 +2597,42 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(data['comparison']['counts']['matching'], 1)
         self.assertEqual(data['comparison']['counts']['unresolved'], 1)
         self.assertNotIn('ssh_hosts', self.comparison()['reference_presentation'])  # Legacy/local reference fallback.
+
+    def test_bundle_configuration_only_check_qualifies_locked_reference(self):
+        self.environment['HOME'] = str(self.home.resolve())
+        payload = b'Host example\n    HostName example.invalid\n    IdentityFile ~/.ssh/fixture\n'
+        config = self.ssh_reference(payload, version=2)
+        config.write_bytes(payload)
+        config.chmod(0o600)
+        key = config.parent / 'fixture'
+        public = key.with_suffix('.pub')
+        def generate(path, password):
+            subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', password, '-f', str(path)],
+                           check=True, stdin=subprocess.DEVNULL, capture_output=True)
+        generate(key, 'disposable')
+        def check(archive, expected):
+            data = self.comparison(bundle_path=str(archive))
+            self.assertEqual(data['reference_presentation']['ssh_hosts']['hosts'][0]['state'], 'matching')
+            self.assertEqual(data['comparison']['counts']['matching'], 1)
+            self.assertEqual(data['comparison']['counts']['unresolved'], expected)
+            self.assertEqual(any(row['item_id'] == 'identity-references' and row['disposition'] == 'unresolved'
+                                 for row in data['records']['coverage_records']), bool(expected))
+        # An encrypted component keeps the separate authenticated Check contract.
+        check(self.make_bundle(secure=True), 1)
+        saved = self.make_bundle()
+        check(saved, 0)
+        original_public = public.read_bytes()
+        other = self.root / 'other'
+        generate(other, '')
+        public.write_bytes(other.with_suffix('.pub').read_bytes())
+        check(saved, 1)
+        public.write_bytes(original_public)
+        key.write_bytes(b'-----BEGIN OPENSSH PRIVATE KEY-----\ninvalid\n')
+        check(saved, 1)
+        key.unlink()
+        public.unlink()
+        generate(key, '')
+        check(saved, 0)
 
     def test_bundle_host_detail_preserves_identity_and_unsafe_diagnostics(self):
         self.environment['HOME'] = str(self.home.resolve())

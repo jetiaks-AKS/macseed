@@ -5,7 +5,7 @@ discover_ssh_configuration() {
     local payload
     local directory_before directory_after
     local before after
-    local metrics eligible excluded structural status result
+    local metrics eligible excluded structural status result version=1
 
     payload="$(mktemp)" || return 2
     status=""
@@ -75,7 +75,7 @@ discover_ssh_configuration() {
             return 2
         fi
 
-        read -r eligible excluded structural <<< "$metrics"
+        read -r eligible excluded structural version <<< "$metrics"
 
         if [[ $structural -ne 0 ]]; then
             : > "$payload"
@@ -105,6 +105,15 @@ discover_ssh_configuration() {
             return 2
         }
 
+        local observed_graph
+        observed_graph="$(sed -n '1s/^# source-graph //p' "$payload")"
+        if [[ -n "$observed_graph" &&
+              "$(python3 -B "$SSH_CONFIG_HELPER" graph "$source_file")" != "$observed_graph" ]]; then
+            rm -f "$payload"
+            error "SSH Include graph changed"
+            return 2
+        fi
+
         if [[ "$before" != "$after" ||
               "$directory_before" != "$directory_after" ||
               -L "$directory" ||
@@ -124,7 +133,8 @@ discover_ssh_configuration() {
             ssh_snapshot_write \
             "$status" \
             "$excluded" \
-            "$payload"
+            "$payload" \
+            "$version"
     )
     result=$?
 

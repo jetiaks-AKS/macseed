@@ -1,4 +1,4 @@
-"""Explicit private IdentityFile approvals and qualified v2 SSH publication.
+"""Explicit private IdentityFile approvals and qualified versioned SSH publication.
 
 Authorization is input, never identity evidence. Only the current secure helper
 can supply authenticated identities; publication rechecks their actual bytes.
@@ -12,6 +12,7 @@ import sys
 import uuid
 
 import config
+import control_paths
 import identity_dependencies as dependencies
 import ssh_merge as merge
 from external_sources import ExternalSourceError, read_control, MAX_CONTROL
@@ -96,7 +97,7 @@ def effective(original, approvals, bundle_id, *, review=False):
                 index += 1
             values.append((key, value))
         changed[host] = values
-    raw = b'\n'.join(original.split(b'\n', 4)[:4]) + b'\n' + config.payload(changed)
+    raw = b'\n'.join(original.split(b'\n', 4)[:4]) + b'\n' + config.scope_body(original, changed)
     config.snapshot(raw)  # Includes ordered duplicate/sentinel and grammar checks.
     return raw
 
@@ -208,8 +209,8 @@ def inspect(original, home, *, approvals=None, bundle_id=None, destinations=None
     raw, rows = resolved_dependencies(original, home, approvals=approvals, bundle_id=bundle_id,
         destinations=destinations, authenticated=authenticated, pending_secure=pending_secure, verified_import=verified_import)
     version, status, _, profiles = config.snapshot(raw)
-    if version != 2:
-        raise merge.Refused('not_v2')
+    if version not in (2, 3, 4, 5):
+        raise merge.Refused('unsupported_version')
     findings = [item for row in rows for item in row['references']]
     qualified = all(item['status'] in ('local_satisfied', 'no_file_dependency') for item in findings)
     expected = all(item['status'] in ('local_satisfied', 'no_file_dependency', 'selected_expected') for item in findings)
@@ -220,20 +221,33 @@ def inspect(original, home, *, approvals=None, bundle_id=None, destinations=None
         item['status'] in ('local_satisfied', 'no_file_dependency', 'missing') or
         (item['status'] == 'unresolved' and item['reason'] == 'locked_or_invalid_identity') for item in corrections)
     target = target_state(home)
-    action, count = merge.plan(config.payload(profiles), home, version=2)
+    action, count = merge.plan(config.payload(profiles), home, version=version, jumps=config.annotations(raw)[1])
+    controls = (control_paths.observe(home, profiles, jumps=config.annotations(raw)[1], allow_create=action == 'create')
+                if version == 5 else {})
+    missing_parents = {name for name, binding in controls.items() if binding is None}
+    if missing_parents:
+        # A newly created control directory cannot also serve as an identity destination.
+        for entries in profiles.values():
+            for key, path in entries:
+                if key == 'identityfile':
+                    relative, _ = config.identity_control_namespaces(path, home)
+                    if relative and relative.partition('/')[0] in missing_parents:
+                        raise merge.Refused('control_path_unavailable')
     # An approved effective match needs no publication. Any mutation still checks
     # the original Hosts so a correction cannot conceal an existing conflict.
-    _, original_conformity, _ = config.assess(config.payload(config.snapshot(original)[3]), home)
-    if (original_conformity in ('unsupported', 'unsafe', 'publication_uncertain')
-            or (original_conformity == 'conflicting_profiles' and action != 'noop')):
-        raise merge.Refused('original_target_conflict')
+    if raw != original and action != 'noop':
+        try:
+            merge.plan(config.payload(config.snapshot(original)[3]), home, version=version,
+                       jumps=config.annotations(original)[1])
+        except merge.Refused as exc:
+            raise merge.Refused('original_target_conflict') from exc
     if status == 'partial' and action == 'merge':
         raise merge.Refused('partial_source')
     if not profiles:
         raise merge.Refused('source_excluded')
     if target_state(home) != target:
         raise merge.Refused('target_changed')
-    return dict(raw=raw, action=action, count=count, target=target, dependencies=rows,
+    return dict(raw=raw, action=action, count=count, target=target, controls=controls, dependencies=rows,
                 dependency_digest=digest(rows), qualified=qualified, expected=expected,
                 corrections_qualified=corrections_qualified, corrections_expected=corrections_expected,
                 pending=pending, partial=status == 'partial')
@@ -270,7 +284,8 @@ def execution_context(original, plan, *, approvals=None, bundle_id=None, destina
         raise SecureError('ssh_identity_unresolved')
     return dict(version=1, preview=preview, pending_secure=plan['pending'], original_sha=hashlib.sha256(original).hexdigest(), effective_sha=hashlib.sha256(plan['raw']).hexdigest(),
                 approvals=approvals, bundle_id=bundle_id, destinations=destinations,
-                authenticated=list(authenticated), dependency_digest=plan['dependency_digest'], target=plan['target'])
+                authenticated=list(authenticated), dependency_digest=plan['dependency_digest'],
+                target=dict(plan['target'], **({'controls': plan['controls']} if plan.get('controls') else {})))
 
 
 def read_original(directory, expected_sha, expected_stamp=None):
@@ -328,6 +343,9 @@ def context(raw):
     if not os.path.lexists(path):
         return None
     value = read_control(path)
+    if isinstance(value, dict) and value.get('blocked') is True:
+        reason = value.get('reason')
+        raise merge.Refused(reason if reason in ('jump_dependency', 'include_managed', 'control_path_unavailable') else 'unresolved')
     if (not isinstance(value, dict) or set(value) != {'version', 'original_sha', 'original_stamp', 'effective_sha', 'approvals', 'bundle_id',
             'destinations', 'authenticated', 'dependency_digest', 'target', 'preview', 'pending_secure'} or type(value['version']) is not int or value['version'] != 1
             or type(value['preview']) is not bool or type(value['pending_secure']) is not bool
@@ -354,12 +372,13 @@ def bound_plan(raw, home, value, *, verification=False):
         return inspect(raw, home)
     plan = inspect(original, home, approvals=value['approvals'], bundle_id=value['bundle_id'],
                    destinations=value['destinations'], authenticated=value['authenticated'], verified_import=not value['preview'], pending_secure=value['pending_secure'])
-    if plan['raw'] != raw or plan['target'] != value['target'] or plan['dependency_digest'] != value['dependency_digest']:
+    expected_target = dict(plan['target'], **({'controls': plan['controls']} if plan['controls'] else {}))
+    if plan['raw'] != raw or expected_target != value['target'] or plan['dependency_digest'] != value['dependency_digest']:
         raise merge.Refused('target_changed')
     return plan
 
 
-def create(expected, home, target, validate):
+def create(expected, home, target, validate, controls=None):
     if target_state(home) != target:
         raise merge.Refused('target_changed')
     changed = False
@@ -396,6 +415,27 @@ def create(expected, home, target, validate):
             recovery = os.open(pending, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             try:
                 pinned = merge.identity(os.fstat(recovery))
+                for parent, identity in (controls or {}).items():
+                    if identity is not None:
+                        continue
+                    validate()
+                    recheck()
+                    if merge.identity(os.stat(pending, dir_fd=directory, follow_symlinks=False)) != pinned:
+                        raise merge.Refused('target_changed')
+                    collision(directory, parent)
+                    os.mkdir('parent', 0o700, dir_fd=recovery)
+                    child = os.open('parent', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=recovery)
+                    try:
+                        os.fchmod(child, 0o700)
+                        merge.check_acl(child)
+                        fresh = list(merge.identity(os.fstat(child)))
+                        os.fsync(child)
+                        merge.rename(recovery, 'parent', directory, parent, 4)
+                        controls[parent] = fresh
+                        os.fsync(directory)
+                        validate()
+                    finally:
+                        os.close(child)
                 fd = os.open('new', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=recovery)
                 with os.fdopen(fd, 'wb') as stream:
                     os.fchmod(stream.fileno(), 0o600)
@@ -429,7 +469,12 @@ def apply(raw, home, value=None):
     plan = bound_plan(raw, home, value)
     if not plan['corrections_qualified']:
         raise merge.Refused('identity_unresolved')
+    version, _, _, profiles = config.snapshot(raw)
+    controls = plan['controls'].copy()
     def recheck_dependencies():
+        if controls and control_paths.observe(home, profiles, jumps=config.annotations(raw)[1],
+                                             allow_create=plan['action'] == 'create') != controls:
+            raise merge.Refused('target_changed')
         if value is not None:
             read_original(value['_directory'], value['original_sha'], value['original_stamp'])
         approved = (value['approvals'] or {}).get('items', []) if value else []
@@ -458,12 +503,13 @@ def apply(raw, home, value=None):
         if target_state(home) != plan['target']:
             raise merge.Refused('target_changed')
         return False
-    expected = config.payload(config.snapshot(raw)[3])
+    expected = config.payload(profiles)
     if plan['action'] == 'merge':
-        return merge.publish(expected, home, plan['target']['evidence'], version=2, validate=recheck_dependencies)
+        return merge.publish(expected, home, plan['target']['evidence'], version=version, validate=recheck_dependencies,
+                             jumps=config.annotations(raw)[1])
     if target_state(home) != plan['target']:
         raise merge.Refused('target_changed')
-    create(expected, home, plan['target'], recheck_dependencies)
+    create(expected, home, plan['target'], recheck_dependencies, controls)
     return True
 
 
@@ -471,7 +517,12 @@ def main():
     command, filename, home = sys.argv[1:]
     raw = config.read_snapshot(filename)
     value = context(raw)
-    if command in ('verify', 'verify-corrections'):
+    if command == 'check-references':
+        rows = dependencies.assess(raw, home, configuration_only=True)
+        observed = all(item['status'] in ('no_file_dependency', 'local_satisfied', 'reference_observed')
+                       for row in rows for item in row['references'])
+        print('observed' if observed else 'unresolved')
+    elif command in ('verify', 'verify-corrections'):
         field = 'qualified' if command == 'verify' else 'corrections_qualified'
         print('qualified' if bound_plan(raw, home, value, verification=True)[field] else 'unresolved')
     elif command == 'plan':
@@ -492,7 +543,7 @@ if __name__ == '__main__':
         print('publication_uncertain', int(exc.changed))
         sys.exit(2)
     except merge.Refused as exc:
-        print('identity_unresolved' if str(exc) == 'identity_unresolved' else 'unresolved')
+        print(str(exc) if str(exc) in ('identity_unresolved', 'jump_dependency', 'include_managed', 'control_path_unavailable') else 'unresolved')
         sys.exit(1)
     except (OSError, ValueError, KeyError, TypeError, SecureError, ExternalSourceError):
         print('unresolved')

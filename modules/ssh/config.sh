@@ -46,8 +46,7 @@ ssh_snapshot_validate() {
 }
 
 ssh_snapshot_write() {
-    local output="$1" status="$2" excluded="$3" payload="$4" checked version
-    version="$(python3 -B "$SSH_CONFIG_HELPER" version "$payload")" || return 2
+    local output="$1" status="$2" excluded="$3" payload="$4" version="$5" checked
     { printf '# toolkit-ssh-snapshot: %s\n# status: %s\n# excluded-profiles: %s\n\n' "$version" "$status" "$excluded"; cat "$payload"; } > "$output" || return 2
     chmod 600 "$output" || return 2
     checked="$(mktemp)" || return 2
@@ -62,7 +61,7 @@ ssh_snapshot_write() {
 ssh_target_inspect() {
     local assessment result
     SSH_TARGET_STATUS=error; SSH_TARGET_CONFORMITY=unavailable; SSH_TARGET_EXCLUDED=0
-    assessment="$(python3 -B "$SSH_CONFIG_HELPER" assess "$1" "$HOME")"
+    assessment="$(python3 -B "$SSH_CONFIG_HELPER" assess "$1" "$HOME" "$SSH_SNAPSHOT_VERSION" "$SSH_SNAPSHOT_FILE")"
     result=$?
     if [[ $result -eq 0 || $result -eq 1 ]]; then
         read -r SSH_TARGET_STATUS SSH_TARGET_CONFORMITY SSH_TARGET_EXCLUDED <<< "$assessment"
@@ -96,7 +95,7 @@ ssh_configuration_inspect() {
         return 1
     fi
     SSH_DEPENDENCIES=""
-    if [[ "$SSH_SNAPSHOT_VERSION" == 2 ]]; then
+    if (( SSH_SNAPSHOT_VERSION >= 2 )); then
         if [[ "$SSH_V2_APPLIED" == true ]]; then
             if [[ ( "$SSH_TARGET_CONFORMITY" != exact && "$SSH_TARGET_CONFORMITY" != profiles_match ) ||
                   "$(python3 -B "$SSH_MERGE_HELPER" evidence "$HOME")" != "$SSH_V2_POST_EVIDENCE" ||
@@ -111,7 +110,12 @@ ssh_configuration_inspect() {
         result=$?
         if [[ $result -ne 0 ]]; then
             SSH_MERGE_ACTION=refused
-            [[ "$merge" != identity_unresolved ]] || SSH_MERGE_ACTION=identity-unresolved
+            case "$merge" in
+                identity_unresolved) SSH_MERGE_ACTION=identity-unresolved ;;
+                jump_dependency) SSH_MERGE_ACTION=jump-dependency ;;
+                include_managed) SSH_MERGE_ACTION=include-managed ;;
+                control_path_unavailable) SSH_MERGE_ACTION=control-path-unavailable ;;
+            esac
             warning "SSH configuration or identity dependencies remain unresolved"
             return 1
         fi
@@ -143,6 +147,15 @@ preview_ssh_configuration() {
     ssh_configuration_inspect "$payload"; result=$?
     if [[ "$SSH_MERGE_ACTION" == identity-unresolved ]]; then
         preview_record ssh-configuration config none blocked ssh_identity_unresolved
+    elif [[ "$SSH_MERGE_ACTION" == jump-dependency ]]; then
+        preview_record ssh-configuration config none blocked prerequisite_unmet
+        warning "Selected SSH configuration requires a matching jump Host"
+    elif [[ "$SSH_MERGE_ACTION" == control-path-unavailable ]]; then
+        preview_record ssh-configuration config none conflict external_management
+        warning "Selected SSH control path is unsafe, occupied or unavailable"
+    elif [[ "$SSH_MERGE_ACTION" == include-managed ]]; then
+        preview_record ssh-configuration config none conflict external_management
+        warning "Existing SSH Include configuration cannot be safely updated"
     elif [[ $result -eq 0 && "$SSH_MERGE_ACTION" == merge ]]; then
         preview_record ssh-configuration missing-profiles create planned missing_profiles
         preview_action "Would add SSH configuration: $SSH_MERGE_COUNT missing profiles"
@@ -202,7 +215,7 @@ bootstrap_ssh_configuration() {
         fi
         rm -f "$payload"; [[ $result -ne 3 ]] || return 0; return "$result"
     fi
-    if [[ "$SSH_SNAPSHOT_VERSION" == 2 ]]; then
+    if (( SSH_SNAPSHOT_VERSION >= 2 )); then
         if [[ "$SSH_V2_APPLIED" == true ]]; then
             rm -f "$payload"
             success "SSH configuration already verified"
@@ -363,7 +376,15 @@ verify_ssh_configuration() {
     # Restore reports dependency evidence separately from configuration success.
     # Keep the existing read-only Check/ordinary Verification coverage contract.
     if [[ "${BUNDLE_RESTORE_ACTIVE:-false}" != true ]] && (( SSH_IDENTITY_PORTABLE + SSH_IDENTITY_UNRESOLVED > 0 )); then
-        if [[ "$(python3 -B "$SSH_RESOLUTION_HELPER" verify "$SSH_SNAPSHOT_FILE" "$HOME")" == qualified ]]; then
+        local check=verify observation
+        if [[ "${MACSEED_APPLICATION_COMPARE:-}" == true && "${MACSEED_CHECK_CONFIG_REFERENCES:-}" == true ]]; then
+            check='check-references'
+        fi
+        observation="$(python3 -B "$SSH_RESOLUTION_HELPER" "$check" "$SSH_SNAPSHOT_FILE" "$HOME")"
+        if [[ "$observation" == observed ]]; then
+            # Declarations are counted with their Hosts. No key was saved.
+            verification_coverage ssh-configuration identity-references resolved observed_present
+        elif [[ "$observation" == qualified ]]; then
             verification_coverage ssh-configuration identity-references resolved observed_present
             verification_result ssh-configuration identity-references identity_references_qualified 0
         else

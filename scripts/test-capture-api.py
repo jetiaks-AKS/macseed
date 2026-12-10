@@ -2915,6 +2915,126 @@ esac
                     self.assertNotIn('generated/ssh/config.snapshot', saved)
                     self.assertFalse(bundle.parse_blueprint(saved['blueprint.conf'])[1]['ssh-configuration'])
 
+    def test_ssh_connection_capture_selection_and_independent_check(self):
+        with tempfile.TemporaryDirectory(prefix='m5-', dir='/private/tmp') as short:
+            self.home = Path(short)
+            self.environment['HOME'] = short
+            target = self.ssh_fixture()
+            fragment = target.with_name('rules.conf')
+            directory = target.with_name('cm')
+            directory.mkdir(mode=0o700)
+            fragment.write_text('LocalForward localhost:8081 first.invalid:80\n'
+                                'LocalForward localhost:8082 second.invalid:80\n'
+                                'ControlMaster auto\nControlPath ~/.ssh/cm/%C\nControlPersist 60s\n')
+            target.write_text('Host gateway\n HostName first.invalid\nHost work\n'
+                              ' HostName second.invalid\n ProxyJump gateway\n Include rules.conf\n')
+            hosts = next(row['items'] for row in self.prepare()['inventory'] if row['domain'] == 'ssh-configuration')
+            chosen = dict(categories=[], items={'ssh-configuration': [hosts[1]['item_id']]}, secure_identities=[])
+            prepared = self.prepare(chosen)['prepared_capture_id']
+            directory.rename(target.with_name('previous'))
+            directory.mkdir(mode=0o700)
+            result, events = self.execute(prepared, chosen)
+            self.assertEqual(events[-1]['data']['code'], 'stale_prepared_capture')
+            for selection, names in ((dict(categories=['ssh-configuration'], items={}, secure_identities=[]), ['gateway', 'work']),
+                                     (chosen, ['work'])):
+                archive = self.root / (str(len(names)) + '.mbt')
+                result, events = self.execute(self.prepare(selection)['prepared_capture_id'], selection, archive)
+                self.assertEqual(result.returncode, 0, events)
+                files = bundle.validate_archive(archive)
+                self.assertEqual(bundle.validate_ssh(files), {'ssh-configuration': 5})
+                self.assertEqual(list(bundle.ssh_snapshot(files['generated/ssh/config.snapshot'])[3]), names)
+                self.assertNotIn('secure.age', files)
+            def compare():
+                result = self.run_core(dict(protocol_version=1, operation_id='control-check', operation='environment_compare',
+                                            parameters=dict(bundle_path=str(archive))))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn(b'first.invalid', result.stdout)
+                self.assertNotIn(b'~/.ssh/cm/', result.stdout)
+                rows = json.loads(result.stdout.splitlines()[-2])['data']['comparison_records']
+                return [r['comparison_kind'] for r in rows]
+            self.assertEqual(compare(), ['matching'])
+            lines = fragment.read_text().splitlines(True)
+            fragment.write_text(''.join([lines[1], lines[0], *lines[2:]]))
+            self.assertEqual(compare(), ['differing'])
+            fragment.write_text(''.join(lines))
+            occupied = directory / ('a' * 40)
+            occupied.write_text('preserve')
+            self.assertEqual(compare(), ['unverified'])
+            self.assertEqual(occupied.read_text(), 'preserve')
+            available = next(row['items'] for row in self.prepare()['inventory'] if row['domain'] == 'ssh-configuration')
+            self.assertEqual([row['label'] for row in available], ['gateway'])
+
+    def test_ssh_include_capture_freshness_and_narrowed_jump_check(self):
+        target = self.ssh_fixture()
+        fragments = target.parent / 'conf.d'
+        fragments.mkdir(mode=0o700)
+        jump = fragments / '10.conf'
+        jump.write_text('Host gateway\n HostName private-gateway.invalid\n')
+        target.write_text('Include conf.d/*.conf\nHost destination\n ProxyJump gateway\n')
+        hosts = next(row['items'] for row in self.prepare()['inventory'] if row['domain'] == 'ssh-configuration')
+        self.assertEqual([h['label'] for h in hosts], ['gateway', 'destination'])
+        full = dict(categories=['ssh-configuration'], items={}, secure_identities=[])
+        chosen = dict(categories=[], items={'ssh-configuration': [hosts[1]['item_id']]}, secure_identities=[])
+        def stale(change):
+            plan = self.prepare(chosen)['prepared_capture_id']
+            change()
+            result, events = self.execute(plan, chosen)
+            self.assertEqual(result.returncode, 2, events)
+            self.assertEqual(events[-1]['data']['code'], 'stale_prepared_capture')
+        stale(lambda: jump.write_text(jump.read_text() + '# private comment\n'))
+        stale(lambda: (fragments / '15.conf').write_text('# no directives\n'))
+        for selection, names in ((full, ['gateway', 'destination']), (chosen, ['destination'])):
+            archive = self.root / (str(len(names)) + '.mbt')
+            result, events = self.execute(self.prepare(selection)['prepared_capture_id'], selection, archive)
+            self.assertEqual(result.returncode, 0, events)
+            files = bundle.validate_archive(archive)
+            self.assertEqual(bundle.validate_ssh(files), {'ssh-configuration': 4})
+            self.assertNotIn('secure.age', files)
+            raw = files['generated/ssh/config.snapshot']
+            self.assertEqual(list(bundle.ssh_snapshot(raw)[3]), names)
+            self.assertNotIn(b'conf.d', raw)
+            self.assertNotIn(b'private comment', raw)
+        self.assertNotIn(b'private-gateway.invalid', raw)
+        for hostname, kind in (('private-gateway.invalid', 'matching'), ('changed.invalid', 'differing')):
+            jump.write_text(f'Host gateway\n HostName {hostname}\n')
+            result = self.run_core(dict(protocol_version=1, operation_id='include-check', operation='environment_compare',
+                                        parameters=dict(bundle_path=str(archive))))
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = [json.loads(line) for line in result.stdout.splitlines()][-2]['data']
+            self.assertEqual([r['comparison_kind'] for r in data['comparison_records']], [kind])
+            self.assertNotIn(hostname.encode(), result.stdout)
+
+    def test_everyday_ssh_capture_and_check(self):
+        target = self.ssh_fixture()
+        source = b'User private-fixture-account\nHost github\n Compression yes\nHost production\nHost *\n AddressFamily inet\n'
+        target.write_bytes(source)
+        hosts = next(row['items'] for row in self.prepare()['inventory'] if row['domain'] == 'ssh-configuration')
+        self.assertEqual([item['label'] for item in hosts], ['github', 'production'])
+        for selected in (hosts, hosts[1:]):
+            chosen = dict(categories=[], items={'ssh-configuration': [item['item_id'] for item in selected]},
+                          secure_identities=[])
+            archive = self.root / ('scope-' + str(len(selected)) + '.mbt')
+            result, events = self.execute(self.prepare(chosen)['prepared_capture_id'], chosen, archive)
+            self.assertEqual(result.returncode, 0, events)
+            files = bundle.validate_archive(archive)
+            self.assertNotIn('secure.age', files)
+            self.assertEqual(bundle.validate_ssh(files), {'ssh-configuration': 3})
+            _, _, _, profiles = bundle.ssh_snapshot(files['generated/ssh/config.snapshot'])
+            self.assertEqual(list(profiles), [item['label'] for item in selected])
+            self.assertEqual(profiles['production'], [('user', 'private-fixture-account'), ('addressfamily', 'inet')])
+        request = dict(protocol_version=1, operation_id='ssh-check', operation='environment_compare',
+                       parameters=dict(bundle_path=str(archive)))
+        for raw, kind in ((source, 'matching'), (source.replace(b'User private-fixture-account', b'User changed-fixture-account'), 'differing')):
+            target.write_bytes(raw)
+            before = target.stat()
+            result = self.run_core(request)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            data = [json.loads(line) for line in result.stdout.splitlines()][-2]['data']
+            self.assertEqual([r['comparison_kind'] for r in data['comparison_records']], [kind])
+            self.assertEqual(target.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertNotIn(b'private-fixture-account', result.stdout)
+            self.assertNotIn(b'changed-fixture-account', result.stdout)
+
     def test_ssh_host_capture_partial_coverage_and_v2_preserved(self):
         self.ssh_fixture(b' IdentityFile ~/.ssh/deploy\nHost excluded\n HostName excluded.invalid\n ProxyCommand forbidden\n')
         row = next(row for row in self.prepare()['inventory'] if row['domain'] == 'ssh-configuration')

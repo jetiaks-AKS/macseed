@@ -47,6 +47,9 @@ if 'clone' in args:
         assert os.path.isfile(os.path.join(os.environ['HOME'], '.ssh/config'))
         assert 'StrictHostKeyChecking=yes' in os.environ['GIT_SSH_COMMAND']
         assert 'BatchMode=yes' in os.environ['GIT_SSH_COMMAND']
+        assert 'ClearAllForwardings=yes' in os.environ['GIT_SSH_COMMAND']
+        assert 'ControlMaster=no' in os.environ['GIT_SSH_COMMAND']
+        assert 'ControlPath=none' in os.environ['GIT_SSH_COMMAND']
     remote = args[-2]
     args[-2] = os.environ['TEST_REMOTE']
     with open(os.environ['TEST_MUTATIONS'], 'a') as stream: stream.write('clone\\n')
@@ -109,6 +112,12 @@ os.execv(native, [native, *args])
         repositories.write_text(repositories.read_text().replace('https://example.invalid/team/repo.git', remote))
         raw = ('Host fixture-alias\n    HostName example.invalid\n    User git\n' + ''.join(
             '    IdentityFile ' + value + '\n' for value in references)).encode()
+        if version == 3:
+            raw = raw.replace(b'    HostName example.invalid', b'    ConnectionAttempts 2')
+        elif version == 4:
+            raw += b'    ProxyJump none\n'
+        elif version == 5:
+            raw += b'    ControlMaster no\n    ControlPath none\n    DynamicForward localhost:8844\n'
         if local:
             directory = self.home / '.ssh'; directory.mkdir(mode=0o700, exist_ok=True)
             target = directory / 'config'; target.write_bytes(raw); target.chmod(0o600)
@@ -132,6 +141,38 @@ os.execv(native, [native, *args])
         repeated = self.git_rows(self.prepare())[0]
         self.assertEqual(repeated['disposition'], 'satisfied')
         self.assertNotIn('git_ssh', repeated['reason'] or '')
+
+    def test_ssh_everyday_profile_before_dependent_clone(self):
+        self.ssh_clone(selected=True, version=3)
+        self.environment['TEST_EXPECT_SSH_CONFIG'] = 'true'
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_restore_pending')
+        self.restore()
+        self.assertIn(b'    ConnectionAttempts 2\n', (self.home / '.ssh/config').read_bytes())
+
+    def test_ssh_v5_selected_and_live_connection_settings_block_clone(self):
+        self.ssh_clone(selected=True, version=5)
+        row = self.git_rows(self.prepare())[0]
+        self.assertEqual((row['disposition'], row['reason']), ('blocked', 'git_ssh_configuration_unsupported'))
+        self.ssh_clone(local=True, version=5)
+        target = self.home / '.ssh/config'
+        for directive in ('LocalForward 127.0.0.1:8082 localhost:22', 'DynamicForward localhost:8083',
+                          'RemoteForward 127.0.0.1:8084 localhost:80', 'ControlMaster auto', 'ControlPath ~/.ssh/cm-%C'):
+            target.write_text('Host fixture-alias\n ' + directive + '\n')
+            row = self.git_rows(self.prepare())[0]
+            self.assertEqual((row['disposition'], row['reason']), ('blocked', 'workspace_configuration_unsupported'))
+        self.assertFalse((self.root / 'mutations').exists())
+
+    def test_ssh_v4_proxy_and_live_include_do_not_admit_clone(self):
+        self.ssh_clone(selected=True, version=4)
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_configuration_unsupported')
+        self.ssh_clone(local=True)
+        target = self.home / '.ssh/config'
+        fragment = target.with_name('hosts.conf')
+        fragment.write_bytes(target.read_bytes())
+        target.write_text('Include hosts.conf\n')
+        # The existing clone executor rejects live Include during topology inspection.
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'workspace_configuration_unsupported')
+        self.assertFalse((self.root / 'mutations').exists())
 
     def test_ssh_v1_selected_alias_and_uri(self):
         self.ssh_clone(selected=True, remote='ssh://git@fixture-alias/team/repo.git', version=1)
@@ -329,6 +370,10 @@ os.execv(native, [native, *args])
         result, events = self.execute(plan['prepared_plan_id'])
         self.assertEqual(result.returncode, 2, events)
         self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        before = target.read_bytes()
+        target.write_bytes(b'Host *\n User shared\n')
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_configuration_unsupported')
+        target.write_bytes(before)
         self.restore()
 
     def test_ssh_missing_required_key_and_independent_https(self):

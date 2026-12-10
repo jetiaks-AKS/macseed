@@ -188,6 +188,29 @@ class IdentityResolutionTests(unittest.TestCase):
     install = IdentityDependencyTests.install
     state = IdentityDependencyTests.state
 
+    def test_control_parent_race_preserves_occupant_and_pending_marker(self):
+        raw = (b'# toolkit-ssh-snapshot: 5\n# status: ready\n# excluded-profiles: 0\n\n'
+               b'Host work\n    ControlMaster auto\n    ControlPath ~/.ssh/cm/%C\n')
+        with tempfile.TemporaryDirectory(prefix='m5-', dir='/private/tmp') as short:
+            directory = Path(short) / '.ssh'
+            with self.assertRaisesRegex(resolution.merge.Refused, 'control_path_unavailable'):
+                resolution.inspect(raw + b'    IdentityFile ~/.ssh/CM\n', short)
+            self.assertFalse(directory.exists())
+            rename = resolution.merge.rename
+            def raced(source_fd, source, target_fd, target, flag):
+                if source == 'parent':
+                    (directory / 'cm').write_bytes(b'concurrent occupant')
+                return rename(source_fd, source, target_fd, target, flag)
+            with patch.object(resolution.merge, 'rename', side_effect=raced), self.assertRaises(
+                    resolution.merge.PublicationUncertain) as caught:
+                resolution.apply(raw, short)
+            self.assertTrue(caught.exception.changed)
+            self.assertEqual((directory / 'cm').read_bytes(), b'concurrent occupant')
+            self.assertFalse((directory / 'config').exists())
+            self.assertEqual(len(list(directory.glob('.macseed-ssh-pending-*'))), 1)
+            with self.assertRaisesRegex(resolution.merge.Refused, 'publication_uncertain'):
+                resolution.apply(raw, short)
+
     def execution_context(self, raw, plan, **kwargs):
         directory = self.root / ('context-' + str(len(list(self.root.glob('context-*')))))
         directory.mkdir(mode=0o700)
@@ -576,6 +599,15 @@ class SelectionTests(unittest.TestCase):
                              .replace('Projects\n', ''))
         self.ssh_source = self.stage / 'generated/ssh/config.snapshot'
         self.ssh_payload = b'Host github\n    HostName github.invalid\n    User git\nHost production\n    HostName production.invalid\n'
+        if version == 4:
+            config = resolution.config
+            profiles = config.parse(self.ssh_payload + b'    ProxyJump github\n', 4)[0]
+            self.ssh_payload = config.encode_body(profiles, jumps=config.source_jumps(profiles, set()))
+        if version == 3:
+            self.ssh_payload = self.ssh_payload.replace(b'    HostName github.invalid\n', b'    Compression yes\n')
+        if version == 5:
+            self.ssh_payload += (b'    DynamicForward localhost:8088\n    ControlMaster auto\n'
+                                 b'    ControlPath ~/.ssh/cm/%C\n    ControlPersist 5m\n')
         if version == 2:
             self.ssh_payload += b'    IdentityFile /old-home/deploy\n    IdentitiesOnly yes\n'
         bundle.write_file(self.ssh_source, (f'# toolkit-ssh-snapshot: {version}\n# status: {"partial" if partial else "ready"}\n'
@@ -690,6 +722,169 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, events)
         self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
         self.assertEqual(list(target.parent.glob('.macseed-ssh-predecessor-*')), retained)
+
+    def test_connection_control_directory_create_merge_stale_and_noop(self):
+        # Darwin's Unix socket path limit also applies to the future master's temporary name.
+        with tempfile.TemporaryDirectory(prefix='m5-', dir='/private/tmp') as short:
+            self.fixture.home = Path(short)
+            self.fixture.environment['HOME'] = short
+            target = self.ssh_fixture(version=5, secure=True)
+            self.fixture.allow_application_bootstrap()
+            chosen = self.ssh_selection((1,))
+            directory = target.parent / 'cm'
+            plan = self.prepare(chosen)
+            self.assertFalse(plan['include_secure'])
+            self.assertEqual(plan['ssh_resolution']['action'], 'create')
+            self.assertFalse(directory.exists())
+            result, events = self.fixture.execute(plan['prepared_plan_id'], selection=chosen)
+            self.assertEqual(result.returncode, 0, events)
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(list(directory.iterdir()), [])
+            self.assertNotIn(b'github', target.read_bytes())
+            before = (target.stat().st_ino, target.stat().st_mtime_ns, directory.stat().st_ino)
+            plan = self.prepare(chosen)
+            self.assertEqual(plan['ssh_resolution']['action'], 'noop')
+            result, events = self.fixture.execute(plan['prepared_plan_id'], selection=chosen)
+            self.assertEqual(result.returncode, 0, events)
+            self.assertEqual(before, (target.stat().st_ino, target.stat().st_mtime_ns, directory.stat().st_ino))
+            prefix = b'# preserved\nHost other\n User other\n'
+            target.write_bytes(prefix)
+            plan = self.prepare(chosen)
+            self.assertEqual(plan['ssh_resolution']['action'], 'merge')
+            directory.rename(directory.with_name('old'))
+            directory.mkdir(mode=0o700)
+            result, events = self.fixture.execute(plan['prepared_plan_id'], selection=chosen)
+            self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+            self.assertFalse(events[-1]['data']['publication_started'])
+            collision = directory / ('a' * 40)
+            collision.write_text('preserve')
+            self.assertFalse(self.prepare(chosen)['readiness']['ready'])
+            self.assertEqual(collision.read_text(), 'preserve')
+            collision.unlink()
+            plan = self.prepare(chosen)
+            result, events = self.fixture.execute(plan['prepared_plan_id'], selection=chosen)
+            self.assertEqual(result.returncode, 0, events)
+            self.assertTrue(target.read_bytes().startswith(prefix))
+
+    def test_proxyjump_selected_dependency_and_include_target(self):
+        target = self.ssh_fixture(version=4, secure=True)
+        self.fixture.allow_application_bootstrap()
+        dest = self.ssh_selection((1,))
+        both = self.ssh_selection((0, 1))
+        missing = self.prepare(dest)
+        self.assertFalse(missing['readiness']['ready'])
+        self.assertIn('prerequisite_unmet', [r['reason'] for r in missing['plan'] if r['domain'] == 'ssh-configuration'])
+        self.assertFalse(missing['include_secure'])
+        self.assertFalse(target.parent.exists())
+        joint = self.prepare(both)
+        self.assertEqual(joint['ssh_resolution']['action'], 'create')
+        result, events = self.fixture.execute(joint['prepared_plan_id'], selection=both)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        complete = target.read_bytes()
+        self.assertNotIn(b'# jump-profile', complete)
+        self.assertEqual(self.prepare(dest)['ssh_resolution']['action'], 'noop')
+        jump, destination = complete.split(b'Host production')
+        target.write_bytes(jump + b'# unrelated bytes\nHost other\n User other\n')
+        prefix = target.read_bytes()
+        plan = self.prepare(dest)
+        self.assertEqual(plan['ssh_resolution']['action'], 'merge')
+        target.write_bytes(prefix.replace(b'User git', b'User changed'))
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=dest)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertFalse(self.prepare(dest)['readiness']['ready'])
+        target.write_bytes(prefix)
+        plan = self.prepare(dest)
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=dest)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(target.read_bytes(), prefix + b'Host production' + destination)
+        fragment = target.parent / 'hosts.conf'
+        fragment.write_bytes(complete)
+        target.write_bytes(b'Include *.conf\n')
+        plan = self.prepare(dest)
+        self.assertEqual(plan['ssh_resolution']['action'], 'noop')
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (target, fragment)]
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=dest)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual([(p.stat().st_ino, p.stat().st_mtime_ns) for p in (target, fragment)], before)
+        plan = self.prepare(dest)
+        target.with_name('extra.conf').write_text('# no effective profile change\n')
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=dest)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        plan = self.prepare(dest)
+        fragment.write_bytes(complete + b'# changed evidence\n')
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=dest)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        fragment.write_bytes(jump)
+        protected = self.prepare(dest)
+        self.assertFalse(protected['readiness']['ready'])
+        self.assertIn('external_management', [r['reason'] for r in protected['plan'] if r['domain'] == 'ssh-configuration'])
+        self.assertEqual(target.read_bytes(), b'Include *.conf\n')
+        self.assertEqual(fragment.read_bytes(), jump)
+
+    def test_existing_destination_repaired_by_selected_jump(self):
+        target = self.ssh_fixture(version=4)
+        self.fixture.allow_application_bootstrap()
+        profiles = resolution.config.snapshot(self.ssh_source.read_bytes())[3]
+        prefix = (b'# preserve the destination and its neighbor\nHost neighbor\n Port 2201\n'
+                  + resolution.config.payload({'production': profiles['production']}))
+        target.parent.mkdir(mode=0o700)
+        target.write_bytes(prefix)
+        target.chmod(0o600)
+        self.assertFalse(self.prepare(self.ssh_selection((1,)))['readiness']['ready'])
+        both = self.ssh_selection((0, 1))
+        plan = self.prepare(both)
+        self.assertTrue(plan['readiness']['ready'], plan)
+        self.assertEqual(plan['ssh_resolution']['action'], 'merge')
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=both)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual(target.read_bytes(), prefix + resolution.config.payload({'github': profiles['github']}))
+        self.assertEqual(self.prepare(both)['ssh_resolution']['action'], 'noop')
+
+    def test_everyday_ssh_existing_target_and_stale_plan(self):
+        target = self.ssh_fixture(version=3, secure=True)
+        self.fixture.allow_application_bootstrap()
+        chosen = self.ssh_selection()
+        initial = self.prepare(chosen)
+        self.assertFalse(initial['include_secure'])
+        self.assertEqual(initial['ssh_resolution']['action'], 'create')
+        target.parent.mkdir(mode=0o700)
+        original = b'Host production\n HostName unrelated.invalid\nHost *\n User git\n'
+        target.write_bytes(original)
+        target.chmod(0o600)
+        result, events = self.fixture.execute(initial['prepared_plan_id'], selection=chosen)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(target.read_bytes(), original)
+        conflict = original.replace(b'User git', b'User other')
+        target.write_bytes(conflict)
+        blocked = self.prepare(chosen)
+        self.assertFalse(blocked['readiness']['ready'])
+        self.assertFalse(any(row['disposition'] == 'planned' for row in blocked['plan']))
+        result, events = self.fixture.execute(blocked['prepared_plan_id'], selection=chosen)
+        self.assertEqual(result.returncode, 2, events)
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(target.read_bytes(), conflict)
+        target.write_bytes(original)
+        plan = self.prepare(chosen)
+        self.assertEqual(plan['ssh_resolution']['action'], 'merge')
+        result, events = self.fixture.execute(plan['prepared_plan_id'], selection=chosen)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual(target.read_bytes(), original + b'Host github\n    Compression yes\n')
+        predecessor, = target.parent.glob('.macseed-ssh-predecessor-*')
+        self.assertEqual((predecessor / 'swap').read_bytes(), original)
+        before = target.stat()
+        repeat = self.prepare(chosen)
+        self.assertEqual(repeat['ssh_resolution']['action'], 'noop')
+        result, events = self.fixture.execute(repeat['prepared_plan_id'], selection=chosen)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual((target.stat().st_ino, target.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(list(target.parent.glob('.macseed-ssh-predecessor-*')), [predecessor])
 
     def ssh_request(self, operation, chosen, approvals=None, plan=None):
         request = dict(protocol_version=1, operation_id='ssh-review-test', operation=operation,

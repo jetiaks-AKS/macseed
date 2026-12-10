@@ -3,8 +3,10 @@
 set -u
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TEST_ROOT="$(mktemp -d)"
-trap 'chmod -R u+rwX "$TEST_ROOT" 2>/dev/null; rm -rf "$TEST_ROOT"' EXIT INT TERM
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/private/tmp}/macseed-workspace.XXXXXXXX")" || exit 2
+trap 'chmod -R u+rwX "$TEST_ROOT" 2>/dev/null; rm -rf "$TEST_ROOT"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cd "$PROJECT_ROOT" || exit 1
 
@@ -16,6 +18,7 @@ SELECTED_FOLDERS=""
 SELECTED_REPOSITORIES=""
 MUTATION_LOG="$TEST_ROOT/mutations.log"
 TEST_FAILURES=0
+export GIT_ALLOW_PROTOCOL=file
 
 command mkdir -p "$HOME" "$BLUEPRINT_GENERATED_DIR/workspace"
 : > "$MUTATION_LOG"
@@ -762,19 +765,34 @@ assert_no_mutation "Workspace lifecycle failure performs zero mutations"
 
 # W2 exercises production observation and restore decisions, mocking only Git.
 source modules/bootstrap/workspace/repositories-helpers.sh
+# Clone launches Git in a child process. Intercept the executable as well as
+# shell observations, and reject every unexpected child command.
+workspace_test_path="$PATH"
+mkdir -p "$TEST_ROOT/git-bin"
+cat > "$TEST_ROOT/git-bin/git" <<'GIT'
+#!/bin/bash
+case "$1" in
+    config) [[ "$*" == 'config --null --list' ]]; exit $? ;;
+    check-ref-format) exec /usr/bin/git "$@" ;;
+esac
+while [[ "$1" == -c && $# -ge 2 ]]; do shift 2; done
+[[ "$1" == clone ]] || exit 128
+target="${!#}"
+[[ "$target" == "$HOME/Projects/"* ]] || exit 128
+printf 'clone:%s\n' "$target" >> "$MUTATION_LOG"
+[[ "$CLONE_STATUS" -eq 0 ]] || exit "$CLONE_STATUS"
+if [[ "$CLONE_CREATES_REPOSITORY" == true ]]; then /bin/mkdir -p "$target/.git"; fi
+GIT
+chmod 700 "$TEST_ROOT/git-bin/git"
+export PATH="$TEST_ROOT/git-bin:$PATH"
+export MUTATION_LOG CLONE_STATUS CLONE_CREATES_REPOSITORY
 git() {
     if [[ "$1" == check-ref-format ]]; then command git "$@"; return $?; fi
-    if [[ "$1" == clone ]]; then
-        printf 'clone:%s\n' "$3" >> "$MUTATION_LOG"
-        [[ "$CLONE_STATUS" -eq 0 ]] || return "$CLONE_STATUS"
-        if [[ "$CLONE_CREATES_REPOSITORY" == true ]]; then
-            mkdir -p "$3/.git"
-        fi
+    local repo_path="$2"
+    if grep -Fxq "clone:$repo_path" "$MUTATION_LOG"; then
         OBSERVED_REMOTE="$CLONE_OBSERVED_REMOTE"
         [[ "$CLONE_VERIFY_MODE" == normal ]] || OBSERVATION_MODE="$CLONE_VERIFY_MODE"
-        return 0
     fi
-    local repo_path="$2"
     shift 2
     case "$1" in
         rev-parse) [[ "$OBSERVATION_MODE" != worktree-error ]] || return 128; echo true ;;
@@ -1159,6 +1177,7 @@ expect_status 0 "$status" 'folder Preview preserves Blueprint subset'
 # Real Git filesystem protection, exclusively inside disposable repositories.
 (
     unset -f git mkdir
+    export PATH="$workspace_test_path"
     source modules/bootstrap/workspace/repositories-helpers.sh
     export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid

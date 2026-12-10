@@ -555,6 +555,18 @@ def capture(root, operation, parameters, channel, event):
             event('phase_started', {'phase': 'bundle_creation'})
             if typed is not None and functions.Observation(root, environment=environment_requested, settings=parameters.get('shell_settings', False), completion=parameters.get('shell_completion', False), brew_environment=parameters.get('homebrew_environment', False), starship=parameters.get('starship', False), integrations=parameters.get('shell_integrations', False)).binding != observed_functions.binding:
                 raise CaptureError('stale_prepared_capture')
+            if chosen.get('ssh-configuration'):
+                contract = bundle.ssh_contract()
+                snapshot = contract.read_snapshot(stage / 'generated/ssh/config.snapshot')
+                graph, _ = contract.annotations(snapshot)
+                if graph:
+                    try:
+                        home = os.environ['HOME']
+                        current = contract.live_root(home)
+                        if contract.source_projection(current, home)[-1] != graph:
+                            raise CaptureError('stale_prepared_capture')
+                    except (OSError, ValueError):
+                        raise CaptureError('stale_prepared_capture') from None
             previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
             try:
                 # Execute has freshly recomputed and checked the effective scope.

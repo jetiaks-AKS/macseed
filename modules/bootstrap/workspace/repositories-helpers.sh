@@ -156,7 +156,7 @@ repository_clone() {
         [[ "$status" -ne 0 ]] || REPOSITORY_CLONE_FAILURE_SAFE=false
         return "$status"
     else
-        git clone "$remote" "$path"
+        python3 -B modules/bootstrap/workspace/clone_execution.py --cli-clone "$remote" "$path"
     fi
 
 }
@@ -216,6 +216,11 @@ repository_preview() {
 
     case $inspection_result in
         1)
+            if ! python3 -B modules/bootstrap/workspace/clone_execution.py --transport-preview "$expected_remote" "$path"; then
+                preview_record git-repositories "$repository" none blocked git_clone_ssh_configuration_unavailable
+                warning "SSH configuration cannot be used safely for this repository"
+                return 1
+            fi
             preview_record git-repositories "$repository" clone planned
             preview_action "Would clone repository: $repository"
             return 0

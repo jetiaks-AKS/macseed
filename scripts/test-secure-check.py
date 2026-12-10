@@ -216,6 +216,12 @@ class SecureCheckTests(unittest.TestCase):
         self.assertEqual(result['items'][0]['comparison_kind'], 'matching')
         self.assertEqual(result['context']['ssh_reference_coverage'], 'resolved')
         self.assertEqual(len(result['items']), 1)  # No fabricated reference/Host matches.
+        self.dependency_snapshot(['~/.ssh/id_disposable'], version=3)
+        mapping, _ = self.inventory()
+        mapping['items'][0]['selected'] = True
+        result, _, _ = self.check(mapping)
+        self.assertEqual(result['context']['ssh_reference_coverage'], 'resolved')
+        self.assertEqual(len(result['items']), 1)
         # Ordinary qualification still requires unlocking; Check grants no import
         # receipt or cryptographic/clone authorization.
         raw = (self.stage / 'generated/ssh/config.snapshot').read_bytes()

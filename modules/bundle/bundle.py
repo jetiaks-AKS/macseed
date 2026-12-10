@@ -134,12 +134,12 @@ def select_ssh_profiles(stage, hosts):
 
 
 def validate_ssh(files):
-    """Keep SSH grammar with its domain; Bundle v1 advertises v2 requirements."""
+    """Keep SSH grammar with its domain; Bundle v1 advertises the required profile grammar."""
     raw = files.get('generated/ssh/config.snapshot')
     if raw is None:
         return {}
     version, _, _, _ = ssh_snapshot(raw)
-    return {'ssh-configuration': 2} if version == 2 else {}
+    return {'ssh-configuration': version} if version in (2, 3, 4, 5) else {}
 
 
 def shell_contract():
@@ -851,7 +851,7 @@ def validate_archive(path, with_provenance=False):
         expected.add('generated/workspace/topology.json')
     required_features = manifest.get('required_features', {})
     supported_versions = {key: (1,) for key in WORKSPACE_EXTENSIONS.values()}
-    supported_versions.update({'shell-integration-placement': (1,), 'shell-integrations': (1,), 'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2,), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5, 6)})
+    supported_versions.update({'shell-integration-placement': (1,), 'shell-integrations': (1,), 'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2, 3, 4, 5), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5, 6)})
     if (not isinstance(required_features, dict) or
             any(type(value) is not int or value not in supported_versions.get(key, ())
                 for key, value in required_features.items())):

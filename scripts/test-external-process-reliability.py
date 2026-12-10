@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -114,9 +115,23 @@ class ReliabilityTests(unittest.TestCase):
             for flag in ('BatchMode=yes', 'AddKeysToAgent=no', 'StrictHostKeyChecking=yes', 'UpdateHostKeys=no',
                          'ProxyCommand=none', 'PermitLocalCommand=no', 'ForwardAgent=no'):
                 self.assertIn(flag, environment['GIT_SSH_COMMAND'])
+            command = shlex.split(environment['GIT_SSH_COMMAND'])
+            self.assertEqual(command[0], 'ssh')
+            effective = subprocess.check_output(['/usr/bin/ssh', '-G', *command[1:], 'example.test'],
+                                                env=environment, stderr=subprocess.DEVNULL).splitlines()
+            for setting in (b'identityfile ~/.ssh/custom_identity', b'batchmode yes', b'clearallforwardings yes',
+                            b'sessiontype default', b'forwardagent no', b'controlpersist no'):
+                self.assertIn(setting, effective)
+            self.assertTrue({b'stricthostkeychecking true', b'stricthostkeychecking yes'}.intersection(effective))
+            self.assertFalse(any(line.split()[0] in (b'proxyjump', b'proxycommand', b'controlpath', b'localforward',
+                                                      b'remoteforward', b'dynamicforward') for line in effective))
         self.assertFalse(Path(snapshot).exists())
         self.assertEqual(config.read_text(), data)
-        for directive in ('Include other', 'Match exec command', 'ProxyCommand command', 'IdentityAgent socket', 'LocalCommand command'):
+        for directive in ('Include other', 'Match exec command', 'ProxyCommand command', 'IdentityAgent socket',
+                          'LocalCommand command', 'ProxyJump none', 'LocalForward localhost:8081 localhost:22',
+                          'RemoteForward localhost:8082 localhost:22', 'DynamicForward localhost:8083',
+                          'ControlMaster no', 'ControlPath ~/.ssh/cm-%C', 'ControlPersist no',
+                          'SessionType none', 'RequestTTY no'):
             config.write_text(data + directive + '\n')
             with ExitStack() as stack, self.assertRaises(clone.CloneAdmissionError):
                 clone.ssh_configuration(stack)
@@ -134,6 +149,37 @@ class ReliabilityTests(unittest.TestCase):
             record = reporting.project(['operation', 'record-1', 'git-repositories', 'fixture', 'clone', 'failure', reason, '128'])
             self.assertEqual(record['native_exit_code'], 128)
             self.assertEqual(record['reason'], reason)
+
+    def test_cli_ssh_clone_uses_qualified_snapshot(self):
+        ssh = self.home / '.ssh'
+        ssh.mkdir(mode=0o700)
+        config = ssh / 'config'
+        config.write_text('Host fixture\n ConnectionAttempts 2\n')
+        marker = self.root / 'transport'
+        wrapper = self.root / 'git'
+        wrapper.write_text('#!/bin/sh\ncase " $* " in *" clone "*) '
+                           'printf "%s" "$GIT_SSH_COMMAND" > "$CLONE_MARKER"; exit 0;; esac\nexec /usr/bin/git "$@"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + ':' + os.environ['PATH'],
+                   CLONE_MARKER=str(marker), MACSEED_APPLICATION_EXECUTION='false')
+        def invoke(remote):
+            return subprocess.run(['bash', '-c', 'source modules/bootstrap/workspace/repositories-helpers.sh && '
+                                   'repository_clone "$1" "$2" main', 'test', remote, str(self.destination)],
+                                  cwd=ROOT, env=env, capture_output=True).returncode
+        self.assertEqual(invoke('git@fixture:repo'), 0)
+        args = shlex.split(marker.read_text())
+        self.assertIn('StrictHostKeyChecking=yes', args)
+        self.assertFalse(Path(args[args.index('-F') + 1]).exists())
+        marker.unlink()
+        config.write_text('Host fixture\n SessionType none\n')
+        preview = subprocess.run([sys.executable, '-B', clone.__file__, '--transport-preview',
+                                  'ssh://git@fixture/repo', str(self.destination)], env=env)
+        self.assertNotEqual(preview.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertNotEqual(invoke('ssh://git@fixture/repo'), 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(invoke('https://fixture.invalid/repo'), 0)
+        self.assertEqual(marker.read_text(), '/usr/bin/false')
 
     def test_macos_read_batch_matches_scalar_and_refreshes_before_apply(self):
         mock_bin = self.root / 'bin'

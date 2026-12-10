@@ -76,7 +76,7 @@ def import_records(raw):
 
 
 def _run_secure(root, package, channel, operation_id, event, mutation, export_selection=None, record=None,
-                  *, compare=False, expected_target_state=None, destinations=None, inventory=False, identity_evidence=None, check=False):
+                  *, compare=False, expected_target_state=None, destinations=None, inventory=False, identity_evidence=None, check=False, control_snapshot=None):
     child = None
     parent, endpoint = socket.socketpair()
     parent.setblocking(False)
@@ -105,6 +105,9 @@ def _run_secure(root, package, channel, operation_id, event, mutation, export_se
                 # Launch metadata cannot leak into secret consumer or ordinary child setup.
                 for name in ('MACSEED_APPLICATION_SECURE_READY', 'MACSEED_SECURE_EVIDENCE_FD'):
                     environment.pop(name, None)
+                environment.pop('MACSEED_SSH_CONTROL_SNAPSHOT_SHA256', None)
+                if control_snapshot is not None:
+                    environment['MACSEED_SSH_CONTROL_SNAPSHOT_SHA256'] = control_snapshot
                 child = subprocess.Popen(command, cwd=root, env=environment,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if compare else subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, start_new_session=True,
@@ -315,9 +318,10 @@ def _run_secure(root, package, channel, operation_id, event, mutation, export_se
 
 
 def import_secure(root, package, channel, operation_id, event, mutation, export_selection=None, record=None,
-                  *, expected_target_state=None, destinations=None, identity_evidence=None):
+                  *, expected_target_state=None, destinations=None, identity_evidence=None, control_snapshot=None):
     return _run_secure(root, package, channel, operation_id, event, mutation, export_selection, record,
-                       expected_target_state=expected_target_state, destinations=destinations, identity_evidence=identity_evidence)
+                       expected_target_state=expected_target_state, destinations=destinations, identity_evidence=identity_evidence,
+                       control_snapshot=control_snapshot)
 
 
 def export_secure(root, package, selection, channel, operation_id, event):
@@ -326,11 +330,11 @@ def export_secure(root, package, selection, channel, operation_id, event):
     return _run_secure(root, package, channel, operation_id, event, unexpected_mutation, selection)
 
 
-def compare_secure(root, package, channel, operation_id, event, *, destinations=None, inventory=False, identity_evidence=None):
+def compare_secure(root, package, channel, operation_id, event, *, destinations=None, inventory=False, identity_evidence=None, control_snapshot=None):
     def unexpected_mutation():
         raise SecureError('secure_channel_invalid')
     return _run_secure(root, package, channel, operation_id, event, unexpected_mutation, compare=True,
-                       destinations=destinations, inventory=inventory, identity_evidence=identity_evidence)
+                       destinations=destinations, inventory=inventory, identity_evidence=identity_evidence, control_snapshot=control_snapshot)
 
 
 def check_secure(root, package, channel, operation_id, event, *, destinations, identity_evidence=None):

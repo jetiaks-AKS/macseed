@@ -395,7 +395,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(manifest['required_features'], {'ssh-configuration': 2})
         # Required capability cannot be omitted, downgraded or invented. The
         # baseline reader's known-capability allowlist rejects this new key.
-        for features in ({}, {'ssh-configuration': 1}, {'ssh-configuration': True}, {'unknown': 1}):
+        for features in ({}, {'ssh-configuration': 1}, {'ssh-configuration': 3}, {'ssh-configuration': True}, {'unknown': 1}):
             manifest['required_features'] = features
             files['manifest.json'] = json.dumps(manifest).encode()
             changed = self.root / 'changed.mbt'
@@ -407,6 +407,25 @@ class BundleTests(unittest.TestCase):
             with self.subTest(features=features), self.assertRaises(bundle.Invalid):
                 bundle.validate_archive(changed)
 
+        self.bundle.unlink()
+        everyday = legacy.replace(b'snapshot: 1', b'snapshot: 3').replace(
+            b'    HostName example.invalid\n', b'    Compression yes\n')
+        snapshot.write_bytes(everyday)
+        self.pack()
+        files = bundle.validate_archive(self.bundle)
+        self.assertEqual(bundle.validate_ssh(files), {'ssh-configuration': 3})
+        with tarfile.open(self.bundle) as archive:
+            self.assertEqual(json.load(archive.extractfile('manifest.json'))['required_features'], {'ssh-configuration': 3})
+
+        self.bundle.unlink()
+        snapshot.write_bytes(everyday.replace(b'snapshot: 3', b'snapshot: 4') + b'    ProxyJump none\n')
+        self.pack()
+        self.assertEqual(bundle.validate_ssh(bundle.validate_archive(self.bundle)), {'ssh-configuration': 4})
+        self.bundle.unlink()
+        snapshot.write_bytes(everyday.replace(b'snapshot: 3', b'snapshot: 5') + b'    DynamicForward localhost:8800\n')
+        self.pack()
+        self.assertEqual(bundle.validate_ssh(bundle.validate_archive(self.bundle)), {'ssh-configuration': 5})
+
     def test_ssh_snapshot_malformed_or_misversioned_payload_is_rejected(self):
         selection = self.stage / 'blueprint.conf'
         selection.write_bytes(selection.read_bytes().replace(b'ssh-configuration="false"', b'ssh-configuration="true"'))
@@ -414,8 +433,12 @@ class BundleTests(unittest.TestCase):
         header = b'# toolkit-ssh-snapshot: 1\n# status: ready\n# excluded-profiles: 0\n\n'
         payload = b'Host example\n    HostName example.invalid\n'
         for raw in (header + payload + b'    IdentityFile ~/.ssh/key\n',
-                    header.replace(b'snapshot: 1', b'snapshot: 3') + payload,
+                    header.replace(b'snapshot: 1', b'snapshot: 4') + payload + b'    ControlPath none\n',
+                    header.replace(b'snapshot: 1', b'snapshot: 6') + payload,
                     header + payload + b'    Port 22\n    Port 23\n',
+                    header.replace(b'snapshot: 1', b'snapshot: 2') + b'Host no-name\n',
+                    header.replace(b'snapshot: 1', b'snapshot: 2') + payload + b'    Compression yes\n',
+                    header.replace(b'snapshot: 1', b'snapshot: 3') + b'Host *\n    Port 22\n' + payload,
                     header.replace(b'snapshot: 1', b'snapshot: 2') + payload + b'    IdentityFile %d/key\n'):
             path.unlink(missing_ok=True)
             bundle.write_file(path, raw)

@@ -18,7 +18,7 @@ def identity(host):
 
 
 def observe(raw, home):
-    _, _, _, profiles = config.snapshot(raw)
+    version, _, _, profiles = config.snapshot(raw)
     if not profiles or len(profiles) > MAX_HOSTS or any(
             not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,159}', host) for host in profiles):
         return None  # Honest aggregate fallback for unrepresentable inventories.
@@ -34,9 +34,13 @@ def observe(raw, home):
                     actual, _, _ = merge.observed_file(directory)
                 except FileNotFoundError:
                     pass
-            _, _, states = config.profile_assessment(config.payload(profiles), actual)
+            graph = None
+            if version >= 4:
+                actual, graph = config.live_graph(actual, home)
+            _, _, states = config.profile_assessment(config.payload(profiles), actual, version, config.annotations(raw)[1],
+                                                     included=bool(graph), home=home)
             recheck()
-    except (merge.Refused, config.Unsafe, config.Invalid, OSError):
+    except (ValueError, OSError):
         states = {host: 'unverified' for host in profiles}
         reason = 'observation_failed'
     after = merge.evidence(home)

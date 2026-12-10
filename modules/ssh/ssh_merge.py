@@ -72,7 +72,7 @@ def check_acl(fd, *, ancestor=False):
         lib.acl_free(acl)
 
 
-def swap_supported(fd):
+def swap_supported(fd, *, create=False):
     class Attributes(C.Structure):
         _fields_ = [('count', C.c_ushort), ('reserved', C.c_ushort),
                     ('common', C.c_uint), ('volume', C.c_uint), ('directory', C.c_uint),
@@ -83,7 +83,7 @@ def swap_supported(fd):
     capabilities = Capabilities()
     if native().fgetattrlist(fd, C.byref(attributes), C.byref(capabilities), C.sizeof(capabilities), 0):
         raise Refused('publication_unavailable')
-    required = 0x000C0000  # VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL
+    required = 0x00080000 if create else 0x000C0000  # RENAME_EXCL, plus RENAME_SWAP for merge
     if (capabilities.length != C.sizeof(capabilities) or
             capabilities.valid[1] & capabilities.capabilities[1] & required != required):
         raise Refused('publication_unavailable')
@@ -207,6 +207,11 @@ def evidence(home):
                     raw, info, metadata = observed_file(directory)
                     state.extend([file_evidence(info), hashlib.sha256(raw).hexdigest(),
                                   [(key.hex(), value.hex()) for key, value in sorted(metadata.items())]])
+                    if config.INCLUDE.search(raw):
+                        try:
+                            state.append(config.live_graph(raw, home)[1])
+                        except (OSError, ValueError):
+                            state.append('unsupported_include')
                 except FileNotFoundError:
                     state.append('absent-config')
             recheck()
@@ -215,11 +220,15 @@ def evidence(home):
         return hashlib.sha256(b'unsafe-or-unavailable').hexdigest()
 
 
-def candidate(expected, actual, *, version=1):
+def candidate(expected, actual, *, version=1, jumps=None, included=False, home=None):
     source, rejected, structural = config.parse(expected, version=version)
     if rejected or structural:
         raise Refused('source_excluded')
-    existing, rejected, structural = config.parse(actual)
+    target_version = max(2, version)
+    try:
+        existing, rejected, structural, defaults = config.parse_config(actual, target_version, included=included)
+    except config.Invalid as exc:
+        raise Refused('unsupported_target') from exc
     if rejected or structural:
         raise Refused('unsupported_target')
     aliases = {host.lower(): host for host in existing}
@@ -232,32 +241,116 @@ def candidate(expected, actual, *, version=1):
                 raise Refused('target_conflict')
         else:
             missing[host] = entries
+    if version >= 4:
+        prospective = existing | missing
+        if version == 5 and config.colliding_controls(prospective, home):
+            raise Refused('control_path_unavailable')
+        shared_template = config.CONTROL.fullmatch(dict(defaults or []).get('controlpath', ''))
+        if shared_template and any(config.CONTROL.fullmatch(dict(entries).get('controlpath', ''))
+                                   for entries in missing.values()):
+            # The target rule also applies to an open-ended set of unlisted aliases.
+            raise Refused('control_path_unavailable')
+        needed = {jump for entries in source.values() if (jump := config.jump_host(entries))}
+        for jump in needed:
+            if (jump not in prospective or config.jump_host(prospective[jump])
+                    or config.profile_digest(prospective[jump]) != (jumps or {}).get(jump)):
+                raise Refused('jump_dependency')
+        # Adding a jump alias must not change the route of an unselected
+        # destination, including destinations matched by target-wide defaults.
+        new_aliases = {name.lower() for name in missing}
+        protected = [defaults or []] + [entries for name, entries in existing.items() if name not in source]
+        if any(jump.lower() in new_aliases for entries in protected if (jump := config.jump_host(entries))):
+            raise Refused('jump_dependency')
     if not missing:
         return actual, 0
+    if included:
+        raise Refused('include_managed')
     # The original bytes are an immutable prefix. Only canonical missing blocks
     # are appended, with an explicit line boundary even after a final comment.
-    merged = actual + (b'' if not actual or actual.endswith(b'\n') else b'\n') + config.payload(missing)
-    checked, rejected, structural = config.parse(merged)
-    if (rejected or structural or checked != (existing | missing) or
+    # Earlier target defaults already apply to an appended Host. Only a
+    # matching identity prefix can be supplied by that shared scope.
+    inherited_scalars, inherited_files = config.profile_values(defaults or [])
+    additions = {}
+    for host, entries in missing.items():
+        scalars, files = config.profile_values(entries)
+        inherited_rules = set()
+        for group in ('local-forwards', 'remote-forwards'):
+            prefix = inherited_scalars.get(group, [])
+            if scalars.get(group, [])[:len(prefix)] != prefix:
+                raise Refused('target_conflict')
+            inherited_rules.update(prefix)
+        if (any(scalars.get(k) != v for k, v in inherited_scalars.items() if k not in ('local-forwards', 'remote-forwards'))
+                or files[:len(inherited_files)] != inherited_files):
+            raise Refused('target_conflict')
+        additions[host] = [(k, v) for k, v in entries if k not in inherited_scalars
+                           and (k, v) not in inherited_rules and not (k == 'identityfile' and v in inherited_files)]
+    merged = actual + (b'' if not actual or actual.endswith(b'\n') else b'\n') + config.payload(additions)
+    try:
+        checked, rejected, structural = config.parse(merged, target_version)
+    except config.Invalid as exc:
+        raise Refused('candidate_invalid') from exc
+    if (rejected or structural or any(checked.get(host) != entries for host, entries in existing.items()) or
+            any(config.profile_values(checked.get(host, [])) != config.profile_values(entries)
+                for host, entries in missing.items()) or
             list(checked) != [*existing, *missing] or not merged.startswith(actual)):
         raise Refused('candidate_invalid')
     return merged, len(missing)
 
 
-def plan(expected, home, *, version=1):
-    with target(home) as (directory, recheck, _):
+def check_creation(directory, version):
+    info = os.fstat(directory)
+    # Darwin _APPEND_OK asks specifically about adding a subdirectory, including
+    # deny ACLs on HOME. Both .ssh creation and private staging need this right.
+    if (info.st_flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE)
+            or os.fstatvfs(directory).f_flag & os.ST_RDONLY
+            or not os.access('.', (1 << 13) | os.X_OK, dir_fd=directory)):
+        raise Refused('unsafe_target')
+    if version >= 2:
+        swap_supported(directory, create=True)
+
+
+def check_merge(directory, info):
+    if os.fstatvfs(directory).f_flag & os.ST_RDONLY:
+        raise Refused('unsafe_target')
+    if (info.st_gid != os.fstat(directory).st_gid and info.st_gid != os.getegid()
+            and info.st_gid not in os.getgroups()):
+        raise Refused('unsupported_metadata')
+    swap_supported(directory)
+
+
+def plan(expected, home, *, version=1, jumps=None):
+    with target(home) as (directory, recheck, ancestors):
         if directory is None:
+            parent = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if identity(os.fstat(parent)) != ancestors[-1]:
+                    raise Refused('target_changed')
+                check_creation(parent, version)
+            finally:
+                os.close(parent)
+            recheck()
+            if version >= 4:
+                candidate(expected, b'', version=version, jumps=jumps, home=home)
             return 'create', 0
         if config.pending_publication(directory):
             raise Refused('publication_uncertain')
         try:
-            actual, _, _ = observed_file(directory)
+            actual, info, _ = observed_file(directory)
         except FileNotFoundError:
+            check_creation(directory, version)
             recheck()
+            if version >= 4:
+                candidate(expected, b'', version=version, jumps=jumps, home=home)
             return 'create', 0
-        _, count = candidate(expected, actual, version=version)
+        observed, graph = actual, None
+        if version >= 4:
+            try:
+                observed, graph = config.live_graph(actual, home)
+            except (OSError, ValueError) as exc:
+                raise Refused('include_managed') from exc
+        _, count = candidate(expected, observed, version=version, jumps=jumps, included=bool(graph), home=home)
         if count:
-            swap_supported(directory)
+            check_merge(directory, info)
         recheck()
         return ('merge' if count else 'noop'), count
 
@@ -265,7 +358,8 @@ def plan(expected, home, *, version=1):
 def write_private(directory, name, raw, source_directory, old, metadata):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     with os.fdopen(fd, 'wb') as stream:
-        os.fchown(stream.fileno(), -1, old.st_gid)
+        if os.fstat(stream.fileno()).st_gid != old.st_gid:
+            os.fchown(stream.fileno(), -1, old.st_gid)
         os.fchmod(stream.fileno(), 0o600)
         stream.write(raw)
         stream.flush()
@@ -284,18 +378,18 @@ def write_private(directory, name, raw, source_directory, old, metadata):
         fcntl.fcntl(stream.fileno(), 51)  # Darwin F_FULLFSYNC, no durability fallback.
 
 
-def publish(expected, home, expected_evidence, *, version=1, validate=None):
+def publish(expected, home, expected_evidence, *, version=1, validate=None, jumps=None):
     if not expected_evidence or evidence(home) != expected_evidence:
         raise Refused('target_changed')
     with target(home) as (directory, recheck, _):
         if directory is None or config.pending_publication(directory):
             raise Refused('target_changed')
         original, old, metadata = observed_file(directory)
-        merged, count = candidate(expected, original, version=version)
+        merged, count = candidate(expected, original, version=version, jumps=jumps, home=home)
         if not count:
             recheck()
             return False
-        swap_supported(directory)
+        check_merge(directory, old)
         if evidence(home) != expected_evidence:
             raise Refused('target_changed')
         token = uuid.uuid4().hex

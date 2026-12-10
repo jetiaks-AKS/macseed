@@ -86,7 +86,7 @@ struct CoreRestoreInspection: Decodable {
             case "shell-state": [1, 2, 3, 4, 5, 6].contains(version)
             case "workspace-topology", "vscode-workspaces", "homebrew-environment", "starship", "shell-integrations", "shell-integration-placement": version == 1
             case "shell-aliases": (1...5).contains(version)
-            case "ssh-configuration": version == 2
+            case "ssh-configuration": (2...5).contains(version)
             default: false
             }
         }

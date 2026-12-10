@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import termios
 import threading
 import time
@@ -83,7 +84,7 @@ class SecureRestoreTests(unittest.TestCase):
     invoke = fixtures.RestorePrepareTests.invoke
     execute = fixtures.RestorePrepareTests.execute
 
-    def fixture(self, protected=False, invalid=False, *, prepare=True):
+    def fixture(self, protected=False, invalid=False, *, prepare=True, identity_name='id_disposable'):
         if not REAL_AGE:
             self.skipTest('real age unavailable; no installation attempted')
         self.home.chmod(0o700)
@@ -100,11 +101,11 @@ class SecureRestoreTests(unittest.TestCase):
         blob = base64.b64decode(public.split()[1])
         fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
         manifest = ('toolkit-ssh-identities\nversion=1\ncount=1\n' + '\t'.join([
-            'id_disposable', 'ssh-ed25519', fingerprint, str(len(private)), hashlib.sha256(private).hexdigest(),
+            identity_name, 'ssh-ed25519', fingerprint, str(len(private)), hashlib.sha256(private).hexdigest(),
             str(len(public)), hashlib.sha256(public).hexdigest()]) + '\n').encode()
         payload = self.root / 'payload.tar'
         with tarfile.open(payload, 'w', format=tarfile.USTAR_FORMAT) as archive:
-            for name, raw in [('manifest', manifest), ('keys/id_disposable', private), ('keys/id_disposable.pub', public)]:
+            for name, raw in [('manifest', manifest), ('keys/' + identity_name, private), ('keys/' + identity_name + '.pub', public)]:
                 member = tarfile.TarInfo(name)
                 member.size = len(raw)
                 archive.addfile(member, io.BytesIO(raw))
@@ -618,14 +619,14 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertEqual(status, 0, events)
         return prepared, next(row['data'] for row in events if row['type'] == 'result')
 
-    def dependency_snapshot(self, references):
+    def dependency_snapshot(self, references, *, version=2):
         blueprint = self.stage / 'blueprint.conf'
         blueprint.write_text(blueprint.read_text().replace('ssh-configuration="false"', 'ssh-configuration="true"'))
         (self.stage / 'generated/ssh/config.snapshot').unlink(missing_ok=True)
+        profile = 'Host private-host\n' + ('    HostName private.invalid\n' if version == 2 else '    Compression yes\n')
         bundle.write_file(self.stage / 'generated/ssh/config.snapshot',
-                          b'# toolkit-ssh-snapshot: 2\n# status: ready\n# excluded-profiles: 0\n\n' +
-                          ('Host private-host\n    HostName private.invalid\n' + ''.join(
-                              '    IdentityFile ' + ref + '\n' for ref in references)).encode())
+                          (f'# toolkit-ssh-snapshot: {version}\n# status: ready\n# excluded-profiles: 0\n\n'
+                           + profile + ''.join('    IdentityFile ' + ref + '\n' for ref in references)).encode())
         self.archive.unlink()
         bundle.pack(self.stage, self.archive, '/Users/source')
 
@@ -760,6 +761,37 @@ os.execv(native,[native,*args])
         self.assertFalse(any(row['predicate'] == 'identity_references_qualified' for row in proofs))
         self.assertEqual(events[-2]['data']['ssh_identity_dependencies'],
                          dict(version=1, findings=['local_satisfied'], reasons=['verified_import_pair']))
+
+    def test_control_directory_and_authenticated_key_share_destination(self):
+        with tempfile.TemporaryDirectory(prefix='m5-', dir='/private/tmp') as short:
+            self.home = Path(short)
+            self.environment['HOME'] = short
+            private, public = self.fixture(prepare=False, identity_name='cm')
+            self.dependency_snapshot([], version=5)
+            snapshot = self.stage / 'generated/ssh/config.snapshot'
+            snapshot.write_bytes(snapshot.read_bytes() + b'    ControlMaster no\n    ControlPath ~/.ssh/cm/%C\n')
+            self.archive.unlink()
+            bundle.pack(self.stage, self.archive, '/Users/source')
+            self.ssh_bootstrap()
+            plan, _, receipt = self.dependency_compare()
+            self.assertEqual(receipt['decision'], 'conflict')
+            self.assertFalse((self.home / '.ssh').exists())
+            # Execute repeats the decrypted-name check even without a comparison receipt.
+            status, events, challenges = self.peer(plan=plan['prepared_plan_id'])
+            self.assertEqual(status, 2, events)
+            self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
+            self.assertNotIn('import_confirmation', [row['kind'] for row in challenges])
+            self.assertFalse((self.home / '.ssh').exists())
+            custom = self.home / 'keys'
+            custom.mkdir(mode=0o700)
+            mapping, _ = self.inventory_mapping([custom])
+            plan, _, receipt = self.dependency_compare(mapping)
+            self.assertEqual(receipt['decision'], 'import_required')
+            status, events, _ = self.peer(plan=plan['prepared_plan_id'], mapping=mapping, comparison=receipt)
+            self.assertEqual(status, 0, events)
+            self.assertEqual((custom / 'cm').read_bytes(), private)
+            self.assertEqual((custom / 'cm.pub').read_bytes(), public)
+            self.assertTrue((self.home / '.ssh/cm').is_dir())
 
     def test_v2_import_evidence_must_cover_verified_receipt(self):
         self.multiple_fixture(); self.dependency_snapshot(['~/.ssh/id_disposable']); self.ssh_bootstrap()

@@ -84,7 +84,7 @@ source_config $'Host first\n HostName first.invalid\n Port 9\n ServerAliveInterv
 expect 'numeric values and unsupported profile Discovery' 1 discover_ssh_configuration
 snapshot_status partial 2 && [[ "$SSH_SNAPSHOT_EXCLUDED" == 1 ]] && pass 'numeric comparisons retain both eligible profiles' || fail 'numeric comparisons excluded an eligible profile'
 
-for directive in 'IdentityFile relative' 'IdentitiesOnly ask' 'UseKeychain true' 'AddKeysToAgent confirm' 'Compression yes' 'ProxyJump jump' 'ProxyCommand command' 'LocalForward 1 2' 'RemoteForward 1 2' 'DynamicForward 1' 'ForwardAgent yes' 'RemoteCommand command' 'LocalCommand command' 'SetEnv X=Y' 'SendEnv X' 'UnknownDirective value' 'Port 0' 'ServerAliveCountMax 100' 'ConnectTimeout 301' 'Port 22 # note' 'User "admin"' 'User admin\path' 'User=admin' 'Port 22' ; do
+for directive in 'IdentityFile relative' 'IdentitiesOnly ask' 'UseKeychain true' 'AddKeysToAgent confirm' 'Compression maybe' 'ProxyJump jump' 'ProxyCommand command' 'LocalForward 1 2' 'RemoteForward 1 2' 'DynamicForward 1' 'ForwardAgent yes' 'RemoteCommand command' 'LocalCommand command' 'SetEnv X=Y' 'SendEnv X' 'UnknownDirective value' 'Port 0' 'ServerAliveCountMax 100' 'ConnectTimeout 301' 'Port 22 # note' 'User "admin"' 'User admin\path' 'User=admin' 'Port 22' ; do
     reset_fixture
     source_config "$valid_profile"" $directive"$'\n'
     [[ "$directive" != 'Port 22' ]] || source_config "$valid_profile"$' Port 22\n Port 22\n'
@@ -97,12 +97,18 @@ source_config "$valid_profile"$'\nHost excluded\n HostName excluded.invalid\n Pr
 expect 'partial source Discovery' 1 discover_ssh_configuration
 snapshot_status partial 1 && pass 'partial status' || fail 'partial status'
 
-for source in $'Host *\n HostName example.invalid\n' $'Host !example\n HostName example.invalid\n' $'Host one two\n HostName example.invalid\n' $'Match exec command\n' $'Include other.conf\n' $'User admin\nHost example\n HostName example.invalid\n' $'Host example\n HostName example.invalid\nHost example\n HostName other.invalid\n'; do
+for source in $'Host *\n HostName example.invalid\n' $'Host !example\n HostName example.invalid\n' $'Host one two\n HostName example.invalid\n' $'Match exec command\n' $'Include other.conf\n' $'ProxyJump deferred\nHost example\n HostName example.invalid\n' $'Host example\n HostName example.invalid\nHost example\n HostName other.invalid\n'; do
     reset_fixture
     source_config "$source"
     expect 'whole-source hazard' 1 discover_ssh_configuration
     snapshot_status unsupported 0 && pass 'hazard excluded all profiles' || fail 'hazard excluded all profiles'
 done
+
+reset_fixture
+source_config $'User first\nHost example\n HostName example.invalid\n User later\nHost *\n User fallback\n'
+expect 'shared legacy scalars require the everyday capability' 0 discover_ssh_configuration
+snapshot_status ready 1 && [[ "$SSH_SNAPSHOT_VERSION" == 3 ]] && pass 'shared source is v3' || fail 'shared source lost its capability'
+[[ "$(sed -n '/^    User /p' "$SSH_SNAPSHOT_FILE")" == '    User first' ]] && pass 'first applicable User is retained' || fail 'shared precedence changed'
 
 reset_fixture
 source_config "$valid_profile"
@@ -157,7 +163,7 @@ chmod 700 "$HOME/.ssh"
 reset_fixture
 source_config "$valid_profile"
 expect 'new snapshot for malformed tests' 0 discover_ssh_configuration
-for replacement in '# toolkit-ssh-snapshot: 3' '# status: bogus' '# excluded-profiles: x'; do
+for replacement in '# toolkit-ssh-snapshot: 6' '# status: bogus' '# excluded-profiles: x'; do
     cp "$SSH_SNAPSHOT_FILE" "$TEST_ROOT/good"
     sed "1s/.*/$replacement/" "$TEST_ROOT/good" > "$SSH_SNAPSHOT_FILE"
     chmod 600 "$SSH_SNAPSHOT_FILE"

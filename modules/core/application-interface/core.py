@@ -220,8 +220,11 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
                    and row['status'] not in ('satisfied', 'safely_satisfiable') for row in plan['readiness']['conditions']):
                 raise SecureError('secure_comparison_unavailable')
             authenticated = []
+            control_snapshot = None
+            if not inventory and 'ssh_control_directories' in plan['plan_diagnostics']:
+                control_snapshot = hashlib.sha256(bundle.checked_file(stage / 'generated/ssh/config.snapshot')).hexdigest()
             compared = compare_secure(ROOT, stage / 'secure.age', channel, operation_id, event,
-                                      destinations=destinations, inventory=inventory, identity_evidence=authenticated)
+                                      destinations=destinations, inventory=inventory, identity_evidence=authenticated, control_snapshot=control_snapshot)
             if restore_fingerprint(Path(path)) != source_id:
                 raise ExecuteFailed('stale_plan')
             if inventory:
@@ -374,18 +377,20 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             snapshot_file = stage / 'generated/ssh/config.snapshot'
             original = bundle.checked_file(snapshot_file)
             source_version, _, _, source_profiles = ssh_resolution.config.snapshot(original)
-            if source_version == 2 and source_profiles:
+            if source_version in (2, 3, 4, 5) and source_profiles:
                 bundle.write_file(private / 'ssh-original.snapshot', original)
                 effective = ssh_resolution.effective(original, ssh_approvals, source_identity)
                 if effective != original:
                     snapshot_file.write_bytes(effective)
+                cause = 'unresolved'
                 try:
                     resolved = ssh_plan(stage, approvals=ssh_approvals, bundle_id=source_identity,
                                         destinations=destinations, pending_secure=include_secure)
-                except (ssh_resolution.merge.Refused, OSError):
-                    pass  # Existing shell inspection reports the same blocked scope.
+                except (ssh_resolution.merge.Refused, OSError) as exc:
+                    cause = str(exc) if str(exc) in ('jump_dependency', 'include_managed', 'control_path_unavailable') else 'unresolved'
                 if resolved is None:
-                    bundle.write_file(private / ssh_resolution.EVIDENCE, b'{"version":1,"blocked":true}')
+                    bundle.write_file(private / ssh_resolution.EVIDENCE, json.dumps(
+                        dict(version=1, blocked=True, reason=cause)).encode())
                 else:
                     context = ssh_resolution.execution_context(original, resolved, approvals=ssh_approvals,
                         bundle_id=source_identity, destinations=destinations, preview=True)
@@ -597,6 +602,9 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                     if selected_index is not None and row["item_id"] != sections[condition["domain"]][selected_index - 1]:
                         continue
                     if row["domain"] == condition["domain"] and row["disposition"] in ("planned", "unknown", "blocked"):
+                        if (condition['domain'] == 'ssh-configuration' and condition['code'] == 'ssh_configuration_not_ready'
+                                and row['disposition'] == 'blocked' and row['reason'] == 'prerequisite_unmet'):
+                            continue  # Keep the specific Preview finding alongside the operation-wide gate.
                         if row['reason'] != condition['code']:
                             # Context belongs to its original reason, not a later
                             # readiness failure observed for the same application.
@@ -735,6 +743,8 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             if ssh_observation() != ssh_evidence:
                 raise PreviewFailed()
             identity['ssh_observation'] = ssh_evidence
+            if resolved and resolved['controls']:
+                identity['ssh_control_directories'] = resolved['controls']
         if shell_evidence is not None:
             current_shell_evidence = (bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], packages=packages).evidence
                 if function_value is not None else bundle.shell_contract().evidence(shell_value, os.environ['HOME']))
@@ -761,6 +771,8 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                       "modules": identity_summary["modules"]}
         if ssh_evidence is not None:
             components['ssh_observation'] = ssh_evidence
+            if 'ssh_control_directories' in identity:
+                components['ssh_control_directories'] = identity['ssh_control_directories']
         if topology_preview is not None:
             components['workspace_observation'] = topology_preview['fingerprint']
             if git_ssh_evidence['rules']:
@@ -1053,6 +1065,9 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         raise ExecuteFailed('no_executable_work')
                 ssh_before = ssh_plan(stage, approvals=ssh_approvals, bundle_id=source_id,
                                       destinations=destinations, pending_secure=include_secure)
+                if ssh_before and ssh_before['controls'] and (
+                        restore_destinations.digest(ssh_before['controls']) != plan['plan_diagnostics'].get('ssh_control_directories')):
+                    raise ExecuteFailed('stale_plan')
                 if ssh_before is not None and not ssh_before['corrections_qualified']:
                     if (not include_secure or secure_comparison is None or
                             not secure_comparison.get('ssh_resolution', {}).get('ready')):
@@ -1161,13 +1176,18 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     state["secure_restore_status"] = "running"
                     secure_evidence = import_secure(ROOT, stage / "secure.age", channel,
                                                     operation_id, event, secure_mutation, record=record_event,
-                                                    expected_target_state=secure_comparison["target_state"] if secure_comparison else None, destinations=destinations, identity_evidence=authenticated)
+                                                    expected_target_state=secure_comparison["target_state"] if secure_comparison else None,
+                                                    destinations=destinations, identity_evidence=authenticated,
+                                                    control_snapshot=hashlib.sha256(ssh_before['raw']).hexdigest()
+                                                    if ssh_before and ssh_before['controls'] else None)
                     state["secure_restore_status"] = "completed"
                 ssh_execution = None
                 if ssh_before is not None:
                     ssh_resolution.after_import(ssh_before['target'], os.environ['HOME'])
                     current = ssh_plan(stage, approvals=ssh_approvals, bundle_id=source_id, destinations=destinations,
                                        authenticated=authenticated, verified_import=include_secure)
+                    if current['controls'] != ssh_before['controls']:
+                        raise ExecuteFailed('stale_plan')
                     original = bundle.checked_file(stage.parent / ssh_resolution.ORIGINAL)
                     ssh_execution = (ssh_resolution.execution_context(original, current, approvals=ssh_approvals,
                         bundle_id=source_id, destinations=destinations, authenticated=authenticated), original)
@@ -1471,6 +1491,8 @@ def environment_compare(operation_id, parameters):
                                HOMEBREW_NO_AUTO_UPDATE="1", PYTHONDONTWRITEBYTECODE="1")
             if workspace_files is not None:
                 environment['MACSEED_WORKSPACE_COMPARE'] = 'true'
+            if source is not None and state['secure_check']['status'] == 'absent':
+                environment['MACSEED_CHECK_CONFIG_REFERENCES'] = 'true'
             def progress(kind, record):
                 if kind == "lifecycle":
                     event("execution_event", dict(record, read_only=True))

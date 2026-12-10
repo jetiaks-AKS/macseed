@@ -64,8 +64,8 @@ def local(home):
     return raw
 
 
-def snapshot(name, entries):
-    return (b'# toolkit-ssh-snapshot: 2\n# status: ready\n# excluded-profiles: 0\n\n'
+def snapshot(name, entries, version=2):
+    return (f'# toolkit-ssh-snapshot: {version}\n# status: ready\n# excluded-profiles: 0\n\n'.encode()
             + config.payload({name: entries}))
 
 
@@ -83,14 +83,17 @@ def qualify(name, files, home, *, pending_secure=False, approved_paths=()):
     import bundle
     from clone_execution import SSH_CONFIG_LIMIT
     raw = local(home)
-    profiles, excluded, structural = config.parse(raw)
-    if excluded or structural:
-        raise merge.Refused('unsupported_configuration')
     _, categories = bundle.parse_blueprint(files['blueprint.conf'])
     source = {}
     version = 2
     if categories.get('ssh-configuration'):
         version, _, _, source = config.snapshot(files['generated/ssh/config.snapshot'])
+    # Keep historical Bundle comparisons on their admitted grammar. Git-only
+    # qualification may observe a locally recovered everyday configuration.
+    local_version = min(3, max(2, version)) if source else 3
+    profiles, excluded, structural, defaults = config.parse_config(raw, local_version)
+    if excluded or structural or (defaults is not None and name not in source and name not in profiles):
+        raise merge.Refused('unsupported_configuration')
     # Do not infer aliases from HostName or case-fold native Host matching.
     if any(alias.lower() == name.lower() and alias != name for alias in profiles.keys() | source.keys()):
         raise merge.Refused('ambiguous_alias')
@@ -100,6 +103,8 @@ def qualify(name, files, home, *, pending_secure=False, approved_paths=()):
     if name in source and name in profiles and config.profile_values(profiles[name]) != config.profile_values(entries):
         return dict(reason=CONFLICT)
     if source:
+        if version >= 4 and any(k == 'proxyjump' or k in config.CONNECTION for entries in source.values() for k, _ in entries):
+            return dict(reason=UNSUPPORTED)
         try:
             # The shared file can change even when this Host already matches.
             # Bind Safe Merge's full authorized result, not a speculative subset.
@@ -112,7 +117,7 @@ def qualify(name, files, home, *, pending_secure=False, approved_paths=()):
             # configuration retains the operation-wide readiness fence.
     if len(expected) > SSH_CONFIG_LIMIT:
         raise ValueError('SSH executor configuration limit')
-    rule = dict(snapshot=snapshot(name, entries).decode(), approved_paths=list(approved_paths),
+    rule = dict(snapshot=snapshot(name, entries, local_version).decode(), approved_paths=list(approved_paths),
                 expected_config=hashlib.sha256(expected).hexdigest(),
                 config_evidence=merge.evidence(str(home)),
                 absent_directory=not (Path(home) / '.ssh').exists(),

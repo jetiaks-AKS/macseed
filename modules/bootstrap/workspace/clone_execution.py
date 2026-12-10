@@ -170,7 +170,9 @@ SSH_CONFIG_LIMIT = 128 * 1024
 
 
 def uses_ssh(remote):
-    return remote.startswith('ssh://') or (':' in remote and not remote.startswith(('https://', 'file://', '/')))
+    if '://' in remote:
+        return remote.partition('://')[0].lower() in ('ssh', 'git+ssh', 'ssh+git')
+    return ':' in remote and '/' not in remote.partition(':')[0]
 
 
 def ssh_configuration(stack):
@@ -196,12 +198,14 @@ def ssh_configuration(stack):
     allowed = {'host', 'hostname', 'user', 'port', 'identityfile', 'certificatefile',
                'identitiesonly', 'addkeystoagent', 'usekeychain', 'serveraliveinterval',
                'serveralivecountmax', 'tcpkeepalive', 'connecttimeout', 'addressfamily',
-               'compression', 'loglevel'}
+               'compression', 'loglevel', 'connectionattempts'}
     for line in data.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith('#'):
             continue
         key = re.split(r'[\s=]+', stripped, maxsplit=1)[0].lower()
+        if key == 'connectionattempts' and not re.fullmatch(r'connectionattempts[ \t]+(?:[1-9]|10)', stripped, re.I | re.ASCII):
+            raise CloneAdmissionError('unsupported SSH configuration')
         if key not in allowed or any((ord(c) < 32 and c != '\t') or ord(c) == 127 for c in line):
             raise CloneAdmissionError('unsupported SSH configuration')
     directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='macseed-clone-', dir='/private/tmp')))
@@ -402,6 +406,24 @@ class CloneExecutor:
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] in ('--transport-preview', '--cli-clone'):
+        operation, remote, destination = sys.argv[1:]
+        try:
+            if not uses_ssh(remote):
+                if operation == '--transport-preview':
+                    return 0
+                # Preserve ordinary CLI behavior while preventing an unqualified
+                # URL rewrite from switching this route into SSH.
+                return subprocess.run(['git', 'clone', remote, destination],
+                                      env=dict(os.environ, GIT_SSH_COMMAND='/usr/bin/false')).returncode
+            with ExitStack() as scratch:
+                arguments, environment = command(remote, destination, None, ssh_configuration(scratch))
+                if operation == '--transport-preview':
+                    return 0
+                return subprocess.run(arguments, env=environment, cwd='/', stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        except ERRORS:
+            return 2
     if len(sys.argv) == 4 and sys.argv[1] == '--independent':
         left, right = (str(Path(path).resolve()).casefold().rstrip('/') for path in sys.argv[2:])
         metadata = Path(sys.argv[3]) / '.git'

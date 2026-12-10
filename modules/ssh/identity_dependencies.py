@@ -94,7 +94,7 @@ def observe(path, *, public_only=False):
         return (private, public), digest([binding, [(str(p), s) for p, s in directory.visible]])
 
 
-def qualify(pair, deadline):
+def qualify(pair, deadline, *, configuration_only=False):
     """Prove an unprotected local pair without prompts or source paths in argv."""
     private, public = pair
     if (not private.startswith(b'-----BEGIN OPENSSH PRIVATE KEY-----')
@@ -111,10 +111,28 @@ def qualify(pair, deadline):
             stream.write(private)
         # An empty passphrase is explicit; stdin/askpass/agent cannot unlock a key.
         result = subprocess.run(['/usr/bin/ssh-keygen', '-y', '-P', '', '-f', str(candidate)],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
                                      'SSH_ASKPASS_REQUIRE': 'never'}, timeout=remaining,
                                 start_new_session=True)
+        if configuration_only and result.returncode and b'incorrect passphrase supplied' in result.stderr:
+            # Compare the public metadata of the pinned pair. Keep the two files
+            # under unrelated names so ssh-keygen cannot fall back to a sidecar.
+            sidecar = Path(temporary) / 'public'
+            sidecar.write_bytes(public)
+            fingerprints = []
+            for path in (candidate, sidecar):
+                inspection = subprocess.run(['/usr/bin/ssh-keygen', '-l', '-E', 'sha256', '-f', str(path)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, timeout=max(0, deadline - time.monotonic()))
+                fields = inspection.stdout.split()
+                if (inspection.returncode or len(inspection.stdout.splitlines()) != 1
+                        or len(fields) < 3 or not fields[1].startswith(b'SHA256:')):
+                    return 'unresolved', 'unsupported_identity'
+                fingerprints.append((fields[1], fields[-1]))
+            if fingerprints[0] != fingerprints[1]:
+                return 'unsafe_target', 'pair_mismatch'
+            return 'reference_observed', 'matching_public_envelope'
     if result.returncode:
         return 'unresolved', 'locked_or_invalid_identity'
     if result.stdout.split()[:2] != public.split()[:2]:
@@ -216,7 +234,7 @@ def qualify_agent(path, deadline):
 
 
 def assess(raw, home, *, authenticated=(), destinations=None, approved_paths=(), verified_import=False,
-           agent_references=()):
+           agent_references=(), configuration_only=False):
     """Assess a validated, already narrowed snapshot; never trust inventory files.
 
     authenticated is supplied only by the live successful Compare/import bridge,
@@ -260,7 +278,7 @@ def assess(raw, home, *, authenticated=(), destinations=None, approved_paths=(),
                         if agent is None:
                             pair, binding = observe(Path(path))
                             pair_digest = [hashlib.sha256(raw).hexdigest() for raw in pair] if pair else None
-                            status, reason = qualify(pair, deadline) if pair else ('missing', 'checked_absent')
+                            status, reason = qualify(pair, deadline, configuration_only=configuration_only) if pair else ('missing', 'checked_absent')
                             if observe(Path(path))[1] != binding:
                                 status, reason, binding = 'unresolved', 'observation_changed', None
                     except (TimeoutError, subprocess.TimeoutExpired):

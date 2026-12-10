@@ -62,6 +62,7 @@ secure_code = None
 validated_pairs = {}
 decryption_started = False
 destination_paths = {}
+control_namespaces = {}
 custom_directories = {}
 private_temporary = PrivateTemporaryDirectory if interaction is not None else tempfile.TemporaryDirectory
 home = os.environ.get('HOME', '')
@@ -531,6 +532,12 @@ def target_plan(records, *, cryptographic=True):
     plan = []
     for position, (name, _, _, private, public) in enumerate(records, 1):
         directory = target_directory(name)
+        if control_namespaces:
+            from config import identity_control_namespaces
+            for filename in (name, name + '.pub'):
+                parent, slot = identity_control_namespaces(os.path.join(directory, filename), home)
+                if parent in control_namespaces or (slot and slot[1] in control_namespaces.get(slot[0], ())):
+                    raise Conflict('selected SSH control path collision')
         exists = os.path.lexists(directory)
         if directory != ssh:
             with Directory(directory):
@@ -844,6 +851,17 @@ def run():
         return
     context = interaction.restore_context() if interaction is not None else {'inventory': False, 'mapping': None}
     source = args[0]
+    # Only joint application recovery supplies a binding to the effective
+    # selected snapshot beside this staged package. Keys-only operations stay independent.
+    binding = os.environ.get('MACSEED_SSH_CONTROL_SNAPSHOT_SHA256') if interaction is not None else None
+    if binding is not None:
+        sys.path.insert(0, os.path.join(os.path.dirname(sys.modules['evidence'].__file__), '../ssh'))
+        from control_paths import import_reservations
+        try:
+            snapshot = os.path.join(os.path.dirname(source), 'generated/ssh/config.snapshot')
+            control_namespaces.update(import_reservations(snapshot, binding, home))
+        except (OSError, ValueError):
+            raise SecureError('secure_target_changed') from None
     if os.path.realpath(source) != source:
         raise Invalid('package path contains symlink')
     tempbase = local_tempbase()
