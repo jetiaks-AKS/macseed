@@ -581,7 +581,8 @@ def starship_shellenv_bin(intent, evidence, home, *, integrations=False):
             raise Unqualified('tool_observation_prerequisite')
         # A layout can supply our own assignments. Binding the behavior of an
         # existing eval requires the separate reviewed executable contract.
-        invocation = executable(intent, evidence, home)
+        invocation = executable(intent, evidence, home, explicit_zsh_route=(
+            arguments == 'shellenv zsh' and intent.get('environment_contract') == 1))
         repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
         command = repo / 'Library/Homebrew/cmd/shellenv.sh'
         shellenv = _bytes(command, {}, 131072)
@@ -636,13 +637,57 @@ def _apple_command(path, evidence, identifier):
     _verify_code(path, info, ('-R', f'=anchor apple and identifier "{identifier}"'))
 
 
-def _installation(prefix, evidence):
+# Static signature of the reviewed explicit-Zsh shellenv path. It covers the
+# launcher, OS helper, emitter and dispatcher through its unconditional exit.
+# Reproduce it from the previously reviewed 7.0.15 files in argument order.
+# Keep the raw digests of all four files in the operation's evidence.
+ZSH_SHELLENV_ROUTE = '4ed562aef9eb620cf1dad54649f2f87709039e9ad6a7899859b4158b78808cb3'
+
+
+def zsh_shellenv_signature(launcher, dispatcher, emitter, os_helper):
+    end = b'    homebrew-shellenv "$1"\n    exit 0\n    ;;\nesac\n'
+    prefix, found, _ = dispatcher.partition(end)
+    if not found:
+        return None
+
+    # Only this top-level gap can contain optional child-local setup. Neither
+    # variable selects the explicit shellenv arm or affects its Zsh output.
+    start = b'  HOMEBREW_TEMP="${HOMEBREW_DEFAULT_TEMP}"\nfi\n'
+    before, found, rest = prefix.partition(start)
+    setup, boundary, after = rest.partition(b'case "$1" in\n')
+    if not found or not boundary or b'\0' in setup or b'\r' in setup or (setup and not setup.endswith(b'\n')):
+        return None
+    for line in setup.split(b'\n'):
+        if (line and not (line.startswith(b'#') and not line.endswith(b'\\')) and
+                line not in (b'TMPDIR="${TMPDIR:-${HOMEBREW_TEMP}}"', b'export -n HOMEBREW_FORCE_RUBY_COMMAND')):
+            return None
+    dispatcher = before + start + boundary + after + end
+
+    # Normalize only equivalent Bash spellings at reviewed statement boundaries.
+    # Preserve quoted output and all argument, redirection and command bytes.
+    launcher = re.sub(rb'(?m)^([ ]*(?:if )?\[\[ (?:-z "\$\{!?[A-Za-z_][A-Za-z_0-9]*(?::-)?\}" \|\| )?'
+                      rb'"\$\{!?[A-Za-z_][A-Za-z_0-9]*(?::-)?\}" )= ', rb'\1== ', launcher)
+    os_helper = os_helper.replace(b'\nunset HOMEBREW_MACOS HOMEBREW_LINUX\ncase "${OSTYPE}" in\n',
+                                  b'\ncase "${OSTYPE}" in\n', 1)
+    os_helper = re.sub(rb'\]\] &&\n +\[\[ ', b']] &&\n[[ ', os_helper)
+    signature = hashlib.sha256()
+    for part in (launcher, dispatcher, emitter, os_helper):
+        part = re.sub(rb'(?m)^([a-z][a-z_-]*\(\))\n\{$', rb'\1 {', part)
+        signature.update(len(part).to_bytes(4, 'big'))
+        signature.update(part)
+    return signature.hexdigest()
+
+
+def _installation(prefix, evidence, *, explicit_zsh_route=False):
     repo, brew = brew_layout(prefix, evidence)
     files = [brew, repo / 'Library/Homebrew/brew.sh', repo / 'Library/Homebrew/cmd/shellenv.sh']
-    for path in files:
-        _bytes(path, evidence, 128 * 1024, executable=path == brew)
+    contents = [_bytes(path, evidence, 128 * 1024, executable=path == brew) for path in files]
     profile = BREW_RELEASES.get(tuple(evidence[str(path)][-1] for path in files))
     if profile is None:
+        if explicit_zsh_route and brew == prefix / 'bin/brew':
+            helper = _bytes(repo / 'Library/Homebrew/utils/os.sh', evidence, 65536)
+            if zsh_shellenv_signature(*contents, helper) == ZSH_SHELLENV_ROUTE:
+                return brew
         raise Unqualified('tool_observation_prerequisite')
     helpers, needs_id = profile
     for relative, digest in helpers:
@@ -844,7 +889,7 @@ def starship_slot(evidence):
     return slots[0]
 
 
-def executable(intent, evidence, home=None, *, chooser=False):
+def executable(intent, evidence, home=None, *, chooser=False, explicit_zsh_route=False):
     """Return a fixed absolute invocation bound independently to the target."""
     variant = intent['variant']
     token, args = variant.split(' ', 1)
@@ -864,7 +909,7 @@ def executable(intent, evidence, home=None, *, chooser=False):
                     raise Unqualified('tool_observation_prerequisite')
                 brew_layout(prefix, evidence)
             elif name == 'brew':
-                brew = _installation(prefix, evidence)
+                brew = _installation(prefix, evidence, explicit_zsh_route=explicit_zsh_route)
             else:
                 repo = prefix / 'Homebrew' if prefix == Path('/usr/local') else prefix
                 # Formula recipes invoke their own authenticated executable.

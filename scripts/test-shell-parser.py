@@ -1265,7 +1265,11 @@ class ShellParser(unittest.TestCase):
                 self.source_file(prefix, 'completions/zsh/_brew', b'#compdef brew\n')
                 site = prefix / 'share/zsh/site-functions'
                 (site / '_brew').symlink_to('../../../completions/zsh/_brew')
-                dispatcher = self.source_file(prefix, 'Library/Homebrew/brew.sh', b'# fixture dispatch\n')
+                dispatch = (b'if [[ ! -w "${HOMEBREW_TEMP}" ]]; then\n  HOMEBREW_TEMP="${HOMEBREW_DEFAULT_TEMP}"\nfi\n'
+                            b'case "$1" in\n  shellenv)\n    source "${HOMEBREW_LIBRARY}/Homebrew/cmd/shellenv.sh"\n'
+                            b'    shift\n    homebrew-shellenv "$1"\n    exit 0\n    ;;\nesac\n')
+                dispatcher = self.source_file(prefix, 'Library/Homebrew/brew.sh', dispatch)
+                os_helper = self.source_file(prefix, 'Library/Homebrew/utils/os.sh', b'# fixture platform defaults\n')
                 shellenv = self.source_file(prefix, 'Library/Homebrew/cmd/shellenv.sh',
                                            b'echo \'export PATH="/fixture/bin:$PATH"\'\n'.replace(b'/fixture', str(prefix).encode()))
                 release = tuple(hashlib.sha256(f.read_bytes()).hexdigest() for f in (launcher, dispatcher, shellenv))
@@ -1332,7 +1336,35 @@ class ShellParser(unittest.TestCase):
                     verified = functions.plan(selected, str(rebuild), helper=helper)
                     self.assertEqual([status for _, status, _ in verified.report_rows(compare=True)], ['matching'])
                     self.assertFalse(functions.publish(selected, str(rebuild), helper=helper, expected=verified.evidence))
-                    self.mixed_starship_path(source, helper, bare, recovered, tail, prepended, config, raw)
+                    saved = self.mixed_starship_path(source, helper, bare, recovered, tail, prepended, config, raw)
+                    # Compare the same saved bare activation and PATH relationship across a provider upgrade.
+                    rc.write_bytes(rc.read_bytes().replace(recovered, bare))
+                    before = functions.plan(saved, str(source), helper=helper)
+                    signature = functions.providers.zsh_shellenv_signature(
+                        launcher.read_bytes(), dispatch, shellenv.read_bytes(), os_helper.read_bytes())
+                    self.assertIsNotNone(signature)
+                    with patch.object(functions.providers, 'ZSH_SHELLENV_ROUTE', signature):
+                        dispatcher.write_bytes(dispatch.replace(b'case "$1"', b'# upgraded setup\ncase "$1"')
+                                               + b'# unrelated command implementation\n')
+                        after = functions.plan(saved, str(source), helper=helper)
+                        self.assertEqual({s for _, s, _ in after.report_rows(compare=True)}, {'matching'})
+                        self.assertNotEqual(before.evidence, after.evidence)
+                        with self.assertRaisesRegex(ValueError, 'target_changed'):
+                            functions.publish(saved, str(source), helper=helper, expected=before.evidence)
+                        # Even an unreachable change after a compatible Preview invalidates Execute.
+                        with dispatcher.open('ab') as stream:
+                            stream.write(b'# another compatible upgrade\n')
+                        with self.assertRaisesRegex(ValueError, 'target_changed'):
+                            functions.publish(saved, str(source), helper=helper, expected=after.evidence)
+                        with self.assertRaises(functions.providers.Unqualified):
+                            functions.providers.executable(dict(variant=f'{launcher} shellenv zsh'), {}, str(source))
+                        for dependency in (launcher, shellenv, os_helper):
+                            previous = dependency.read_bytes()
+                            dependency.write_bytes(previous + b'false\n')
+                            self.assertFalse(qualified())
+                            dependency.write_bytes(previous)
+                        dispatcher.write_bytes(dispatch.replace(b'    shift\n', b'    return 1\n'))
+                        self.assertFalse(qualified())
                     dispatcher.write_bytes(b'# changed dispatch\n')
                     self.assertFalse(qualified())
                     profile.write_text(state.environment.brew_environment_block(str(prefix)) + '\n')
@@ -1381,6 +1413,7 @@ class ShellParser(unittest.TestCase):
         noop = plan()
         self.assertFalse(noop.writes)
         self.assertFalse(functions.publish(saved, str(home), helper=helper, expected=noop.evidence))
+        return saved
 
     def test_completion_dependencies_and_placement(self):
         if not self.enforcing():

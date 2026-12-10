@@ -327,9 +327,14 @@ and non-login routes. A bare name must positively resolve to the qualified
 provider on at least one route. The other may reach the same initializer with
 PATH inherited unchanged. Core checks both routes through their last statement
 and requires the same configuration on each. A static PATH declaration or the
-qualified Homebrew environment block can establish the provider directory. An existing absolute `brew shellenv zsh` can do so when the
-existing exact-executable checks prove the direct PATH prepend and the protected
-site-functions directory preserves hook lookup. Earlier supported system bin
+qualified Homebrew environment block can establish the provider directory. For an
+existing absolute `brew shellenv zsh` declaration, Core verifies the direct PATH
+prepend and the protected site-functions directory. On a directly installed
+launcher the declarative recipe can also qualify a compatible upgrade by inspecting
+the launcher, OS helper, explicit shellenv dispatch and emitter. Code after the
+dispatcher exits for shellenv can change independently. Preview binds the complete
+observed files, including those bytes, and Execute rechecks that evidence.
+Earlier supported system bin
 directories, `~/bin` and `~/.local/bin` must be protected and contain no
 `starship` entry. The process PATH can expose a competing launcher on an inherited route.
 It cannot supply the required positive evidence. An inherited route may fail
