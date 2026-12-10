@@ -394,7 +394,13 @@ SSH profiles into exact item IDs; legacy snapshots without profiles retain their
 category-only no-requirement/excluded behavior. Aggregate SSH plan and verification
 records describe only that staged scope, never unselected Hosts. Full Bundle bytes,
 the narrowed snapshot and SSH target evidence remain bound to preparation. Selecting
-a subset retains snapshot v1/v2 and existing source-coverage/safety gates; see
+a subset retains its snapshot version (1–5) and source coverage. V3 stores applicable
+shared declarations per literal Host. V4 carries private Include graph and jump-profile
+digests where applicable. A jump digest authorizes comparison only. V5 binds
+control-directory evidence to the same plan and retains ordered forwarding
+rules within selected Host IDs. Only an opaque fingerprint of control-directory
+evidence enters plan diagnostics. The same Host IDs
+control publication and SSH Keys retains independent consent. See
 [SSH configuration](../toolkit/CONFIGURATION.md#ssh-configuration).
 Equivalent whitelist representations canonicalize to the same effective scope.
 Legacy requests receive the additive public selection/correlation fields after
@@ -565,12 +571,18 @@ receipt, authorization or durable cache. Ordinary JSONL/logs contain only bounde
 phase/status evidence and `read_only: true`, `publication_occurred: false`,
 `target_mutation_may_have_started: false`.
 
-`ssh_reference_coverage` in the private context is `not_selected`, `unresolved` or
+When Bundle-backed ordinary Check has no encrypted key component, Core inspects
+explicit references as part of the selected Host configuration. A safe, stable
+local protected key can satisfy reference coverage when its public envelope and
+adjacent public file have the same type and fingerprint. It adds no key Match.
+An absent, unsafe, mismatched or unsupported pair retains the category diagnostic.
+This observation authorizes no import, Git operation or private-key use.
+
+For a Bundle with saved keys, `ssh_reference_coverage` in the private context is `not_selected`, `unresolved` or
 `resolved`. Check reuses `identity_dependencies.assess()` with the current operation's
 authenticated selected-pair evidence and destination mapping. Every explicit file
 reference must resolve to exactly one matching selected identity at that same path;
-fresh safe pair observations must match both authenticated file digests. Only this
-complete correspondence can resolve saved-state reference coverage for a locked key.
+fresh safe pair observations must match both authenticated file digests. This complete correspondence resolves authenticated saved-state reference coverage for a locked key.
 It does not change the dependency assessor's cryptographic qualification or grant
 Restore/Import/Git authorization. Missing/partial/unavailable evidence, ambiguous
 mapping, nonportable/unapproved paths, different destinations and unsafe or changed

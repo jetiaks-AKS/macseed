@@ -238,10 +238,20 @@ to [Secure SSH Identity Migration](toolkit/SSH-IDENTITY-MIGRATION.md).
 
 ### SSH Environment Completion — Developer Environment Closure
 
-**Implemented — joint real-Mac qualification remains open.** Bounded SSH Configuration
-supports Discovery, Capture, Preview, Restore and Verification, including `IdentityFile`,
+**Implemented. Operator Native Capture and read-only Check are accepted.** Bounded SSH Configuration
+recovers selected literal Hosts with their supported inherited preferences, including Hosts
+with an omitted `HostName`. Capture flattens qualified user-owned Includes into
+those profiles. A destination using ProxyJump needs its selected jump Host or a
+matching one already present. Existing Include files stay in place during Rebuild.
+Forwarding and connection-sharing settings travel with the selected Host. Restore
+can create a qualified private control directory with a new config. Check verifies
+local configuration and prerequisites. Remote listening and connection health
+remain unassessed. The [mixed Native acceptance procedure](qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md)
+is deferred to Final Qualification. It uses one isolated Bundle to check joint recovery, preservation and repeat Preview.
+Shared defaults are saved within selected Hosts. Discovery,
+Capture, Preview, Restore and Verification support `IdentityFile`,
 `IdentitiesOnly`, `AddKeysToAgent` and `UseKeychain` within the
-[supported configuration contract](toolkit/CONFIGURATION.md#explicit-identityfile-resolution-and-v2-restore).
+[supported configuration contract](toolkit/CONFIGURATION.md#ssh-configuration).
 Stage 16H identity-transfer acceptance retains its original scope.
 
 Accepted Slice 3 implements optional per-identity restore directories, defaulting to
@@ -269,12 +279,12 @@ bounded local qualification and fresh Execute checks after selected identity imp
 and configuration publication; HTTPS and local Git operations remain independent.
 Secure Migration v1 and Bundle compatibility are preserved.
 
-Check authenticates saved keys and compares exact private/public bytes read-only at
-default or explicit custom locations. Its one aggregate SSH Configuration `config`
-result stays separate from SSH Keys. A reference warning can clear only when Core
-proves complete, unambiguous correspondence between the configured paths and the
-authenticated selected pairs in that operation. This includes passphrase-protected
-files but does not prove private-key usability or remote authentication. Legacy
+With Configuration alone, Check verifies the saved Host declarations and can
+qualify a protected IdentityFile reference from matching local public metadata.
+The key contributes no separate Match. With saved SSH Keys, Check authenticates
+and compares the selected files at their intended destinations. Reconciling their
+reference coverage requires complete path and pair correspondence in the same
+operation. Private-key usability and remote authentication remain unassessed. Legacy
 partial configuration coverage remains Needs Attention. See the
 [Check evidence contract](core/APPLICATION-INTERFACE.md#optional-protected-ssh-check).
 

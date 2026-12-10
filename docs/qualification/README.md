@@ -21,6 +21,8 @@ The subsequent optimization checkpoint remains **HOSTED NOT YET VERIFIED**.
 
 ## Reports
 
+- [Mixed Native SSH Configuration procedure](SSH-CONFIGURATION-NATIVE-PROCEDURE.md) covers the v3–v5 recovery deferred to Final Qualification and records the accepted operator Capture and read-only Check.
+
 - [B6B.3 fzf and zoxide](SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) records real-provider qualification, accepted full mixed Native recovery, guarded cleanup and ordinary Capture.
 
 - [B6B.2 Starship](SHELL-STARSHIP-B6B2-2026-12-04.md) records mixed Native acceptance, the Screenshots Result follow-up and verified cleanup.

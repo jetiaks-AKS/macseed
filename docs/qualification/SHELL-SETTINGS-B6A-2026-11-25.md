@@ -29,8 +29,7 @@ stale preparation and preservation of unrelated target bytes.
 
 The accepted scope is saved startup declarations on the exercised routes.
 The [placement contract](../toolkit/CONFIGURATION.md#shell-settings-b6a) describes
-the remaining qualification limits. Hosted CI for this patch and final packaged
-clean-Mac qualification remain open.
+the remaining qualification limits. Hosted CI was pending at the time of this run. [CI #192](SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) subsequently qualified the cumulative Shell implementation. Packaged clean-Mac qualification remains open.
 
 ## Isolated symbolic source regression
 

@@ -27,29 +27,35 @@ v1.3.2 removes the Desktop age/Homebrew prerequisite; CLI consent is unchanged.
 SSH Configuration, IdentityFile handling, independent Configuration / SSH Keys
 selection, custom identity destinations and SSH → Git dependencies are implemented.
 Configuration corrections require explicit authorization; Preview remains read-only.
-Unified Developer UI is visually accepted. Secure Check compares authenticated
-saved files and can resolve reference coverage only through complete, unambiguous
-same-operation path/pair correspondence; this proves neither key usability nor remote
-authentication. Core currently keeps one aggregate SSH Configuration requirement;
+Unified Developer UI is visually accepted. Keep configuration-only reference coverage separate from
+authenticated saved-key comparison. The latter requires same-operation path and pair
+correspondence. Both leave private-key usability and remote authentication unassessed.
+Core keeps one aggregate SSH Configuration requirement.
 Check and Preview item statistics replace its contribution with qualified Host evidence
 when available, without double counting or changing execution/Result accounting.
 Other qualified requirement identities remain independent in the same hierarchy.
 Rebuild Preview retains ordinary visibility and authoritative plan gates.
-Joint real-Mac SSH E2E and current Secure Check hosted CI
-qualification remain open. Continuing Homebrew, remaining 16I/16K,
+Continuing Homebrew, remaining 16I/16K,
 Stage 3C recovery and Stage 17 distribution qualification remain open. Existing
 durable journals, Stop and safety fences remain implemented. Unified UI Scenario
 Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings have
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
-accepted. B5/B6A hosted CI and packaged clean-Mac qualification remain open.
+accepted. Packaged clean-Mac qualification remains open.
 B6B.1 Completion declaration recovery is functionally accepted with qualified
 installed dependencies. Hosted CI #187 passed on attempt 3. Automatic user-owned completion
 file transfer is deferred until external user feedback justifies it.
 B6B.2 Starship passed controlled mixed Native acceptance and guarded cleanup.
 Hosted CI #190 passed on attempt 1 at `3f326ac`. B6B.3 passed controlled mixed Native recovery and guarded cleanup.
-A successful B6B.3 hosted run closes planned Shell functional development before
-SSH Configuration Completion, Git Configuration Completion and Developer
-Environment Integration before Stage 3C
+Hosted CI #192 passed on attempt 5 at `282c542`, closing planned Shell functional
+development and its hosted qualification. SSH Configuration v3–v5 implementation and audit are complete. Literal Host recovery includes
+host-scoped defaults, bounded static preferences, Include graphs and single-hop
+ProxyJump dependencies. Forwarding and multiplexing are configuration data.
+Preserve the independent Git transport gate and keep sockets and listeners
+outside recovery. Operator Native Capture and read-only Check are accepted. Hosted CI for
+the accumulated SSH patch is pending. Use focused qualification and hosted CI for
+the remaining functional checkpoints. Mixed Native SSH recovery is deferred to
+comprehensive Final Qualification before Alpha / Early Access.
+Git Configuration Completion and Developer Environment Integration precede Stage 3C
 Recovery. Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
@@ -96,6 +102,13 @@ current App Store restoration uses the assisted flow. Direct/vendor restoration 
 current work. Current Workspace Folders restores structure only; any future bounded
 unique-data transfer requires an explicit contract, never silent expansion into a
 general backup/file-migration engine. Post-1.0 ideas stay compactly in Roadmap.
+
+Official editions share one Core, one Native application and the existing recovery
+implementations. Route future edition decisions through a centralized capability
+and entitlement policy. Preserve Bundle compatibility, saved-environment
+inspection, user-data ownership and all security, verification, publication,
+recovery and cancellation guarantees. Approve entitlement-transition and recovery
+rules before enforcing edition limits. See the [edition policy](docs/PRODUCT-DIRECTION.md#official-free-and-pro-editions).
 
 ## Repository and entry points
 

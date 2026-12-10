@@ -309,7 +309,9 @@ remains off initially. Rebuild lists only saved profiles; selecting the category
 includes all of them. Clearing its last Host excludes SSH Configuration while
 preserving other categories and Secure Transfer. A Host selection change clears
 prepared confirmation/Preview and requires fresh preparation. Snapshot coverage,
-v2 qualification and IdentityFile dependency gates remain Core-owned; configuration
+versioned Bundle admission, per-Host defaults, Include observations, jump Host
+dependencies, control-path prerequisites and IdentityFile gates remain Core-owned.
+Desktop admits SSH Bundle capabilities 2–5 through the existing Host hierarchy. Configuration
 conformity makes no authentication or connectivity claim.
 
 Rebuild uses **For Experienced Users → SSH → Configuration → Host** for compact inline IdentityFile
@@ -1403,20 +1405,13 @@ A replaced Bundle or invalid private comparison context requires a fresh global
 **Check Again**. Global Check always performs fresh ordinary and protected comparison.
 No Check consent authorizes Secure Import or Rebuild.
 
-**SSH key references** explains unresolved IdentityFile qualification without
-claiming missing or invalid keys. Core can remove this warning when every relevant
-configured path corresponds unambiguously to a safely observed, byte-identical
-authenticated selected pair at its intended destination in the same Check. This
-saved-state correspondence can include locked keys; it does not qualify their
-cryptographic usability. Matching all saved keys at unrelated paths is insufficient.
-Other diagnostics and legacy partial coverage remain. See the
-[Core contract](core/APPLICATION-INTERFACE.md#optional-protected-ssh-check).
-
-The final SSH reference-correlation correction is locally verified by the new
-protected-pair/path/scope cases, full Protocol, PresentationTests and
-EnvironmentStatusTests, and the focused legacy Rebuild label check. That evidence
-does not extend the accepted Unified Developer UI into real-Mac acceptance of the
-new Check transition. Joint SSH E2E and hosted CI qualification remain open.
+**SSH key references** appears under Details by Category when Core cannot qualify
+the configured references. Without a saved key component, a protected key can
+satisfy reference coverage through its safely observed public envelope and adjacent
+public file. With saved keys, the authenticated Check requires complete, same-operation
+path and pair correspondence. Neither establishes private-key usability or remote
+authentication. The [Core contract](core/APPLICATION-INTERFACE.md#optional-protected-ssh-check)
+owns both evidence paths.
 
 ### Status presentation and counts
 
@@ -1424,8 +1419,8 @@ Results show Match, **Differences Found** and Needs Attention; Not Applicable ap
 only for Core Coverage `no_requirement`. Zero metrics are hidden. Excluded,
 unsupported, unverified and unresolved scope never becomes Match. Different/Missing
 are red, Match green, attention/unsupported/unverified amber. Different + Missing
-forms the red Differences Found summary, with a compact nonzero breakdown; precise
-leaf statuses and Core predicate totals remain intact.
+forms the red Differences Found count. Summary cards show the status and its available
+count. Details by Category retains the individual outcomes and diagnostic explanations.
 
 Needs Attention counts independent unverified/unresolved evidence, including
 Unsupported once. Confirmed differences and dependent checks blocked by a proven
@@ -1781,9 +1776,8 @@ Confirmation omits the Scan's unselected alias-coverage notice; other warnings r
 Check shows **Some Shell settings or dependencies are outside the saved scope.**
 for qualified partial coverage, with the full explanation in the existing information
 popover. Independent additional problems on the same row stay visible. Statuses,
-coverage evidence and requirement states are preserved. Needs Attention retains
-its existing total; the same card explains its record-derived unverified requirements
-and incomplete coverage. Independent uncounted diagnostics retain a nonnumeric
+coverage evidence and requirement states are preserved. Needs Attention counts
+unverified requirements and incomplete coverage. Independent uncounted diagnostics retain a nonnumeric
 summary. Selection keeps All/Partially/Not Selected and positive nested item counts;
 selected parent warnings also visibly say **Needs Attention**, with existing help.
 Known `partial_source_coverage` plus `dependency_unavailable` scope diagnostics

@@ -22,7 +22,7 @@ the eight requirements rebuilt after removal.
 
 This accepts the B5 Variables & PATH functional checkpoint within the exercised
 scope. The operator verified runtime behavior separately from Core's declaration
-checks. Hosted CI, packaged clean-Mac and full-product E2E remain open.
+checks. Hosted CI was pending at the time of this run. [CI #192](SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) subsequently qualified the cumulative Shell implementation. Packaged clean-Mac and full-product E2E remain open.
 
 ## Local integration scope
 

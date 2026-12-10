@@ -1,6 +1,6 @@
 # B6B.3 controlled Native acceptance
 
-On December 7, 2026, the operator accepted full mixed Shell recovery and guarded cleanup on one Mac using one Bundle and one isolated runtime. The published baseline was `3f326ac`, qualified by hosted CI #190. B6B.3 still requires its own hosted run.
+On December 7, 2026, the operator accepted full mixed Shell recovery and guarded cleanup on one Mac using one Bundle and one isolated runtime. The published baseline was `3f326ac`, qualified by hosted CI #190.
 
 ## Runtime qualification
 
@@ -38,4 +38,4 @@ Final focused checks passed for typed state, historical Bundle admission, narrow
 
 The expanded mixed case passed in 463.281 seconds with the accepted seven-item plan. Its recorded partition weight and the existing 900-second per-case ceiling are retained. The isolated historical Starship fixture returned `target_changed` once. The cause remains unknown. The independent freshness check passed, and the same predicate still gates publication.
 
-B6B.3 hosted qualification is pending. A successful hosted run closes planned Shell functional development. Packaged clean-Mac qualification remains in Stage 17.
+On December 8, 2026, B6B.3 passed [hosted CI #192, attempt 5](https://github.com/jetiaks-AKS/macseed/actions/runs/47833692153/attempts/5) at `282c5427593d67cbd9453c819a1d4220adaaefa2`. This closes planned Shell functional development. Packaged clean-Mac qualification remains in Stage 17.

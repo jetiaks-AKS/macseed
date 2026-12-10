@@ -12,10 +12,7 @@ Define what Capture discloses before Bundle save and what Preview, Verification
 and Check can establish when only part of the environment is supported.
 
 <a id="shell--zsh-functional-completion--current"></a>
-
-## Shell functional completion
-
-- [ ] Qualify the [Native-accepted fzf and zoxide recovery](docs/qualification/SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) in hosted CI and close planned Shell functional development on success.
+<a id="shell-functional-completion"></a>
 
 ## Shell qualification
 
@@ -27,11 +24,6 @@ retains the lookup-order collision and required safeguards.
   in a conflict-disclosure scenario when the relevant target is available. The B6B.3 mixed Native run covered recovery, independent Check and repeat Preview.
 - [ ] Assess separated fpath setup, executable prefix substitutions and styles
   before initialization as possible later Shell forms.
-- [ ] Qualify the B6A patch in hosted CI, including the [symbolic source
-  regression](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md#isolated-symbolic-source-regression).
-  Retain the accepted real-Mac result.
-- [ ] Qualify the B5 patch in hosted CI. Keep packaged clean-Mac and full-product
-  E2E as separate gates.
 - [ ] Qualify [protected Functions observation](docs/core/SHELL-PARSER.md#core-caller-b2a)
   on physical Intel, macOS 14.4 and the 14.0–14.3 unavailable path. Bind the final
   signed parser manifest anchor to authenticated Core release metadata in Stage 17.
@@ -44,12 +36,7 @@ and [open dependency cases](docs/toolkit/CONFIGURATION.md#remaining-shell-recove
 
 ## SSH Configuration Completion
 
-- [ ] Select the first recoverable subset of the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
-  Assess common scalars, global defaults, `Host *` and literal profiles without
-  `HostName`. Establish how partial selection preserves inherited values and order.
-- [ ] Evaluate bounded `Include`, `ProxyJump`, forwarding and connection reuse
-  against actual dependency, privacy and safe-publication requirements. Record
-  the supported forms and exclusions before making a requirement selectable.
+- [ ] Qualify the accumulated SSH v3–v5 and Check corrections in hosted CI.
 
 ## Git Configuration Completion
 
@@ -135,10 +122,9 @@ and [Desktop](docs/DESKTOP.md#secure-interactions). Follow the
   are locally verified; entirely unselected categories are omitted from new Bundles.
   Approve the disclosure scope before changing UI; retain comparison completeness,
   the selection ceiling and Bundle V1 compatibility.
-- [ ] Qualify the current Secure Check checkpoint in hosted CI; local results do not
-  close this gate.
 
-Native Desktop SSH E2E, including joint configuration/identity flows, Secure Check
+[Mixed Native SSH recovery](docs/qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md),
+including joint configuration/identity flows, Secure Check
 headline/counts and cancelled Change Location, is deferred to the existing
 [full application-wide Native Desktop E2E](#remaining-mandatory-supported-domain-qualification)
 after functional development, using an isolated macOS test account. Preserve the
@@ -246,6 +232,9 @@ blocked retry do not establish recovery or installer quiescence.
 D1–D4/R5 implementation and automated integration are accepted. The real lifecycle,
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
+- [ ] **Stage 3C:** define how a completed Shell predecessor is linked to its operation
+  and target, who can release it, and how to verify pending operations and rollback
+  dependencies before disposition. Preserve originals, metadata and uncertain outcomes.
 - [ ] **Stage 3C:** extend the existing durable lifecycle/admission journals with
   ordinary-Cask operation-owned resource evidence, reconciliation and safe re-entry,
   including DMG ownership, under the [shared reconciliation contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
@@ -346,6 +335,20 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
 - [ ] Resolve observed compatibility/UX problems before public 1.0 launch.
 - [ ] After mandatory capability/reliability/distribution gaps close, prepare supported
   scope, limitations and release documentation for the first native Desktop release.
+
+## Commercialization and Licensing
+
+- [ ] Finalize the [official edition boundaries and commercial terms](docs/PRODUCT-DIRECTION.md#official-free-and-pro-editions),
+  including prices, device limits and upgrade policy.
+- [ ] Approve the centralized entitlement architecture, saved-environment recovery
+  and edition-transition rules, and the licensing and repository boundaries for
+  official distribution. Review third-party obligations.
+- [ ] Select a payment provider and define purchase and license management.
+  Evaluate offline activation and qualify offline operation after activation.
+- [ ] Qualify both official editions in the Stage 17 distribution,
+  including saved-environment inspection and recovery across entitlement changes.
+  Complete commercial release qualification after unrestricted Alpha / Early Access
+  and before public 1.0.
 
 ## Deferred product capabilities
 

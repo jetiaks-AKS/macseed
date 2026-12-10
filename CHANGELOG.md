@@ -11,6 +11,15 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Added
 
+* SSH Configuration can recover a selected Host with its inherited static
+  preferences and ordered identity references, including profiles that omit
+  `HostName`. It can capture effective settings from user-owned Include fragments and restore a
+  single-hop ProxyJump destination with its selected or already matching jump Host.
+  Selected Hosts can also recover bounded TCP forwarding and connection-sharing
+  preferences, with checks for unsafe or occupied control paths.
+  Rebuild preserves existing Include files, shared rules and unrelated target profiles.
+  Workspace Git-over-SSH clones in the CLI and Desktop use an isolated SSH configuration.
+
 * Shell Integrations can recover qualified fzf and zoxide Zsh initialization, including
   static zoxide command and hook options. Variables & PATH carries supported finder
   preferences. Check verifies each selected declaration independently.
@@ -313,6 +322,11 @@ The format is based on the principles of **Keep a Changelog**.
   Native assertions remain mandatory and private Desktop artifacts are not uploaded.
 
 ### Fixed
+
+* Check can verify a configured reference to a passphrase-protected SSH key when
+  SSH Keys were excluded from Capture. The public envelope and adjacent public file
+  must match. Check summary cards show only status and count, with diagnostics in
+  Details by Category.
 
 * Rebuild Preview counts the screenshot destination directory and the macOS
   save-location preference independently, including when either already matches.

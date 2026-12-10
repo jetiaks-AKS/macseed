@@ -14,14 +14,13 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
 - **Implemented — Qualification Open:** development-runtime execution, completion
   and integration, native Workspace E2E, Homebrew Setup Installer handoff and the
   remaining supported-domain, lifecycle, security and accessibility gates.
-- **Current functional priority:** Shell functional completion through bounded B6B checkpoints. B4 Custom Commands passed real-Mac
+- **SSH implementation complete. Hosted CI pending.** SSH v3–v5 implementation and audit are complete. Shell functional development and hosted qualification closed with B6B.3. B4 Custom Commands passed real-Mac
   GUI acceptance on 2026-11-18. B5 Variables & PATH passed its
   [controlled real-Mac mixed Capture, Restore and Check](docs/qualification/SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance).
   [Provider qualification](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c),
-  hosted CI, packaged clean-Mac and full-product E2E remain open.
+  packaged clean-Mac and full-product E2E remain open.
   B6A Shell Settings passed [controlled functional and visual acceptance](docs/qualification/SHELL-SETTINGS-B6A-2026-11-25.md).
-  Two real Native Restore cycles verified all five selected settings. Hosted CI for B6A
-  and final packaged clean-Mac qualification remain open.
+  Two real Native Restore cycles verified all five selected settings.
   **B6B.1 is functionally accepted.** The [November 30 mixed Native run](docs/qualification/SHELL-COMPLETION-B6B1-2026-11-30.md)
   restored initialization and style declarations with the user function already
   installed. The [Homebrew contract](docs/toolkit/CONFIGURATION.md#homebrew-installation-and-shellenv-qualification)
@@ -248,13 +247,15 @@ implementations or the closed general D1–D4/R5 Restore audit.
 
 The [Shell contract](docs/toolkit/CONFIGURATION.md#shell--zsh-configuration)
 defines the implemented recovery behavior. Retain its [qualification tasks](TODO.md#shell-qualification)
-alongside the following functional and release sequence.
+alongside the following sequence. Remaining functional checkpoints use focused qualification and hosted CI.
 
-1. **Shell functional completion.** B6B.3 fzf and zoxide recovery is implemented in the development checkout.
-   Full mixed Native recovery and guarded cleanup passed. A successful hosted B6B.3 run closes planned Shell functional development. Packaged clean-Mac qualification belongs to Stage 17.
-2. **SSH Configuration Completion.** Evaluate everyday Host settings, defaults,
-   includes and connection relationships against the [SSH priorities](docs/PRODUCT-DIRECTION.md#ssh-configuration-completion).
-   Preserve OpenSSH precedence and the accepted Secure Transfer and SSH Keys flows.
+1. **Shell functional completion.** Full mixed Native recovery and guarded cleanup passed.
+   [B6B.3 hosted CI #192](docs/qualification/SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) passed on attempt 5 at `282c542`. Packaged clean-Mac qualification belongs to Stage 17.
+2. **SSH Configuration Completion.** Selected literal Hosts support inherited
+   preferences, bounded Include graphs, single-hop ProxyJump and
+   [declarative forwarding and multiplexing](docs/toolkit/CONFIGURATION.md#forwarding-and-control-sockets).
+   The consolidated audit is complete. The operator accepted Native Capture and
+   read-only Check. Hosted CI for the accumulated patch is pending.
 3. **Git Configuration Completion.** Extend local configuration recovery around
    the [Git priorities](docs/PRODUCT-DIRECTION.md#git-configuration-completion),
    including everyday behavior and personal/work profiles.
@@ -281,15 +282,17 @@ alongside the following functional and release sequence.
    Desktop Capture → Rebuild → Verify → Check → no-op in an isolated macOS account,
    packaged clean-Mac E2E, supported-platform/interoperability matrices, real
    Restore/Check, security, interruption/recovery and accessibility release gates.
-   This includes deferred native SSH and Workspace E2E, isolated Git-over-SSH,
+   This includes the deferred [mixed Native SSH recovery](docs/qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md), Native Workspace E2E, isolated Git-over-SSH,
    Homebrew Setup Installer qualification and all retained supported-domain gates.
    Establish native HOME/Core/journal/preferences isolation and backup protection
    before those workflows. Separate standalone native integration and controlled
    real-GUI gates under [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1)
    remain open despite the Python admission PASS; no issue is automatically closed.
 9. **[Alpha / Early Access](#early-access--alpha).** Validate with external
-   technical users and refine recovery and usability from their feedback.
-10. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
+   technical users with unrestricted functionality and refine recovery and usability from their feedback.
+10. **[Commercialization and Licensing](#commercialization-and-licensing).**
+    Qualify the official Free and Pro distribution before public release.
+11. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
     gates are satisfied, feedback is addressed and supported limits are documented.
 
 Apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise)
@@ -385,10 +388,19 @@ the packaged application. [Distribution](docs/DISTRIBUTION.md) owns these gates.
 
 ## Early Access / Alpha
 
-**Planned before 1.0.** Approximately 10–20 technical external users exercise real
+**Entry requires comprehensive Final Qualification**, including Native recovery. Approximately 10–20 technical external users exercise real
 Capture/Restore/Status workflows and voluntarily share privacy-safe reports/issues.
 Resolve observed compatibility and UX failures before public launch; local
 fixtures and development builds do not replace this product validation.
+
+## Commercialization and Licensing
+
+**Planned before public 1.0.** Finalize the [Free and Pro edition boundaries](docs/PRODUCT-DIRECTION.md#official-free-and-pro-editions)
+and approve the licensing architecture. Coordinate official distribution with Stage 17 packaging
+and use unrestricted Alpha / Early Access feedback for commercial release
+qualification. Cover offline activation options and required operation after
+activation without network access, payment processing,
+license management and recovery across entitlement changes.
 
 ## Macseed 1.0
 

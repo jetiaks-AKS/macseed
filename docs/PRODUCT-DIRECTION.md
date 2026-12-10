@@ -84,6 +84,46 @@ assessed so that a partial match cannot imply complete migration of a domain.
 | Universal secrets / passwords / Keychain copy | **Out of scope** | Use existing Apple/third-party mechanisms. SSH identity transfer is a bounded separate exception, not a general vault. |
 | Universal vendor app installers/config adapters | **Out of scope for 1.0** | Existing Stage 11 adapter decision remains deferred; avoid high-maintenance integration catalogs. |
 
+### Official Free and Pro editions
+
+Alpha / Early Access retains unrestricted functionality. The approved model for
+official Macseed 1.0 distribution is freemium. The existing **Standard Setup**
+and **For Experienced Users** groups define the edition boundary.
+
+| Workflow | Macseed Free | Macseed Pro |
+| --- | --- | --- |
+| Discovery and Check | Full supported environment discovery and read-only Check of supported requirements across both groups | Everything in Free |
+| Standard Setup | Complete Capture, Rebuild and Check for Applications & Tools, Application Extras and macOS Settings | Everything in Free |
+| For Experienced Users | Inspect saved environments and check supported advanced requirements | Also capture and rebuild Shell, SSH Configuration, Secure SSH Keys, Git Configuration, Workspace and Worktrees, and Developer Environment Integration within their supported scope |
+
+Profiles, configuration history, synchronization, advanced comparison and
+automation are possible later Pro extensions. Initial commercialization can
+proceed without them.
+
+**Commercial policy.** The preferred model is a one-time perpetual Pro license
+with no mandatory subscription. Indicative prices are USD 29 at introduction
+and USD 39 regularly. Final prices, device limits, upgrade policy and payment
+providers remain open. Macseed must work offline after activation. Voluntary
+donations remain an additional support channel.
+
+**Source and distribution rights.** The edition policy applies to official
+Macseed distributions. The repository remains public. Paid CI infrastructure is not planned at this stage. All rights already granted under its
+[MIT license](../LICENSE) continue to apply to published code, including independent
+builds, modification and redistribution under its terms. Official Pro distribution
+confers no exclusive rights to previously published functionality. Before
+implementation, an explicit commercial architecture decision must address any
+future proprietary components, repository structure, official distribution
+licensing and third-party license obligations.
+
+**Entitlements and saved environments.** Both editions share one Core, one Native
+application and the same production recovery implementations. A centralized
+capability and entitlement policy must govern edition-dependent operations.
+Preserve Bundle compatibility, user-data ownership, privacy, security,
+independent verification, safe publication, recovery and cancellation.
+Previously saved environments remain accessible for inspection across edition
+changes. Define which recovery operations remain available when entitlements
+change before introducing restrictions.
+
 <a id="4-native-desktop-presentation-direction--planned-not-implemented"></a>
 
 ## 4. Native Desktop presentation direction
@@ -152,9 +192,9 @@ statistics count qualified Hosts in place of their owning aggregate, consistentl
 across category, SSH parent and summary cards. Preview counts qualified Host outcomes
 the same way; execution/Result accounting stays aggregate. Independent future SSH
 requirements can use the same hierarchy with their own Core-qualified identities.
-Secure Check can resolve reference coverage only through complete same-operation path/pair correspondence
-with authenticated saved keys; byte equality proves neither key usability nor remote
-authentication. Legacy partial coverage stays visible. Empty groups are hidden and
+Configuration-only Check can qualify local public reference metadata. Authenticated
+Check binds selected saved keys to their intended paths in the same operation.
+Both leave private-key usability and remote authentication unassessed. Legacy partial coverage stays visible. Empty groups are hidden and
 numeric rails preserve actual counts; no matching records are invented.
 
 VS Code and Advanced are presentation groups, never new Core domains. Core GROUPS,
@@ -305,16 +345,19 @@ provenance nor Capture eligibility.
 
 ### SSH Configuration Completion
 
-Build on the [current literal Host profile contract](toolkit/CONFIGURATION.md#ssh-configuration)
-and preserve Secure Transfer and SSH Keys. Priorities for evaluation are common
-scalar directives, global defaults and `Host *`, literal profiles that omit
-`HostName`, bounded `Include` relationships and `ProxyJump`. Assess common
-forwarding and connection reuse settings where they solve a practical recovery need.
-Each supported subset must preserve OpenSSH ordering, precedence and dependencies,
-including settings inherited by selected hosts, as well as privacy and safe
-publication. Exact directive coverage remains a checkpoint decision. Arbitrary
-executable directives, complex conditionals, external providers and specialized
-key types require separate product decisions.
+The [literal Host profile contract](toolkit/CONFIGURATION.md#ssh-configuration)
+covers static preferences, applicable global defaults, optional `HostName`,
+bounded Include and single-hop ProxyJump. Selected Hosts can also recover
+loopback TCP forwarding and bounded connection multiplexing.
+Rebuild publishes declarations and qualified private directories.
+Check observes configuration and local prerequisites. Opening a future SSH session
+can start a listener, expose a local SOCKS proxy or reuse an authenticated master.
+Remote listening also depends on server policy. Active connections and socket
+contents stay outside Capture and Rebuild. Git transport requires its own
+qualification. See the [admitted forms and limits](toolkit/CONFIGURATION.md#forwarding-and-control-sockets).
+
+Unrestricted global policy remains deferred. SSH Keys and Secure Transfer keep
+independent consent. The [mixed Native recovery procedure](qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md) belongs to Final Qualification before Alpha / Early Access.
 
 ### Git Configuration Completion
 
@@ -342,10 +385,10 @@ and obtain missing real-Mac, Native and packaged evidence at their respective ga
 
 ## 7. Next action
 
-B6B.3 fzf and zoxide recovery is implemented. Full mixed Native recovery and guarded cleanup passed. Hosted qualification is the closing gate for planned Shell functional development.
-[Roadmap](../ROADMAP.md#current-practical-execution-order) owns the sequence through
-1.0. [TODO](../TODO.md#shell-functional-completion) tracks the open
-Shell work, including the separate hosted CI gates for B5 and B6A.
+Shell functional development closed with hosted CI #192. SSH v3–v5 implementation
+and audit are complete. Operator Native Capture and read-only Check are accepted.
+Hosted CI for the accumulated SSH patch is pending. [Roadmap](../ROADMAP.md#current-practical-execution-order)
+owns the remaining sequence and the comprehensive pre-Alpha Native gate.
 
 Fast CI / Full CI separation is deferred. Keep mandatory Full CI, its registered
 coverage and existing scheduling unchanged. Use focused regression, security and

@@ -1394,7 +1394,11 @@ case. Other permissions/ownership/link/metadata uncertainty blocks publication.
 Atomic exchange is not inode compare-and-swap: a last-gap concurrent writer is detected
 by inspecting the displaced predecessor. Both versions remain in an owned private
 `.macseed-shell-pending-*` directory on uncertainty; no rollback or deletion follows.
-Successful exchanges retain `.macseed-shell-predecessor-*` evidence. Pending evidence
+After a successful exchange and displaced-file verification, Core renames the
+pending directory to `.macseed-shell-predecessor-*` beside the target. It retains
+the original inode and observed copy. The directory token identifies the publication
+but carries no operation receipt or release decision. [Stage 3C](../../TODO.md#cancellation-recovery-and-runtime-reliability)
+owns the outstanding lifecycle work. Pending evidence
 blocks fresh writes until separately reconciled. Multi-file work is not transactional:
 a later failure retains completed changes and reports mutation/Verification honestly.
 No operation modifies real developer dotfiles during fixture validation.
@@ -2306,7 +2310,10 @@ unchanged. Fixtures: `bash scripts/test-workspace-bootstrap.sh --d3-only`.
 Application Restore clones the selected `CURRENT_BRANCH` with a two-hour absolute
 deadline. Increasing local Git receive/resolve/update counters and received bytes
 support a ten-minute no-progress limit within an incomplete reported phase; silent phases remain
-deadline-only. Ordinary CLI clone/checkout behavior is unchanged.
+deadline-only. Ordinary CLI retains its clone-then-checkout sequence. SSH clones
+in CLI and application Restore use the same inert configuration snapshot and
+per-command SSH options. An ordinary CLI clone on another transport disables
+SSH for that invocation so a Git URL rewrite cannot activate a saved SSH route.
 
 Clone requires durable private safety state before launch. It disables interactive
 prompts, credential helpers, hooks/templates, recursive submodules and shared SSH
@@ -2598,8 +2605,12 @@ transport admission is unchanged; this does not add file remotes to topology Bun
 
 The selected effective snapshot includes only explicitly approved corrections.
 Literal Host matching is case-sensitive; HostName is never reverse-mapped into an
-alias. No wildcard/Match/Include evaluation, certificate/provider expansion, default
-key discovery or remote authentication probe occurs. At most 32 distinct literal
+alias. Qualified literal profiles can carry the everyday preferences and inherited
+settings defined below. A shared default alone cannot qualify an unlisted clone
+destination. Live Include, ProxyJump (including `none`) and all v5 connection settings are outside clone
+qualification. A flattened Include-derived profile can qualify under the existing
+inert transport grammar. Complex patterns, Match, certificate/provider expansion and
+default key discovery remain outside this check. At most 32 distinct literal
 destinations are qualified, using the existing per-profile reference/location
 bounds and a 1 MiB budget for private dependency details; excess rows stay
 unqualified. Planned configuration must also fit the Clone Executor's unchanged
@@ -2785,22 +2796,40 @@ never removes keys or changes Capture semantics.
 ## SSH configuration
 
 `ssh/config.snapshot` is a `0600` versioned snapshot of canonical supported Host
-profiles. Discovery reads only `~/.ssh/config` as data and publishes atomically;
-read/parse failure preserves the previous snapshot. `Include`, `Match`, global
-settings and ambiguous Host patterns exclude the entire source. Each profile has
-one literal `Host` and required `HostName`. Duplicate aliases, including case
-collisions, are ambiguous. Unsupported directives, invalid values, duplicate
-scalar settings or missing `HostName` exclude their independent Host block.
-Configuration input is bounded to 1 MiB; syntax remains ASCII, while full-line
-comments may contain Unicode and are omitted from snapshots.
+profiles. Discovery reads `~/.ssh/config` and qualified Include files as data and publishes atomically;
+read/parse failure preserves the previous snapshot. Each selectable profile has
+one literal, unique Host alias. Case collisions, multi-pattern or negated Hosts,
+Host patterns other than a literal alias or `Host *`, unsupported Includes and `Match` exclude the source.
+An unsupported setting in an independent literal block excludes that Host.
+Unsupported shared settings prevent a trustworthy projection for every Host.
+The input and canonical projection are bounded to 1 MiB. Full-line comments may
+contain Unicode. Directives take unquoted ASCII arguments. Equals syntax and
+inline comments are excluded. In an Include graph the first applicable scalar
+wins across file boundaries. Standalone blocks reject duplicate historical
+scalars. The v5 scalars below use the first applicable value.
 
-Supported directives are `Host`, `HostName`, `User`, `Port`,
-`ServerAliveInterval`, `ServerAliveCountMax`, `TCPKeepAlive`, `ConnectTimeout`,
-`IdentityFile`, `IdentitiesOnly`, `AddKeysToAgent` and `UseKeychain`. The last three
-accept explicit `yes`/`no` only; agent lifetimes, `ask` and `confirm` are excluded.
-Existing numeric bounds are unchanged. Quoting, inline comments, equals syntax,
-wildcards, commands and other directives, including `AddressFamily` and
-`Compression`, remain outside this grammar.
+The original scalars are `HostName`, `User`, `Port`, `ServerAliveInterval`,
+`ServerAliveCountMax`, `TCPKeepAlive` and `ConnectTimeout`. The identity
+extension adds ordered `IdentityFile` and explicit yes/no `IdentitiesOnly`,
+`AddKeysToAgent` and `UseKeychain`. The everyday extension adds the following
+target-independent preferences.
+
+| Directive | Accepted values |
+|---|---|
+| `AddressFamily` | `any`, `inet`, `inet6` |
+| `Compression` | `yes`, `no` |
+| `ConnectionAttempts` | Decimal integers 1 through 10 |
+| `LogLevel` | `QUIET`, `FATAL`, `ERROR`, `INFO`, `VERBOSE`, case-insensitive |
+
+Discovery visits the preamble, literal and ordinary `Host *` blocks in source
+order. For each literal alias it retains the first applicable value of each
+scalar and the ordered list of applicable identities. An earlier global scalar
+therefore wins over a later per-Host setting. A missing `HostName` stays omitted,
+preserving OpenSSH's target-name fallback and lower-priority configuration.
+The snapshot materializes those declarations inside each literal Host. Selecting
+one or all saved Hosts publishes only their literal blocks. Unlisted hosts have
+no saved requirement. Shared rules without a literal Host have no selectable
+scope and are reported as unsupported.
 
 Up to 32 `IdentityFile` entries per profile retain their order and spelling.
 Accepted file references are `~/path` (portable relative to receiving HOME) and
@@ -2814,13 +2843,123 @@ authentication. Mixed `none`/file lists and repeated file references are exclude
 See [OpenSSH semantics](https://man.openbsd.org/ssh_config) and
 [Apple Keychain/agent options](https://developer.apple.com/library/archive/technotes/tn2449/_index.html).
 
-Snapshots using only the original grammar remain **v1**. Accepted extended
-directives produce **v2**. New Core reads both versions and rejects malformed,
-noncanonical or unknown versions, including extended directives labelled v1.
-Bundle remains `MBT-BUNDLE-1`; v2 SSH snapshots require the manifest capability
-`"ssh-configuration": 2`, validated against the actual snapshot. Older Core rejects
-that capability rather than silently ignoring new requirements. `secure.age v1`
-and accepted Stage 16H identity transfer are unchanged.
+Original profiles with explicit `HostName` retain **v1** or **v2** (identity
+directives). Shared defaults, omitted `HostName` or everyday preferences use
+**v3**. Qualified Include graphs and ProxyJump use **v4**. Forwarding and
+connection reuse settings use **v5**. Bundle V1 requires the matching
+`ssh-configuration` capability (2 through 5) and
+validates that exact version. A v1 snapshot has no required SSH feature. Reading
+and narrowing preserve historical grammar, operation gates and coverage.
+
+**Include.** Relative paths start at the user's `~/.ssh`, including when nested.
+The equivalent `~/.ssh/…` and literal absolute paths under that same directory
+qualify. Each operand names a regular `.conf` file or uses a final `*.conf`
+component. Components use ASCII letters, digits, dot, underscore and hyphen,
+start with a letter, digit, underscore or hyphen, and are at most 128 bytes.
+An empty glob in a qualified directory contributes no declarations. File order
+is lexical within a glob and left to right across operands. Preamble and `Host *`
+Includes may introduce literal Hosts. Includes inside a literal Host may supply
+options and nested option fragments. A new Host or Match inside such a fragment
+is unqualified. The caller's active context resumes after each included file.
+
+The observation admits up to four levels below the root, 32 file visits including
+the root, 64 operands in total, 16 per directive, eight path components and 1,024
+directory entries per listing. Input and expanded configuration each fit 1 MiB.
+Traversed entries require the current owner, safe modes, exact unambiguous
+spelling, supported ACLs and no links. Cycles, external paths, substitutions,
+other glob forms and missing literal files prevent graph recovery. A private
+digest binds root ancestry, file identities, metadata and content, and ordered
+expansion membership. Discovery rechecks the graph before publication. Capture
+rechecks it before packing and Restore binds the receiving graph to its plan.
+The portable payload contains selected effective profiles and private evidence.
+Restore publishes no fragment files, source comments or Include paths.
+
+**ProxyJump.** Accepted operands are `none` and `[user@]alias[:port]` for one
+exact, qualified literal Host in the observed roster. An alias starts with an
+ASCII letter or digit and uses letters, digits, dots, underscores or hyphens
+(160 bytes maximum). A user starts with a letter or underscore and uses the
+same set thereafter (64 bytes maximum). A port is 1–65535 without leading zeros.
+The jump Host may have no ProxyJump or explicitly use `none`. Capture excludes
+destinations with absent or unqualified dependencies, including cycles and chains.
+A narrowed destination retains only its jump Host's comparison digest. This
+binds effective scalar values and ordered identity references, without adding
+the jump Host to the selection or authorizing its keys. Restore may publish
+both selected Hosts together, add a selected missing jump for an otherwise
+matching destination, or use a matching existing jump Host. Missing and
+conflicting unselected dependencies block publication. Independent Check compares
+the dependency again. No workflow executes the saved proxy configuration.
+
+Restore can recognize matching profiles in a qualified target Include graph
+as a no-op under v4/v5 target inspection. It preserves any tree requiring additions
+or corrections. Atomic publication exchanges only the root file. An independent
+writer can change a fragment or glob membership between validation and exchange,
+and the retained predecessor covers only the root. On a
+qualified flat target the existing atomic publication also protects unrelated
+Hosts that reference a newly introduced jump alias. Complex matching, global-only
+policies, multi-hop routing and executable proxy commands remain outside recovery.
+
+### Forwarding and control sockets
+
+| Declaration | Qualified user configuration |
+|---|---|
+| `LocalForward`, `RemoteForward` | `[bind:]port destination:port` for static TCP. Listener ports are decimal 1024–65535. Explicit binds are `127.0.0.1`, `[::1]` and `localhost`. Destinations are ASCII DNS names, IPv4 or bracketed IPv6 with a fixed port 1–65535. |
+| `DynamicForward` | The same listener forms and port range for a local SOCKS proxy. |
+| `GatewayPorts` | Only `no`. An omitted local or dynamic bind requires this **explicit effective** value. An omitted remote bind preserves the client's default loopback request. Server policy determines the actual remote listener. |
+| `ExitOnForwardFailure`, `ClearAllForwardings` | `yes` or `no`. Preserve the supported underlying declarations even when clearing suppresses the listeners. |
+| `SessionType`, `RequestTTY` | `none` or `default` for session type, `no` or `auto` for TTY. |
+| `ControlMaster`, `ControlPath`, `ControlPersist` | Explicit `auto` or `no` with a qualified template. `ControlPath none` disables the path and can stand alone. Persistence may be omitted, `no`, or a positive decimal duration with optional `s`, `m` or `h`, up to 24 hours. Finite persistence requires `auto`. |
+
+Forwarding declarations accumulate in source order. Identical mappings coalesce.
+Local and dynamic rules share an ordered list, and remote rules have their own
+order. A Host may have up to 32 mappings. Ambiguous same-side port reuse, wildcard
+listeners, ephemeral or privileged listening ports, socket forwarding, remote SOCKS
+and substitutions are excluded. A merge checks inherited prefixes before appending
+a missing Host. Unsupported declarations retain the existing coverage or conflict
+diagnostic even if a clearing rule would hide their runtime effect.
+
+Active control templates start with `~/.ssh/` or `%d/.ssh/`, optionally include
+one literal private directory, and end with an optional ASCII prefix and `%C`.
+The directory starts with a letter and admits letters, digits, underscores and
+hyphens (32 characters maximum). The prefix allows the same characters and an
+interior or trailing dot (24 characters maximum, with a digit, underscore or
+hyphen also allowed initially). Capture admits up to 32 template spellings.
+An observation admits 16 control parents and 1,024 entries per directory.
+The original template spelling is saved. Static ownership, mode `0700`, ACL,
+link safety and exact directory spelling are checked. The expanded path reserves
+space for the 40-character hash, OpenSSH's temporary master name and the Darwin
+socket path terminator. A matching filename (including a temporary master name)
+blocks qualification regardless of its type or owner. Macseed inspects directory
+entries without opening those objects. Shared templates require provably distinct
+hostnames. `ControlMaster no` still permits reuse with an active path and receives
+the same checks. Indefinite persistence and other token combinations are excluded.
+An isolated `ControlMaster` or `ControlPersist` declaration without an effective
+qualified `ControlPath` is excluded.
+In particular, `%h-%p-%r` lacks the local-host and jump-route inputs of the
+qualified `%C` form, and its expanded length depends on endpoint text. Macseed
+preserves the native template and never evaluates an imported config to find a socket.
+
+Capture binds qualified source control directories and graph evidence. Restore
+binds target directory identities to Prepare and rechecks them at publication.
+When creating an absent configuration, it can create `.ssh` and an explicitly
+required `cm`, `controlmasters` or `sockets` child with mode `0700` under the
+same no-clobber publication marker. Other parents, and all subdirectories for
+existing-file merges, must already qualify. A planned parent that overlaps a
+selected identity reference blocks publication. A declared identity also reserves
+its filename when the key is absent. A control parent or possible socket name
+that overlaps a declared key path disqualifies the control profile. For a joint
+Native Rebuild, authenticated comparison and the importer independently check
+the selected key destinations against the effective snapshot's control paths
+before key creation. A disjoint custom destination can qualify under the
+existing destination rules. A pending publication retains evidence
+for manual review. Repeat recovery preserves both config and directory identities.
+
+Check verifies declarations and local prerequisites. Port availability, tunnel
+delivery, server-side listening policy, authentication and master health require
+an actual SSH session and remain unassessed. Capture, Preview, Rebuild and Check
+never establish that session, activate a tunnel or manage a control socket.
+The [OpenSSH reference](https://man.openbsd.org/ssh_config) defines runtime behavior.
+
+### Selecting Host profiles
 
 Capture and Rebuild support selecting complete Host profiles through the existing
 item-selection API. Capture enumerates only its validated Discovery snapshot;
@@ -2831,8 +2970,8 @@ publication. There are no per-directive controls or new live-file reads for sele
 
 Intentional deselection does not increase `excluded-profiles` or turn a complete
 source into partial coverage. Existing partial/unsupported coverage is retained.
-The original snapshot version is retained even when a v2 subset contains only v1
-directives, so selection cannot bypass the v2 mutation gate. Bundle v1 and the
+Narrowing retains the original snapshot version even when all remaining
+directives fit an older grammar. Bundle v1 and the
 whole-category Blueprint flag are unchanged; the filtered snapshot is the saved
 and published SSH scope. Check compares that saved scope, not omitted profiles.
 
@@ -2848,11 +2987,14 @@ even when every comparable selected profile matches.
 File conformity and permission to Apply are separate. Legacy v1 creation on
 confirmed absence retains its no-clobber publication and byte/metadata verification
 (`~/.ssh` `0700`, `config` `0600`). Existing fully supported configurations can
-receive **only missing literal Host profiles from a complete qualified v1/v2 source**. Matching
+receive **only missing literal Host profiles from a complete qualified source**. Matching
 selected profiles are no-op, including differences in scalar order, comments and
 formatting. Different settings for an existing Host, case-only alias differences,
-duplicate aliases, any unsupported target block, Include/Match, wildcards and
-global settings block automatic additions. Partial sources cannot merge into an
+duplicate aliases and any unsupported target block prevent additions. For v3,
+the planner also projects target defaults. It omits scalars and an ordered
+identity prefix already supplied by those defaults and refuses an addition if
+the target would change the selected effective settings. Legacy snapshots retain
+their previous target grammar. Partial sources cannot merge into an
 existing file; their excluded coverage remains unresolved.
 
 The candidate retains the entire original file as an unchanged byte prefix,
@@ -2871,9 +3013,11 @@ except root-owned sticky directories. Ancestor ACLs must be deny-only; target an
 `.ssh` ACLs and nonzero file flags are outside the mutation contract. Ownership,
 group and permissions are retained. Extended attributes are bounded (32 entries,
 32 KiB each, 8 KiB total names), copied using native file descriptors and checked
-for equality; inability to inspect or preserve metadata blocks publication.
+for equality. Preview checks whether the publisher can retain the original group.
+Creation requires a writable parent and, for v2–v5, exclusive rename on the
+target volume.
 
-Publication requires Darwin volume support for atomic `RENAME_SWAP` and exclusive
+Existing-file publication requires Darwin volume support for atomic `RENAME_SWAP` and exclusive
 rename; there is no overwrite-rename or concatenation fallback. A new private
 sibling directory `.macseed-ssh-pending-<id>` holds `observed` (the inspected
 predecessor copy) and `swap` (the validated candidate). Files are flushed with
@@ -2905,7 +3049,7 @@ its own fresh checks. CLI and Desktop use the same consumer. Verification can
 confirm the selected profiles while leaving unrelated supported profiles intact;
 neither merge success nor conformity proves connectivity or authentication.
 
-**Configuration independence:** v2 creation, missing-Host merge and no-op preserve
+**Configuration independence:** v2/v3 creation, missing-Host merge and no-op preserve
 original IdentityFile references even when keys are missing, unverified or unsafe
 to inspect. These are advisory findings, not permission to read unsafe files or
 proof that connections work. Configuration and publication safeguards remain strict.
@@ -2945,7 +3089,7 @@ policy. Detail grants no permission: Execute recomputes the existing selection,
 snapshot, dependencies and target binding. Result retains aggregate verification.
 The current `config` owner is not a permanent limit on SSH Configuration requirements;
 future qualified requirements can retain independent identities and evidence in the
-existing hierarchy. This does not enable Include, Match, external sources or new directives.
+existing hierarchy. Match and external sources remain outside qualified coverage.
 The [Protocol contract](../core/APPLICATION-INTERFACE.md#ssh-host-presentation-evidence)
 owns metadata validation and privacy.
 
@@ -2999,6 +3143,14 @@ reference. Unapproved absolute references remain unresolved. Evidence is operati
 local and rechecked against current local bytes; no password or authenticated
 identity cache is retained. See the [Core projection](../core/APPLICATION-INTERFACE.md#ssh-identity-dependency-assessment).
 
+For Bundle Check with SSH Configuration selected and no encrypted key component,
+each matching Host counts once. An explicit portable key reference requires a safe,
+stable local pair. For a passphrase-protected OpenSSH key, Check can compare the
+public fingerprint and type in the key envelope with its adjacent public file
+without unlocking it. This establishes reference coverage only. A missing, unsafe,
+unsupported or mismatched pair retains its category diagnostic. Key comparison,
+import and Git retain their independent evidence requirements.
+
 ### Explicit IdentityFile resolution and v2 Restore
 
 `modules/ssh/restore_resolution.py` consumes the same ordered snapshot and dependency
@@ -3043,7 +3195,7 @@ uses exclusive Darwin rename, then verifies bytes/identity/permissions and remov
 the empty marker. Any uncertain mutation retains artifacts for manual inspection;
 there is no overwrite fallback or automatic rollback. Partial sources may create or
 match supported profiles while retaining unresolved coverage, but cannot merge.
-Include/Match/wildcard/unsupported targets, unsafe ancestors, case collisions,
+Targets outside the selected version's grammar, unsafe ancestors, case collisions,
 symlinks and ownership/ACL/mode problems in the configuration target stay blocked.
 Unqualified approved replacements also stay blocked; unchanged key references are
 advisory. Dependency observations remain freshness-bound, including advisory ones.
