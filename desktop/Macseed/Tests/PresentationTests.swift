@@ -7600,6 +7600,7 @@ private struct CaptureRefinementHost: View {
         }
         let checked = try presentation(payload)
         precondition(ComparisonSummaryOutcome.needsAttention.count(checked) == 3)
+        precondition(ComparisonSummaryOutcome.needsAttention.symbol == "exclamationmark.triangle")
         precondition(!EnvironmentComparisonDomain.showsAggregateStatus(checked.categories[0], children: EnvironmentComparisonDomain.shellChildren(checked.categories[0]), expanded: true))
         let children = EnvironmentComparisonDomain.shellChildren(checked.categories[0])
         precondition(children.map(\.title) == ["Aliases & Functions", "Scripts"])

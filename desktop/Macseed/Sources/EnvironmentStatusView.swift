@@ -541,7 +541,7 @@ enum ComparisonOutcome: String, CaseIterable, Identifiable {
         EnvironmentComparisonPalette.color(for: status)
     }
     var symbol: String {
-        switch self { case .match: "checkmark.circle.fill"; case .different: "exclamationmark.triangle.fill"; case .missing: "xmark.circle.fill"; case .notApplicable: "minus.circle.fill"; case .needsAttention: "questionmark.circle.fill" }
+        switch self { case .match: "checkmark.circle.fill"; case .different: "exclamationmark.triangle.fill"; case .missing: "xmark.circle.fill"; case .notApplicable: "minus.circle.fill"; case .needsAttention: DisplayStatus.attention.symbol }
     }
     func count(_ result: EnvironmentStatusPresentation) -> Int {
         switch self {
