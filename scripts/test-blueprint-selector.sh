@@ -499,7 +499,8 @@ else
 fi
 
 if grep -q -- '--blueprint)' "$PROJECT_ROOT/bootstrap.sh" &&
-   "$PROJECT_ROOT/bootstrap.sh" --help | grep -q -- '--blueprint'; then
+   help_output="$("$PROJECT_ROOT/bootstrap.sh" --help)" &&
+   [[ "$help_output" == *--blueprint* ]]; then
     pass "CLI recognizes and documents --blueprint"
 else
     fail "CLI --blueprint integration missing"
