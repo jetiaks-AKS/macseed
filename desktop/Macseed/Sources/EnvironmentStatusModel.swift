@@ -75,7 +75,6 @@ struct EnvironmentStatusPresentation {
     let secureCoverage: String?
     let secureRequiresRetry: Bool
     let attentionCount: Int?
-    let attentionBreakdown: String?
     let technicalFacts: [String: [ComparisonTechnicalFact]]
     let coverageHelp: [String: String]
 
@@ -552,17 +551,7 @@ struct EnvironmentStatusPresentation {
         let countedAttention = attentionIDs.count + sshHostAttentionDelta + secureAttention
         attentionCount = !needsAttention ? 0 : (!incompleteRepositoryEvidence && !(protectedScope && savedIDs == nil) && attentionIDs.count + secureAttention > 0
             && independentDiagnostics.allSatisfy { attentionIDs.contains($0.recordID) } ? countedAttention : nil)
-        let unresolved = Dictionary(grouping: coverageRecords.filter { $0.disposition == "unresolved" }, by: \.domain)
-        let coverageIDs = Set(unresolved.values.flatMap { $0 }.map(\.recordID))
-        let unverifiedCount = attentionIDs.subtracting(coverageIDs).count + sshHostAttentionDelta + secureAttention
-        var breakdown: [String] = []
-        if unverifiedCount > 0 { breakdown.append("\(unverifiedCount) unverified requirement\(unverifiedCount == 1 ? "" : "s")") }
-        for domain in unresolved.keys.sorted() {
-            let count = Set(unresolved[domain]!.map(\.recordID)).count
-            let label = domain == "shell-zsh" ? "Shell" : CaptureCategory.title(for: domain)
-            breakdown.append("\(count) incomplete \(label) coverage")
-        }
-        attentionBreakdown = attentionCount != nil && !breakdown.isEmpty ? breakdown.joined(separator: " · ") : nil
+        let coverageIDs = Set(coverageRecords.filter { $0.disposition == "unresolved" }.map(\.recordID))
         if needsAttention {
             headline = uncheckedScope ? "Check Incomplete" : "Needs Attention"
             let partialIDs = Set(coverageRecords.filter { $0.sourceStatus == "partial" }.map(\.recordID))

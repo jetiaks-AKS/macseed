@@ -282,7 +282,6 @@ private struct StatusAnchorFrames: PreferenceKey {
             "repository_labels": Dictionary(uniqueKeysWithValues: names.map { ($0, $0) })]
         let visual = try presentation(visualPayload)
         precondition(EnvironmentComparisonView.summaryOutcomes(visual).count == 4 && visual.attentionCount == 4)
-        precondition(ComparisonOutcome.needsAttention.explanation == "Unsupported or incomplete checks")
         precondition(ComparisonOutcome.different.tint != ComparisonOutcome.needsAttention.tint)
         precondition(ComparisonOutcome.different.tint == EnvironmentComparisonPalette.color(for: .different))
         for status in [DisplayStatus.unsupported, .unverified, .unresolved, .attention] {
@@ -364,7 +363,7 @@ private struct StatusAnchorFrames: PreferenceKey {
             }
             try snapshot(EnvironmentComparisonMetricsLayout {
                 ForEach(ComparisonSummaryOutcome.allCases) {
-                    ComparisonMetricCard(outcome: $0, count: $0.count(visual), explanation: $0.explanation(visual))
+                    ComparisonMetricCard(outcome: $0, count: $0.count(visual))
                 }
             }, "metrics-dark", width, scheme: .dark)
             for (name, scenario) in repositoryScenarios {
@@ -386,8 +385,7 @@ private struct StatusAnchorFrames: PreferenceKey {
             for count in 1...ComparisonSummaryOutcome.allCases.count {
                 try snapshot(EnvironmentComparisonMetricsLayout {
                     ForEach(Array(ComparisonSummaryOutcome.allCases.prefix(count))) { outcome in
-                        ComparisonMetricCard(outcome: outcome, count: outcome == .needsAttention ? nil : outcome.count(visual),
-                            explanation: outcome.explanation(visual))
+                        ComparisonMetricCard(outcome: outcome, count: outcome == .needsAttention ? nil : outcome.count(visual))
                     }
                 }, "metrics-\(count)", width)
             }
@@ -507,17 +505,18 @@ private struct StatusAnchorFrames: PreferenceKey {
                let value = object.perform(selector)?.takeUnretainedValue() as? String { values.append(value) }
             return values + (node.accessibilityChildren?() ?? []).flatMap { text($0 as AnyObject, depth: depth + 1) }
         }
-        if let count = result.counts["matching"], count > 0 {
-            func matchCard(_ node: AnyObject, depth: Int = 0) -> Bool {
+        for outcome in EnvironmentComparisonView.summaryOutcomes(result) {
+            guard let count = outcome.count(result) else { continue }
+            func hasCard(_ node: AnyObject, depth: Int = 0) -> Bool {
                 guard depth < 40 else { return false }
-                if node.accessibilityLabel?() == "Match", let object = node as? NSObject {
+                if node.accessibilityLabel?() == outcome.title, let object = node as? NSObject {
                     let value = NSSelectorFromString("accessibilityValue")
                     if object.responds(to: value),
                        object.perform(value)?.takeUnretainedValue() as? String == String(count) { return true }
                 }
-                return (node.accessibilityChildren?() ?? []).contains { matchCard($0 as AnyObject, depth: depth + 1) }
+                return (node.accessibilityChildren?() ?? []).contains { hasCard($0 as AnyObject, depth: depth + 1) }
             }
-            precondition(matchCard(host), "Match must retain its accessible label and numeric value")
+            precondition(hasCard(host), "A Check summary card must expose its exact status and numeric value")
         }
         return text(host).joined(separator: "\n")
     }
@@ -573,7 +572,7 @@ private struct StatusAnchorFrames: PreferenceKey {
         let coverage = try presentation(scope)
         precondition(coverage.message.isEmpty && coverage.needsAttention && coverage.attentionCount == 1 && coverage.counts["matching"] == 1)
         let scopeText = try await expandedCheckText(coverage)
-        precondition(scopeText.contains("incomplete Shell coverage") && !scopeText.contains("Some requirements could not be verified"), scopeText)
+        precondition(!scopeText.contains("incomplete Shell coverage") && scopeText.contains("Needs Attention") && !scopeText.contains("Some requirements could not be verified"), scopeText)
         var host = row(0, "differing", reason: "confirmed_mismatch")
         host["domain"] = "ssh-configuration"
         host["item_id"] = "config"

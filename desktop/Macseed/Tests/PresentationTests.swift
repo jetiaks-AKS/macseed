@@ -4129,7 +4129,6 @@ private struct CaptureRefinementHost: View {
         precondition(statusIDs == Set(["macos-settings"] + children.map(\.id)))
         precondition(result.categories.flatMap(\.items).filter { $0.status == .different }.count == 6)
         precondition(result.categories.flatMap(\.items).filter { $0.status == .missing }.count == 6)
-        precondition(ComparisonSummaryOutcome.differences.explanation(result) == "6 Different · 6 Missing")
         precondition(ComparisonSummaryOutcome.differences.count(result) == 12)
         let selectable = TaskDomainList(domains: domains, selectionStates: ["vscode-extensions": .all], selectDomain: { id, included in
             selectionCalls += 1
@@ -7014,7 +7013,7 @@ private struct CaptureRefinementHost: View {
         precondition(checked.categories.count == 1 && checked.categories[0].items.map(\.title) == ["private-zebra", "alpha", "production"])
         precondition(checked.categories[0].items.map(\.status) == [.matching, .missing, .different])
         checkCounts(checked, match: 1, missing: 1, different: 1)
-        precondition(ComparisonSummaryOutcome.differences.explanation(checked) == "1 Different · 1 Missing")
+        precondition(ComparisonSummaryOutcome.differences.count(checked) == 2)
         precondition(checked.categoryCount(.different, category: checked.categories[0]) == 1)
         precondition(checked.categoryCount(.match, category: checked.categories[0]) == 1)
         for (states, kind) in [(["matching"], "matching"), (["matching", "matching", "matching"], "matching"), (["missing"], "missing"), (["unsupported", "unsupported", "unsupported"], "unverified"), (["unverified", "unverified", "unverified"], "unverified")] {
@@ -7600,8 +7599,7 @@ private struct CaptureRefinementHost: View {
             try EnvironmentStatusPresentation(JSONDecoder().decode(CoreComparisonResult.self, from: data(value)))
         }
         let checked = try presentation(payload)
-        precondition(checked.attentionCount == 3 && checked.attentionBreakdown == "2 unverified requirements · 1 incomplete Shell coverage")
-        precondition(ComparisonSummaryOutcome.needsAttention.explanation(checked) == checked.attentionBreakdown)
+        precondition(ComparisonSummaryOutcome.needsAttention.count(checked) == 3)
         precondition(!EnvironmentComparisonDomain.showsAggregateStatus(checked.categories[0], children: EnvironmentComparisonDomain.shellChildren(checked.categories[0]), expanded: true))
         let children = EnvironmentComparisonDomain.shellChildren(checked.categories[0])
         precondition(children.map(\.title) == ["Aliases & Functions", "Scripts"])
@@ -7627,12 +7625,12 @@ private struct CaptureRefinementHost: View {
         var other = payload, records = payload["records"] as! Object
         records["coverage_records"] = [["record_id": "c:scope", "domain": "homebrew-packages", "item_id": "scope", "disposition": "unresolved", "source_status": "partial"]]
         other["records"] = records
-        precondition(try! presentation(other).attentionBreakdown == "2 unverified requirements · 1 incomplete Homebrew Packages coverage")
+        precondition(try! presentation(other).attentionCount == 3)
         var diagnostic = payload
         records = payload["records"] as! Object
         records["diagnostics"] = (records["diagnostics"] as! [Object]) + [["record_id": "independent", "code": "observation_failed", "severity": "warning", "phase": "observation"]]
         diagnostic["records"] = records
-        precondition(try! presentation(diagnostic).attentionBreakdown == nil, "Uncounted diagnostics must not receive an invented numeric breakdown")
+        precondition(try! presentation(diagnostic).attentionCount == nil, "Uncounted diagnostics must not receive an invented numeric breakdown")
 
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-consistency-native-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("modules/core/application-interface"), withIntermediateDirectories: true)
@@ -8625,7 +8623,7 @@ private struct CaptureRefinementHost: View {
         precondition(statusView.contains("EnvironmentComparisonMetricsLayout {"))
         precondition(!statusView.contains("Additional applications") && !statusView.contains("additionalExpanded"))
         precondition(statusView.contains("tint: outcome.tint"))
-        precondition(statusView.contains("Unsupported or incomplete checks"))
+        precondition(!statusView.contains("explanation: outcome.") && !statusView.contains("attentionBreakdown"))
         precondition(statusView.contains("enum EnvironmentComparisonPalette"))
         precondition(statusView.contains("EnvironmentComparisonPalette.color(for: status)"))
         precondition(!statusView.contains("summaryTint"))

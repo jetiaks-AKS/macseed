@@ -176,7 +176,7 @@ struct EnvironmentComparisonView: View {
         VStack(alignment: .leading, spacing: pinnedList ? 12 : 20) {
             EnvironmentComparisonMetricsLayout {
                 ForEach(Self.summaryOutcomes(result)) { outcome in
-                    ComparisonMetricCard(outcome: outcome, count: outcome.count(result), explanation: outcome.explanation(result))
+                    ComparisonMetricCard(outcome: outcome, count: outcome.count(result))
                 }
             }
             if !result.message.isEmpty && (result.needsAttention || result.counts["extra", default: 0] > 0 || result.counts["unverified", default: 0] > 0 || result.counts["unresolved", default: 0] > 0) {
@@ -543,9 +543,6 @@ enum ComparisonOutcome: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self { case .match: "checkmark.circle.fill"; case .different: "exclamationmark.triangle.fill"; case .missing: "xmark.circle.fill"; case .notApplicable: "minus.circle.fill"; case .needsAttention: "questionmark.circle.fill" }
     }
-    var explanation: String {
-        switch self { case .match: ""; case .different: "Checks differ"; case .missing: "Not found on this Mac"; case .notApplicable: "No requirement in selected scope"; case .needsAttention: "Unsupported or incomplete checks" }
-    }
     func count(_ result: EnvironmentStatusPresentation) -> Int {
         switch self {
         case .match: result.counts["matching"] ?? 0
@@ -579,24 +576,14 @@ enum ComparisonSummaryOutcome: String, CaseIterable, Identifiable {
         default: outcome.count(result)
         }
     }
-    func explanation(_ result: EnvironmentStatusPresentation) -> String {
-        if self == .needsAttention, let breakdown = result.attentionBreakdown { return breakdown }
-        guard self == .differences else { return outcome.explanation }
-        return [ComparisonOutcome.different, .missing].compactMap { kind in
-            let count = kind.count(result)
-            return count > 0 ? "\(count) \(kind.title)" : nil
-        }.joined(separator: " · ")
-    }
 }
 
 struct ComparisonMetricCard: View {
     let outcome: ComparisonSummaryOutcome
     let count: Int?
-    let explanation: String
     var body: some View {
         WorkspaceMetricCard(title: outcome.title, value: count.map(String.init), symbol: outcome.symbol,
-            tint: outcome.tint, explanation: explanation.isEmpty ? nil : explanation)
-            .accessibilityLabel(outcome.title + (explanation.isEmpty ? "" : ". " + explanation))
+            tint: outcome.tint)
             .accessibilityAddTraits(.isStaticText)
     }
 }
