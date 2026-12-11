@@ -4650,9 +4650,14 @@ class TopologyPreviewTests(unittest.TestCase):
         folder = next(row for row in plan['plan'] if row['item_id'] == self.paths[0])
         self.assertEqual((folder['action'], folder['disposition'], folder['reason']),
                          ('none', 'planned', 'workspace_checkout_destination'))
-        # Isolating the host must not suppress unsafe configuration explicitly
-        # present in the fixture's own HOME.
-        (self.home / '.gitconfig').write_text('[filter "lfs"]\nprocess = git-lfs filter-process\nrequired = true\n')
+        config = self.home / '.gitconfig'
+        config.write_text('[filter "lfs"]\nprocess = git-lfs filter-process\nrequired = true\n')
+        admitted = self.preview()
+        row = self.git_rows(admitted)[0]
+        self.assertEqual((row['action'], row['disposition'], row['reason']), ('clone', 'planned', None))
+        self.assertTrue(admitted['readiness']['ready'])
+        # Keep the LFS name and change only the executable. Admission must check the value.
+        config.write_text('[filter "lfs"]\nprocess = unqualified-filter filter-process\nrequired = true\n')
         blocked = self.preview()
         row = self.git_rows(blocked)[0]
         self.assertEqual((row['action'], row['disposition'], row['reason']),

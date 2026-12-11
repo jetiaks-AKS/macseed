@@ -268,11 +268,15 @@ Keep tests synchronized for every implementation change. Test execution follows
 [risk-based local validation](CONTRIBUTING.md#risk-based-local-validation), not a
 mandatory full-suite cycle after every correction or checkpoint.
 
-- **Before changing production code:** identify tests dependent on the affected
-  behavior, API, UI strings, state, file structure and contracts. Search existing
-  tests for the relevant symbols, strings and source references.
-- **During implementation:** update obsolete expectations in the same checkpoint
-  as the production change; never defer synchronization until CI fails. Prefer
+- **Before changing production code:** identify affected contracts, including
+  function signatures, command arguments, environment variables, capabilities,
+  expected behavior, UI strings, state and file structure. Search the entire test
+  inventory for consumers of those contracts. Trace indirect callers, shared
+  fixtures, mock executables and tests that extract production functions.
+- **During implementation:** review existing positive and negative expectations
+  for each affected contract. Synchronize obsolete fixtures and assertions in
+  the same checkpoint as the production change. Preserve valid rejection cases
+  when a newly supported input becomes a positive case. Prefer
   behavioral and semantic assertions over fragile source-text matching for
   non-contractual UI presentation.
 - **For incremental changes:** choose focused cases for the changed behavior and
@@ -319,9 +323,15 @@ mandatory full-suite cycle after every correction or checkpoint.
 - **When a test fails:** determine whether it exposes a real product defect or an
   obsolete assertion before changing code. Never delete, disable, skip or weaken
   valid safety tests merely to obtain PASS.
-- **At handoff:** distinguish new PASS, reused prior PASS, FAIL/ERROR, SKIP and
-  NOT RUN. Name unexecuted relevant suites, explain the scope decision and disclose
-  unresolved gaps. Never claim a run that did not occur or infer hosted/visual/
+- **Before declaring the checkpoint complete and before publication:** check the
+  final diff against the affected tests and fixtures. Follow up on changes added
+  during implementation with the same inventory search and focused validation.
+  Running complete local suites cannot substitute for this impact check.
+- **At handoff:** map each changed contract to its affected existing tests,
+  required corrections and focused validation result. Distinguish new PASS,
+  reused prior PASS, FAIL/ERROR, SKIP and NOT RUN. Explain why relevant cases
+  and suites were left unexecuted and disclose unresolved gaps.
+  Never claim a run that did not occur or infer hosted/visual/
   real-Mac qualification from local evidence.
 
 Documentation-only changes retain the lightweight validation rules above.

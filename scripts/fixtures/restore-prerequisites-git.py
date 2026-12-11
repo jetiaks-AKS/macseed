@@ -60,13 +60,16 @@ def clone_command():
     if any(key in os.environ for key in ("GIT_EXEC_PATH", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
                                          "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GIT_DIR", "GIT_WORK_TREE")):
         reject()
-    options = ("BatchMode=yes", "StrictHostKeyChecking=yes", "AddKeysToAgent=no", "UpdateHostKeys=no",
+    options = ("BatchMode=yes", "StrictHostKeyChecking=yes", "CanonicalizeHostname=no", "AddKeysToAgent=no", "UpdateHostKeys=no",
                "CheckHostIP=no", "ControlMaster=no", "ControlPath=none", "ControlPersist=no",
                "ProxyCommand=none", "ProxyJump=none", "PermitLocalCommand=no", "ClearAllForwardings=yes",
                "ForwardAgent=no")
     ssh = shlex.split(os.environ.get("GIT_SSH_COMMAND", ""))
-    if (len(ssh) < 3 or ssh[:2] != ["ssh", "-F"]
+    if (len(ssh) < 3 or ssh[:2] != ["/usr/bin/ssh", "-F"]
             or ssh[3:] != [arg for option in options for arg in ("-o", option)]
+            or os.environ.get("GIT_CONFIG_GLOBAL") != "/dev/null"
+            or os.environ.get("GIT_CONFIG_SYSTEM") != "/dev/null"
+            or os.environ.get("GIT_CONFIG_NOSYSTEM") != "1"
             or os.environ.get("GIT_TERMINAL_PROMPT") != "0"
             or os.environ.get("GIT_ATTR_NOSYSTEM") != "1" or os.environ.get("GIT_PAGER") != "cat"
             or os.environ.get("GIT_EDITOR") != "/usr/bin/false" or os.environ.get("GIT_SEQUENCE_EDITOR") != "/usr/bin/false"
@@ -97,10 +100,12 @@ def clone_command():
     return ["-c", f"url.{origin.as_uri()}.insteadOf={remote}", *args]
 
 
+env = dict(HOME=str(home), PATH="/usr/bin:/bin", XDG_CONFIG_HOME=str(home / ".config"),
+           GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
+           GIT_SSH_COMMAND="/usr/bin/false", LC_ALL="C")
 if "clone" in args:
     args = clone_command()
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
 elif not local_command():
     reject()
-os.execve("/usr/bin/git", ["git", *args], dict(HOME=str(home), PATH="/usr/bin:/bin",
-          XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
-          GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="/usr/bin/false", LC_ALL="C"))
+os.execve("/usr/bin/git", ["git", *args], env)
