@@ -5695,18 +5695,34 @@ private struct CaptureRefinementHost: View {
         print("PASS: Variables & PATH selection summaries and emphasis")
     }
 
+    @MainActor static func scriptPathHoverChecks() async throws {
+        let hover = ScriptPathHover(), cancelled = ScriptPathHover()
+        let clock = ContinuousClock()
+        var visibleAt: ContinuousClock.Instant?
+        var cancelledAppeared = false
+        let observation = hover.$visible.sink { if $0 { visibleAt = clock.now } }
+        let cancellation = cancelled.$visible.sink { if $0 { cancelledAppeared = true } }
+        defer { observation.cancel(); cancellation.cancel() }
+        cancelled.setHovered(true)
+        cancelled.setHovered(false)
+        let start = clock.now
+        hover.setHovered(true)
+        precondition(!hover.visible)
+        let deadline = start.advanced(by: .seconds(5))
+        while !hover.visible && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(hover.visible && visibleAt.map { $0 <= deadline } == true, "Script path hover must eventually appear")
+        precondition(visibleAt! >= start.advanced(by: .milliseconds(200)), "Script paths respect the hover delay")
+        hover.setHovered(false)
+        precondition(!hover.visible)
+        precondition(!cancelled.visible && !cancelledAppeared, "Leaving the chip cancels pending help through a full hover delay")
+    }
+
     @MainActor static func shellUIStatusChecks() async throws {
         environmentSelectionSummaryChecks()
         _ = NSApplication.shared
-        let hover = ScriptPathHover()
-        hover.setHovered(true)
-        precondition(!hover.visible)
-        try await Task.sleep(for: .milliseconds(260))
-        precondition(hover.visible, "Script paths appear locally after the 200 ms delay")
-        hover.setHovered(false); precondition(!hover.visible)
-        hover.setHovered(true); hover.setHovered(false)
-        try await Task.sleep(for: .milliseconds(260))
-        precondition(!hover.visible, "Leaving or dismantling the chip cancels pending help")
+        try await scriptPathHoverChecks()
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
