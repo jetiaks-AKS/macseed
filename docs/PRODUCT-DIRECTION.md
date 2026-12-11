@@ -431,7 +431,10 @@ affect recovery of a selected requirement. For SSH-dependent Git recovery, build
 on the [existing clone dependencies](toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
 and qualify readiness for the effective endpoint. Preserve explicit selection,
 dependency order and the distinction between saved configuration, local identity
-evidence and successful remote authentication. Retain accepted functional evidence
+evidence and successful remote authentication. An effective global or system
+Git LFS filter currently blocks an otherwise eligible Workspace clone at Preview
+and execution. Qualifying such installations belongs to this integration checkpoint.
+Retain accepted functional evidence
 and obtain missing real-Mac, Native and packaged evidence at their respective gates.
 
 ## 7. Next action

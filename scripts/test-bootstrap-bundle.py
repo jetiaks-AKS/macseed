@@ -2496,7 +2496,9 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
             path = binaries / name
             path.write_text('#!/bin/bash\n' + body + '\n')
             path.chmod(0o700)
-        env = dict(os.environ, HOME=str(self.home), SHELL='/bin/zsh', BLUEPRINT_GENERATED_DIR=str(self.stage / 'generated'),
+        env = {k:v for k,v in os.environ.items() if not k.startswith('GIT_CONFIG')}
+        env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home/'.config'), GIT_CONFIG_NOSYSTEM='1',
+                   SHELL='/bin/zsh', BLUEPRINT_GENERATED_DIR=str(self.stage / 'generated'),
                    BLUEPRINT_FILE=str(self.stage / 'blueprint.conf'), VERBOSE='false',
                    PATH=str(binaries) + os.pathsep + os.environ['PATH'], GIT_OPTIONAL_LOCKS='0',
                    TEST_MUTATIONS=str(self.root / 'mutations'))
@@ -2563,6 +2565,16 @@ bootstrap_workspace || exit $?
         preview = subprocess.run(['./bootstrap.sh', '--dry-run'], cwd=project, env=env, capture_output=True)
         self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
         self.assertIn(b'Would clone repository:', preview.stdout)
+        self.assertEqual(bundle.fingerprint(self.home), before)
+        self.assertFalse((self.root / 'mutations').exists())
+
+        # A system filter makes the same otherwise ordinary clone ineligible.
+        system = self.root / 'git-system.conf'
+        system.write_text('[filter "lfs"]\n process = git-lfs filter-process\n')
+        blocked = subprocess.run(['./bootstrap.sh', '--dry-run'], cwd=project, capture_output=True,
+                                 env=dict(env, GIT_CONFIG_NOSYSTEM='0', GIT_CONFIG_SYSTEM=str(system)))
+        self.assertEqual(blocked.returncode, 1)
+        self.assertNotIn(b'Would clone repository:', blocked.stdout)
         self.assertEqual(bundle.fingerprint(self.home), before)
         self.assertFalse((self.root / 'mutations').exists())
 
