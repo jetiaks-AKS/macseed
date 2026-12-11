@@ -117,6 +117,10 @@ class ProviderUnavailable(ValueError):
     pass
 
 
+class XcodeMetadataOwnerMismatch(ProviderUnavailable):
+    """The selected Xcode's Info.plist is not root-owned."""
+
+
 @functools.lru_cache(maxsize=1)
 def provider_files():
     spec = importlib.util.spec_from_file_location('git_provider_files', Path(__file__).resolve().parents[2] / 'shell/providers.py')
@@ -164,8 +168,11 @@ def apple_developer_tool(name, original, real, evidence):
         if developer != CLT:
             info = developer.parent / 'Info.plist'
             st = info.lstat()
+            if st.st_uid != 0:
+                # The canonical runner records exception types without paths or values.
+                raise XcodeMetadataOwnerMismatch('Xcode metadata is not root-owned')
             metadata = plistlib.loads(provider_files()._bytes(info, evidence, 262144))
-            if (st.st_uid != 0 or st.st_mode & 0o022 or not isinstance(metadata, dict) or
+            if (st.st_mode & 0o022 or not isinstance(metadata, dict) or
                     metadata.get('CFBundleIdentifier') != 'com.apple.dt.Xcode'):
                 raise ProviderUnavailable('unqualified Xcode installation')
         shim = name == 'opendiff' and original == real == Path('/usr/bin/opendiff')
@@ -186,6 +193,8 @@ def apple_developer_tool(name, original, real, evidence):
         files = provider_files()
         st = files._checked(target, evidence, executable=True)
         files._verify_code(target, st, ('-R', f'=anchor apple and identifier "com.apple.{name}"'))
+    except ProviderUnavailable:
+        raise
     except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ValueError) as exc:
         raise ProviderUnavailable('developer tool unavailable') from exc
 

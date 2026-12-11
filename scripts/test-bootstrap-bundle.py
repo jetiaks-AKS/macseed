@@ -984,8 +984,24 @@ class BundleTests(unittest.TestCase):
                 engine.assess(key,rows,'',engine.read(),[])
             self.assertTrue(lock.is_symlink())
             lock.unlink()
-            plan = engine.assess(key,rows,'',engine.read(),['credential.helper'])
             native = 'git-credential-osxkeychain'
+            active = Path(subprocess.check_output(['/usr/bin/xcode-select', '-p']).decode().strip()).resolve(strict=True)
+            if active == prefs.CLT:
+                with self.assertRaises(prefs.ProviderUnavailable):
+                    prefs.trusted_program('opendiff')
+            elif (active.parent / 'Info.plist').lstat().st_uid != 0:
+                # Exercise the actual rejection before selecting a distinct installation
+                # for the positive admission, ordering and stale-plan assertions.
+                with self.assertRaises(prefs.XcodeMetadataOwnerMismatch):
+                    engine.assess(key,rows,'',engine.read(),['credential.helper'])
+                with self.assertRaises(prefs.XcodeMetadataOwnerMismatch):
+                    prefs.trusted_program('opendiff')
+                os.environ['PATH'] = str(prefs.CLT / 'usr/bin') + ':/usr/bin:/bin'
+                self.assertEqual(Path(prefs.trusted_program(native, credential=True)[1]),
+                                 prefs.CLT / prefs.APPLE_DEVELOPER_TOOLS[native])
+            else:
+                self.assertEqual(prefs.trusted_program('opendiff')[:2], ('/usr/bin/opendiff', '/usr/bin/opendiff'))
+            plan = engine.assess(key,rows,'',engine.read(),['credential.helper'])
             # Canonical paths from a versioned active Xcode vs another installed bundle.
             selected = Path('/Applications/Xcode_qualified.app/Contents/Developer')
             for tool in (native, 'opendiff'):
@@ -999,12 +1015,6 @@ class BundleTests(unittest.TestCase):
                 substitute.symlink_to('/usr/bin/true')
                 with self.assertRaises(prefs.ProviderUnavailable):
                     prefs.trusted_program(tool, str(substitute), credential=tool == native)
-            active = Path(subprocess.check_output(['/usr/bin/xcode-select', '-p']).decode().strip()).resolve()
-            if active == prefs.CLT:
-                with self.assertRaises(prefs.ProviderUnavailable):
-                    prefs.trusted_program('opendiff')
-            else:
-                self.assertEqual(prefs.trusted_program('opendiff')[:2], ('/usr/bin/opendiff', '/usr/bin/opendiff'))
             with patch.dict(os.environ, DEVELOPER_DIR=str(self.root)):
                 for tool in (native, 'opendiff'):
                     with self.assertRaises(prefs.ProviderUnavailable):
