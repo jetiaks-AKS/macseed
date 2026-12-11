@@ -87,8 +87,7 @@ On arm64 macOS 27.2.1 the canonical runner passed all nine BundledAgeTests, the
 standalone SSH migration suite, four Secure Capture, six Restore and three Check
 cases. The Debug app's actual helper reported v1.4.0. Native Settings inspection
 and the bundled-only Capture/Preview/Restore fixture passed, including missing,
-damaged and shadowed helpers, repeat Preview and diagnostic privacy. Hosted CI
-for this dependency update remains unverified.
+damaged and shadowed helpers, repeat Preview and diagnostic privacy. All nine jobs passed in [CI #198, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48766253649/attempts/2) at `b0850d7`, closing hosted qualification for bundled age v1.4.0.
 
 The single pin source is `modules/migration/age_runtime.py`. The archives contain
 thin Mach-O executables for arm64 and x86_64 respectively; their `LC_BUILD_VERSION`

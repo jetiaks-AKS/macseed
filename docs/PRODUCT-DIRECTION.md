@@ -416,7 +416,7 @@ G3 extends this engine to custom profile names and paths, ordinary Git aliases,
 global attributes, editors, pagers, comparison tools, public signing references
 and ordered credential-helper declarations. Target-local provider qualification
 and user-data preservation apply to each selection. The [consolidated Git engineering review](qualification/README.md#consolidated-git-engineering-audit)
-records local corrections and qualification. Hosted Git qualification remains open.
+records the corrections and qualification. [CI #198, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48766253649/attempts/2) closed hosted Git qualification.
 [Practical Git recovery matrix](toolkit/CONFIGURATION.md#practical-git-recovery-matrix)
 
 Remote repositories supply published history. Macseed reconstructs local settings,
@@ -431,11 +431,11 @@ affect recovery of a selected requirement. For SSH-dependent Git recovery, build
 on the [existing clone dependencies](toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
 and qualify readiness for the effective endpoint. Preserve explicit selection,
 dependency order and the distinction between saved configuration, local identity
-evidence and successful remote authentication. An effective global or system
-Git LFS filter currently blocks an otherwise eligible Workspace clone at Preview
-and execution. Qualifying such installations belongs to this integration checkpoint.
-Retain accepted functional evidence
-and obtain missing real-Mac, Native and packaged evidence at their respective gates.
+evidence and successful remote authentication. Workspace isolates standard installed LFS declarations and qualified Git identity
+fragments during clone. Direct SSH readiness uses the selected route, including
+qualified live Include data. Delegated jump transport remains outside execution.
+Shell dependencies continue to use selected packages and independently verified
+local prerequisites. Final Qualification owns the real transport and mixed Native gates.
 
 ## 7. Next action
 

@@ -1259,13 +1259,16 @@ active state survives supervisor death. Only its owner publishes confirmed compl
 
 The clone passes the selected branch directly to Git and retains the original remote.
 It disables prompts, credential helpers, hooks, templates, automatic maintenance,
-recursive submodules and local hardlink cloning for that command. Configured filters
-(including LFS), URL rewriting/includes, global remote/upload-pack customization and
-Git routing overrides are declined before mutation. Supported transports are local
+recursive submodules and local hardlink cloning for that command. The child isolates global/system Git configuration. Admission recognizes stock Git LFS
+declarations and the qualified global identity-only includeIf graph. Other filters,
+includes, URL rewriting, global remote/upload-pack customization and Git routing
+overrides are declined before mutation. Explicit HTTP configuration on an HTTPS
+route also blocks isolation. Supported transports are local
 paths/file, HTTPS and SSH. SSH uses a private, bounded snapshot of the local
 `~/.ssh/config` when present, preserving native `Host` matching, hostname/user/port,
-identity/certificate files and ordinary connection settings. Includes, Match/exec,
-providers, agent routing and delegated transports are declined before launch.
+identity/certificate files and ordinary connection settings. Bounded live Include
+graphs can supply an inert per-host snapshot. Match/exec, providers, agent routing
+and delegated transports are declined before launch.
 Missing config uses `-F /dev/null`. Strict known-host verification, no host-key
 updates, no multiplexing, proxies, forwarding, local commands or agent additions
 remain mandatory command overrides. No global Git/SSH

@@ -55,8 +55,8 @@ outside recovery. Operator Native Capture and read-only Check are accepted. Host
 `90db4ed` for the accumulated SSH patch. Use focused qualification and hosted CI for
 the remaining functional checkpoints. Mixed Native SSH recovery is deferred to
 comprehensive Final Qualification before Alpha / Early Access.
-Git Configuration Completion and Developer Environment Integration precede Stage 3C
-Recovery. Obtain the product owner's decision before deferring an approved
+Git Configuration Completion and bundled age v1.4.0 passed all nine jobs in CI #198
+on attempt 2 at `b0850d7`. Developer Environment Integration precedes Stage 3C Recovery. Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
 [execution order](ROADMAP.md#current-practical-execution-order), one checkpoint

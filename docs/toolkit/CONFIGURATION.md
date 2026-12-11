@@ -1760,10 +1760,17 @@ clean-Mac qualification remain separate open gates.
 ### Remaining Shell recovery integration (planned)
 
 The [12-alias recoverability assessment](../qualification/SHELL-RECOVERABILITY-2026-11-12.md)
-retains historical evidence of remaining gaps beyond the accepted A/B/C slice, not
-completion of Shell. The following work is
-planned Core integration; it is not implemented by the Capture Prepare correction.
-Keep the accepted individual alias selection and presentation counts unchanged.
+records the gaps observed after the A/B/C slice. Individual alias selection and
+presentation counts retain their accepted behavior.
+The integration checkpoint qualified a selected Workspace folder before a fresh
+Shell Preview of a managed alias and its directory operand. The source checkout
+and startup declaration remain independently owned. Missing tools and missing
+directories retain separate findings in Preview and Check. Installed-provider
+and selected package evidence still belong to their existing Shell/Homebrew
+contracts. Recovering an inert declaration never invokes its command or selects
+another domain implicitly.
+
+The table identifies remaining integration work and the capability that owns it.
 
 | Dependency | Next bounded Core work | Existing owner and acceptance boundary |
 | --- | --- | --- |
@@ -2323,8 +2330,13 @@ attributes, hooks and filesystem monitors and decline local filters and includes
 
 Clone requires durable private safety state before launch. It disables interactive
 prompts, credential helpers, hooks/templates, recursive submodules and shared SSH
-connections for that invocation. Filters/LFS, config includes/URL rewrites and
-custom Git routing are unsupported. SSH uses a bounded private snapshot of eligible
+connections for that invocation. The child reads neither global nor system Git
+configuration. Standard Git LFS clean, smudge, process and required declarations
+may be installed. The clone leaves repository blobs as committed, with no LFS
+download, filter execution or pointer hydration. Other filters, unqualified
+includes, URL rewrites and custom Git routing block admission. HTTPS clones with
+explicit `http.*` configuration are declined because isolating that configuration
+could discard a site proxy, CA or client certificate. SSH uses a bounded private snapshot of eligible
 local configuration, preserving native Host matching and identity/certificate routing.
 Unsupported includes, Match/exec, providers and delegated transport are declined;
 strict host checks and no multiplexing/proxies/forwarding remain mandatory. This
@@ -2613,11 +2625,18 @@ The selected effective snapshot includes only explicitly approved corrections.
 Literal Host matching is case-sensitive; HostName is never reverse-mapped into an
 alias. Qualified literal profiles can carry the everyday preferences and inherited
 settings defined below. A shared default alone cannot qualify an unlisted clone
-destination. Live Include, ProxyJump (including `none`) and all v5 connection settings are outside clone
-qualification. A flattened Include-derived profile can qualify under the existing
-inert transport grammar. Complex patterns, Match, certificate/provider expansion and
-default key discovery remain outside this check. At most 32 distinct literal
-destinations are qualified, using the existing per-profile reference/location
+destination. A qualified live Include graph can supply the effective literal
+profile. The executor snapshots its inert settings without passing Include paths
+to SSH. Explicit `ProxyJump none` is eligible. A route requiring a jump, forwarding
+or control settings is blocked. An unrelated jump profile does not delegate a direct
+clone. Include-managed targets retain the existing matching-only publication rules. Complex patterns, Match, certificate/provider expansion and
+default key discovery remain outside this check. Core evaluates the admitted profile with system OpenSSH in configuration-dump
+mode. URI user and port override profile values; scp-style destinations can override
+the user. Only a plan whose every planned clone resolves directly to a numeric IPv4
+loopback address can omit the internet prerequisite for Git. DNS names, including
+localhost, and mixed external selections keep the gate. Other domains keep their
+own prerequisites. The effective host, user and port stay in private evidence.
+At most 32 distinct literal destination/user/port combinations are qualified, using the existing per-profile reference/location
 bounds and a 1 MiB budget for private dependency details; excess rows stay
 unqualified. Planned configuration must also fit the Clone Executor's unchanged
 128 KiB inert-config limit. All explicit ordered file references must qualify; implicit files,
@@ -2861,9 +2880,18 @@ directory before retrying. Fresh preparation can adopt an unchanged fragment.
 Check independently reopens
 the graph and verifies the selected bindings. A matching repeat performs no writes.
 
-The Workspace clone and hook gates are independent. An admitted identity graph
-does not authorize a clone through a live conditional include. Effective-endpoint
-qualification remains part of Developer Environment Integration.
+Workspace checks native conditional declarations against this same identity-only
+global graph and binds the observation to Preview. Clones and managed worktree
+operations isolate global/system Git configuration. Ordinary Git subsequently
+resolves identity through the user's original files. Nested or conflicting
+includes, missing or executable fragments and local hook routing remain blocked.
+
+When a joint Restore creates a project-scope parent before publishing its selected
+identity fragment, Workspace passes Git a private receipt for the directory it
+created. Git reopens the chain under HOME and compares its identity, mode and
+ownership with that receipt. The original observation still binds the root
+configuration, fragments, earlier ancestors and management markers. A replacement,
+an unaccounted-for directory or a new management boundary requires fresh Preview.
 
 ### Everyday Git settings and aliases
 
@@ -2985,10 +3013,9 @@ global declarations and qualified local dependencies. Repository-local and syste
 attributes can independently affect a subsequent user checkout.
 
 Managed Git uses noninteractive editor and pager settings. Workspace clone
-suppresses credential helpers and global attributes. Qualified identity includes
-still encounter the independent clone gate. Broader effective-endpoint integration,
-proprietary Git client preferences, unpushed commits and working-tree contents
-are outside this contract.
+suppresses credential helpers and global attributes. Its independent gate admits the
+qualified [identity-only graph](#personal-and-work-git-identity-profiles). Proprietary
+Git client preferences, unpushed commits and working-tree contents are outside this contract.
 
 ## SSH configuration
 

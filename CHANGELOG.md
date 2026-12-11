@@ -11,6 +11,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Added
 
+* Workspace can clone ordinary repositories with standard Git LFS settings or
+  supported Git identity profiles installed. A direct SSH clone can use a qualified
+  Include profile and a numeric loopback endpoint while offline.
+
 * Git Configuration can recover named identity profiles, ordinary Git aliases,
   global attributes and ignore files in supported HOME locations, and selected
   editor, pager, diff, merge, signing and credential-helper preferences. Rebuild

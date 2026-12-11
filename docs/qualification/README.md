@@ -85,8 +85,8 @@ packer passed current validation, inspection and unpacking with exact identity
 values. Desktop feature negotiation and the existing Git selection hierarchy
 passed in the Debug fixtures.
 
-Hosted CI #195 qualifies the published SSH baseline. Hosted Git qualification,
-mixed Native recovery and the independent release security gates remain open.
+Hosted CI #195 qualified the published SSH baseline. CI #198 subsequently qualified Git.
+Mixed Native recovery and the independent release security gates remain open.
 [Profile contract and platform limits](../toolkit/CONFIGURATION.md#personal-and-work-git-identity-profiles)
 
 ## Practical Git configuration — local functional qualification
@@ -125,7 +125,7 @@ and Keychain access have no local execution evidence here.
 The published packer and the preserved pre-G3 packer produced historical Git
 payloads with no feature declaration, version 2 and version 3. Current
 inspection and unpacking preserved their selected values. Both earlier readers
-rejected a version 4 Bundle. Hosted Git qualification, mixed Native recovery,
+rejected a version 4 Bundle. CI #198 subsequently qualified Git. Mixed Native recovery,
 Stage 17 packaging and independent professional security review remain open.
 [Capability and exclusion matrix](../toolkit/CONFIGURATION.md#practical-git-recovery-matrix)
 
@@ -169,11 +169,30 @@ and Check were observed without invoking either helper. OpenPGP and GCM retain
 their installed-provider gates. Public-key conformity establishes public
 correspondence only. No signing or remote authentication was attempted.
 
-Hosted CI #195 passed all nine jobs for the SSH baseline. Subsequent Git
-publication needs its own hosted result. Final Qualification retains mixed Native
+All nine jobs passed in [CI #198, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48766253649/attempts/2) at `b0850d7`.
+This closes hosted qualification for Git Configuration Completion and bundled age
+v1.4.0. [Attempt 1](https://github.com/jetiaks-AKS/macseed/actions/runs/48766253649/attempts/1) hit an intermittent
+`HomebrewLaunchTests` deadline. Its cause remains unresolved. Final Qualification retains this reliability issue, mixed Native
 recovery, packaged-platform verification, the mandatory Security and Privacy
 Audit and independent professional human review. Developer Environment Integration
 and Stage 3C remain separate roadmap checkpoints.
+
+### Developer Environment Integration
+
+Disposable Restore fixtures evaluated direct SSH routes with native OpenSSH
+configuration-dump mode. The local Git transport fixture then cloned a local
+repository under the same prepared scope. Checks covered URI precedence, a
+numeric loopback route, a changed Include, encrypted import cancellation and
+receipt-bound import before clone. Independent Check matched the checkout and
+repeat Preview converged. These exercises did not contact an SSH server.
+
+An ordinary clone checked out a file marked with `filter=lfs` while a sentinel
+proved that the installed filter command never ran. A joint Restore created a
+project directory and recovered its selected Git identity fragment. Native Git
+resolved the intended identity in the checkout. Replacement of a receipted
+directory, an unreceipted descendant and a changed management boundary were
+rejected. The remaining real SSH transport, installed-provider, mixed Native,
+platform and security gates retain their existing owners.
 
 ## Reports
 

@@ -36,18 +36,15 @@ and [open dependency cases](docs/toolkit/CONFIGURATION.md#remaining-shell-recove
 
 ## Git Configuration Completion
 
-- [ ] Qualify the consolidated G1–G3 changes in hosted CI when publication is authorized.
 - [ ] Qualify installed GnuPG and Git Credential Manager on representative supported Macs.
 - [ ] Qualify mixed Native Git recovery during Final Qualification.
 
 ## Developer Environment Integration
 
-- [ ] Identify missing recovery relationships among selected Shell requirements,
-  SSH profiles and keys, Git configuration and Workspace checkouts. Reuse
-  existing Core dependency handling and preserve explicit consent and ordering.
-- [ ] Resolve effective-endpoint readiness for SSH-dependent Git clones, including
-  local endpoints. Bind readiness to the selected transport at preparation and
-  execution. Retain the [isolated Git-over-SSH qualification gate](#ssh-environment-completion--developer-environment-closure).
+- [ ] Complete the [isolated Git-over-SSH qualification gate](#ssh-environment-completion--developer-environment-closure)
+  with a real transport during Final Qualification.
+- [ ] Investigate the intermittent HomebrewLaunchTests deadline from CI #198 attempt 1
+  during Final Qualification. Attempt 2 passed; the cause remains unresolved.
 
 ## Complete Workspace & Git Worktree Restoration
 

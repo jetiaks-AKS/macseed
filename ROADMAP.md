@@ -260,11 +260,12 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    static aliases and portable global ignore rules. G2 implements locally qualified
    personal/work identities with bounded conditional fragments. G3 extends profiles,
    global rules, aliases and local tool relationships. The consolidated engineering
-   review and corrections are recorded in the [qualification evidence](docs/qualification/README.md#consolidated-git-engineering-audit). Hosted Git qualification remains open.
+   review and corrections are recorded in the [qualification evidence](docs/qualification/README.md#consolidated-git-engineering-audit). Git Configuration Completion and bundled age v1.4.0 passed all nine hosted jobs in [CI #198, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48766253649/attempts/2) at `b0850d7`.
    [Git completion scope](docs/PRODUCT-DIRECTION.md#git-configuration-completion)
-4. **Developer Environment Integration.** Close demonstrated dependency gaps across
-   Shell, SSH, Git and Workspace, including effective-endpoint readiness for
-   SSH-dependent clones. Retain final real transport and Native E2E gates.
+4. **Developer Environment Integration.** Core binds direct SSH clone readiness to the effective endpoint.
+   Workspace admits qualified identity fragments and isolates installed LFS filters.
+   [Transport boundaries](docs/toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
+   and the real transport and Native E2E gates remain explicit.
 5. **Stage 3C Recovery.** Extend
    existing durable lifecycle/admission journals and Stop/fences with operation-owned
    reconciliation for ordinary Cask/DMG resources and uncertain process outcomes.
@@ -371,10 +372,9 @@ owns the contracts and compatibility limits. Independent-clone fallback is forbi
 - Establish idempotency, fresh-inspection retry and representative real-world
   gates, including repeat/no-op convergence.
 
-The SSH Configuration and Developer Environment Integration checkpoints will assess
-which profile and connection settings can safely participate in a clone. Capturing
-a setting alone does not qualify its transport. Filters and Git LFS remain outside
-the approved expansion.
+The [clone contract](docs/toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
+defines which recovered SSH settings participate in transport. Executable filters,
+LFS object hydration and LFS migration remain outside recovery.
 
 Any transfer of unique Workspace data requires a separate bounded secure migration
 contract; preserving existing files does not implement that transfer. Current
