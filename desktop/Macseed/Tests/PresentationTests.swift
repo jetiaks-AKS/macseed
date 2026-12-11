@@ -607,7 +607,7 @@ private struct CaptureRefinementHost: View {
         precondition(tools.contains("HomebrewDependencySection(model: homebrew)") && tools.contains("GroupBox(\"Built-in Tools\")"))
         precondition(source.contains("await age.checkIfNeeded()") && tools.contains("await age.check()") && !tools.contains("await homebrew.check()"))
         precondition(source.contains("OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)") && source.contains("selectedTab = \"general\""))
-        precondition(!source.contains("Label(\"Updates\"") && !source.contains("v1.3.2") && !source.contains("SHA256"))
+        precondition(!source.contains("Label(\"Updates\"") && source.range(of: #"v[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression) == nil && !source.contains("SHA256"))
         let brewSource = try String(contentsOfFile: "Sources/HomebrewSetup.swift")
         let section = brewSource.components(separatedBy: "struct HomebrewDependencySection:")[1].components(separatedBy: "struct HomebrewPrerequisiteAction:")[0]
         precondition(section.contains("GroupBox(\"External Dependencies\")") && section.contains("await model.check()") && section.contains("model.beginSetup(returningTo: NSApp.keyWindow)"))
@@ -620,7 +620,7 @@ private struct CaptureRefinementHost: View {
         let homebrew = HomebrewSetupModel(host: .init(architecture: .appleSilicon, majorVersion: 27, version: "27.2"),
             preferences: preferences, detect: { .usable }, packageStagingBase: output.appendingPathComponent("unused-packages"))
         await homebrew.check()
-        var next = BundledAgeObservation(status: .available, version: "v1.3.2", architecture: "arm64")
+        var next = BundledAgeObservation(status: .available, version: "v1.4.0", architecture: "arm64")
         var checks = 0
         let age = BundledAgeSettingsModel { checks += 1; return next }
         await age.check()

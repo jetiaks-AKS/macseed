@@ -41,19 +41,54 @@ are not assumed available.
 
 ## Bundled age — required for Desktop 1.0
 
-**Implemented locally (Stage 16H checkpoint 4); Stage 17 qualification remains open.**
-The authoritative artifacts are the official [age v1.3.2 release](https://github.com/FiloSottile/age/releases/tag/v1.3.2),
-not an installed Homebrew binary. Both archives were authenticated on 2026-11-05
-using their upstream Sigsum proofs, the two keys published in
-[upstream SIGSUM.md](https://github.com/FiloSottile/age/blob/v1.3.2/SIGSUM.md),
-and `sigsum-verify` v0.13.1 with its `sigsum-generic-2025-1` trust policy; both
-verifications succeeded before executing the arm64 artifact. Public keys and
-proofs are retained in `desktop/Macseed/Dependencies/age-v1.3.2/`.
+**Development runtime qualified on arm64.** On 2026-12-10 both official Darwin
+archives from the [stable age v1.4.0 release](https://github.com/FiloSottile/age/releases/tag/v1.4.0)
+passed offline Sigsum verification before the new helper was executed. The
+[tagged verification instructions](https://github.com/FiloSottile/age/blob/v1.4.0/SIGSUM.md)
+retain the same two Ed25519 keys, `sigsum-verify` v0.13.1 and
+`sigsum-generic-2025-1` witness policy as v1.3.2. The release asset digests
+also matched. The [public keys and proofs](../desktop/Macseed/Dependencies/age-v1.4.0/)
+are retained for independent verification. From a directory containing an
+official archive and its proof, with the retained key file:
 
-| Official artifact | Archive SHA-256 | Extracted `age` SHA-256 |
-| --- | --- | --- |
-| `age-v1.3.2-darwin-arm64.tar.gz` | `e2020b073c44f692685a24d6abc378817eb81ffaaf49fd0531ef8565f767f2f5` | `4012dfc2725883beafb710894af4f599b7a94f8c8e0f51f02cc96ab8df33915e` |
-| `age-v1.3.2-darwin-amd64.tar.gz` | `1d1e4bc66e1427edad7739ae7616157de0e79db8b6d2a1497d7d9925fb06a539` | `0c2fbcffab91d0af398162a8ed792e096916c8c47c3c400e303904431103f492` |
+```sh
+sigsum-verify -k age-sigsum-key.pub -P sigsum-generic-2025-1 \
+  age-v1.4.0-darwin-arm64.tar.gz.proof < age-v1.4.0-darwin-arm64.tar.gz
+```
+
+Use the corresponding `amd64` filenames for Intel.
+
+| Darwin artifact | Archive bytes | Archive SHA-256 | Executable bytes | Executable SHA-256 |
+| --- | ---: | --- | ---: | --- |
+| `age-v1.4.0-darwin-arm64.tar.gz` | 18,128,277 | `4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876` | 6,521,202 | `07af3c9eb6db71ff3a59ab89a08fa7af08bd80bbf4d8295b1c5fe0a61de2dc81` |
+| `age-v1.4.0-darwin-amd64.tar.gz` | 19,402,088 | `1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade` | 7,018,288 | `25b244c6fca260dd487b6374b735cee50846462a2c8a9c15c476decd275bfca4` |
+
+Both archives have the same nine allowed entries as v1.3.2. Their uncompressed
+totals are 30,730,845 and 32,928,287 bytes respectively. Both fit the existing
+64 MiB archive and aggregate limits and the 16 MiB per-entry/executable limit.
+
+The release bounds armored-line reads, rejects oversized recipient lists and
+same-file stdin/output, and sanitizes plugin diagnostics. Its new key-generation
+default, legacy-recipient warnings and hardware-recipient stanzas concern
+key-based modes. Macseed continues to use passphrase encryption (`-p`, scrypt)
+and decryption (`-d`) through its existing secret-input channel.
+
+On 2026-12-10, production Secure Capture wrote a Bundle V1 containing a
+scrypt-encrypted `secure.age` for a disposable passphrase-protected Ed25519
+pair with each verified arm64 helper. Restore with the opposite version required
+the Bundle password, key unlock and import consent. Both directions verified the
+identity and restored the exact filenames and bytes. The target directory was
+0700, the private key 0600 and the public key 0644. Both files belonged to the
+fixture user. Wrong passwords and cancelled consent left the target untouched. Secure
+Check rejected a changed ciphertext even with valid outer Bundle checksums.
+Fixture staging returned to baseline.
+
+On arm64 macOS 27.2.1 the canonical runner passed all nine BundledAgeTests, the
+standalone SSH migration suite, four Secure Capture, six Restore and three Check
+cases. The Debug app's actual helper reported v1.4.0. Native Settings inspection
+and the bundled-only Capture/Preview/Restore fixture passed, including missing,
+damaged and shadowed helpers, repeat Preview and diagnostic privacy. Hosted CI
+for this dependency update remains unverified.
 
 The single pin source is `modules/migration/age_runtime.py`. The archives contain
 thin Mach-O executables for arm64 and x86_64 respectively; their `LC_BUILD_VERSION`
@@ -64,7 +99,7 @@ Rosetta, universal packaging or the oldest supported macOS.
 `prepare-runtime.sh` invokes `prepare-age.py` for one explicit target architecture.
 Both the shell build and Xcode preparation use this path. It downloads a missing
 archive from the fixed HTTPS release URL into ignored
-`desktop/Macseed/build/Dependencies/age-v1.3.2/`; cached bytes are rehashed on every
+`desktop/Macseed/build/Dependencies/age-v1.4.0/`; cached bytes are rehashed on every
 use. A checksum mismatch fails preparation. Before publication it rejects duplicate,
 extra, linked or unsafe archive entries and checks the extracted executable's hash
 and architecture. Only the executable and complete upstream license are copied,
@@ -76,7 +111,7 @@ dependencies. Future pin changes require fresh upstream provenance verification.
 - Redistribution notice: `Contents/Resources/ThirdPartyNotices/age-LICENSE.txt`.
   Full upstream notice SHA-256: `afbdb4e07a359499db587ae632815809b1fc1670a92d5449af112ce9a67833a2`.
   Preserve the included age and Go BSD 3-Clause notices, conditions and disclaimers;
-  do not imply endorsement. See [upstream license](https://github.com/FiloSottile/age/blob/v1.3.2/LICENSE).
+  do not imply endorsement. See [upstream license](https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE).
 
 Desktop supplies its explicit application path to Core through public launch
 metadata. Core requires the exact helper location, rejects symlink traversal,
@@ -103,11 +138,25 @@ regenerate these before outer-app sealing, never from a runtime executable. Its
 owns the details. Core/Python still use the development
 checkout; autonomous packaging is not implemented by this checkpoint.
 
+### Historical v1.3.2 provenance
+
+Both Darwin archives from the [v1.3.2 release](https://github.com/FiloSottile/age/releases/tag/v1.3.2)
+were authenticated on 2026-11-05 using the [v1.3.2 verification instructions](https://github.com/FiloSottile/age/blob/v1.3.2/SIGSUM.md),
+the two published keys, `sigsum-verify` v0.13.1 and `sigsum-generic-2025-1`
+before executing the arm64 artifact. Both archives passed the same verification
+again for this compatibility checkpoint. The [v1.3.2 keys and proofs](../desktop/Macseed/Dependencies/age-v1.3.2/)
+remain available.
+
+| Official artifact | Archive SHA-256 | Extracted `age` SHA-256 |
+| --- | --- | --- |
+| `age-v1.3.2-darwin-arm64.tar.gz` | `e2020b073c44f692685a24d6abc378817eb81ffaaf49fd0531ef8565f767f2f5` | `4012dfc2725883beafb710894af4f599b7a94f8c8e0f51f02cc96ab8df33915e` |
+| `age-v1.3.2-darwin-amd64.tar.gz` | `1d1e4bc66e1427edad7739ae7616157de0e79db8b6d2a1497d7d9925fb06a539` | `0c2fbcffab91d0af398162a8ed792e096916c8c47c3c400e303904431103f492` |
+
 ## Bundled dependency maintenance
 
 This policy owns maintenance of bundled age and the Zsh parser:
 
-- **age v1.3.2:** preserve the verified provenance, integrity, packaging and full
+- **age v1.4.0:** preserve the verified provenance, integrity, packaging and full
   licensing contracts [above](#bundled-age--required-for-desktop-10).
 - **Zsh parser:** `konomanoasa/tree-sitter-zsh` 0.8.0, grammar commit
   `17651db6e3a413b22e148c8a57726d4b392d10f7`, with Tree-sitter runtime 0.27.2.

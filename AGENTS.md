@@ -23,7 +23,7 @@ Capture → Rebuild → Verification, byte matching, permissions/fingerprints an
 repeat/no-op. Identity migration remains opt-in/default-off, encrypted in
 `secure.age`, restoring into `~/.ssh` by default or explicitly selected safe existing
 custom directories. Required bundled age
-v1.3.2 removes the Desktop age/Homebrew prerequisite; CLI consent is unchanged.
+v1.4.0 removes the Desktop age/Homebrew prerequisite; CLI consent is unchanged.
 SSH Configuration, IdentityFile handling, independent Configuration / SSH Keys
 selection, custom identity destinations and SSH → Git dependencies are implemented.
 Configuration corrections require explicit authorization; Preview remains read-only.

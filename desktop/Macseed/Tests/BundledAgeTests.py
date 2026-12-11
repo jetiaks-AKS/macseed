@@ -21,7 +21,7 @@ import age_runtime as runtime
 spec = importlib.util.spec_from_file_location('prepare_age', DESKTOP / 'prepare-age.py')
 prepare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prepare)
-CACHE = DESKTOP / 'build/Dependencies/age-v1.3.2'
+CACHE = prepare.DEFAULT_CACHE
 
 
 class BundledAgeTests(unittest.TestCase):
@@ -52,16 +52,15 @@ class BundledAgeTests(unittest.TestCase):
         self.environment.start(); self.addCleanup(self.environment.stop)
 
     def artifact(self, architecture):
-        name = 'amd64' if architecture == 'x86_64' else architecture
-        return prepare.unpack(prepare.read_archive(CACHE / f'age-v1.3.2-darwin-{name}.tar.gz', architecture), architecture)[0]
+        return prepare.unpack(prepare.read_archive(CACHE / prepare.archive_name(architecture), architecture), architecture)[0]
 
     def test_pinned_archives_and_license(self):
-        for architecture, name in [('arm64', 'arm64'), ('x86_64', 'amd64')]:
-            binary, notice = prepare.unpack(prepare.read_archive(CACHE / f'age-v1.3.2-darwin-{name}.tar.gz', architecture), architecture)
+        for architecture in ('arm64', 'x86_64'):
+            binary, notice = prepare.unpack(prepare.read_archive(CACHE / prepare.archive_name(architecture), architecture), architecture)
             self.assertTrue(runtime.valid_binary(binary, architecture))
             self.assertFalse(runtime.valid_binary(binary, 'x86_64' if architecture == 'arm64' else 'arm64'))
             self.assertIn(b'The age Authors', notice); self.assertIn(b'The Go Authors', notice)
-        self.assertEqual(subprocess.check_output([str(self.binary), '--version']).strip(), b'v1.3.2')
+        self.assertEqual(subprocess.check_output([str(self.binary), '--version']).strip(), runtime.VERSION.encode())
 
     def test_external_absent_fake_or_different_never_selected(self):
         self.assertIsNone(shutil.which('age'))
@@ -70,7 +69,7 @@ class BundledAgeTests(unittest.TestCase):
         fake = tools / 'age'; fake.write_text('#!/bin/sh\ntouch "' + str(self.root / 'hijacked') + '"\nexit 99\n'); fake.chmod(0o755)
         with patch.dict(os.environ, {'PATH': str(tools) + ':/opt/homebrew/bin:/usr/bin:/bin'}):
             self.assertEqual(runtime.executable(), str(self.binary))
-            self.assertEqual(subprocess.check_output([runtime.executable(), '--version']).strip(), b'v1.3.2')
+            self.assertEqual(subprocess.check_output([runtime.executable(), '--version']).strip(), runtime.VERSION.encode())
         self.assertFalse((self.root / 'hijacked').exists())
 
     def test_missing_corrupt_and_mode_fail_closed(self):
@@ -109,8 +108,7 @@ class BundledAgeTests(unittest.TestCase):
         self.assertEqual(self.binary.stat().st_mode & 0o777, 0o755)
         self.assertEqual(hashlib.sha256((resources / 'ThirdPartyNotices/age-LICENSE.txt').read_bytes()).hexdigest(), runtime.LICENSE_SHA256)
         invalid = self.root / 'invalid-cache'; invalid.mkdir()
-        name = 'amd64' if self.architecture == 'x86_64' else self.architecture
-        (invalid / f'age-v1.3.2-darwin-{name}.tar.gz').write_bytes(b'not an official archive')
+        (invalid / prepare.archive_name(self.architecture)).write_bytes(b'not an official archive')
         with patch.object(prepare.subprocess, 'run', side_effect=AssertionError('unverified executable/download attempted')):
             with self.assertRaises(ValueError): prepare.prepare(resources, self.architecture, invalid)
         # Cold-cache dependency failures must propagate; no system age fallback.
@@ -123,7 +121,7 @@ class BundledAgeTests(unittest.TestCase):
             self.assertEqual(self.binary.read_bytes(), before)
 
     def test_archive_extra_traversal_duplicate_and_links_rejected(self):
-        raw = prepare.read_archive(CACHE / 'age-v1.3.2-darwin-arm64.tar.gz', 'arm64')
+        raw = prepare.read_archive(CACHE / prepare.archive_name('arm64'), 'arm64')
         for fault in ('extra', 'traversal', 'duplicate', 'symlink', 'hardlink'):
             output = io.BytesIO()
             with tarfile.open(fileobj=output, mode='w:gz') as target, tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as source:
@@ -140,7 +138,7 @@ class BundledAgeTests(unittest.TestCase):
     def test_settings_diagnostic_identity_and_read_only(self):
         before = (self.binary.read_bytes(), self.binary.stat().st_mtime_ns, self.binary.stat().st_mode)
         result = runtime.inspect_bundle(str(self.bundle))
-        self.assertEqual(result.diagnostic(), {'schema_version': 1, 'status': 'available', 'version': 'v1.3.2', 'architecture': self.architecture})
+        self.assertEqual(result.diagnostic(), {'schema_version': 1, 'status': 'available', 'version': runtime.VERSION, 'architecture': self.architecture})
         self.assertEqual(result.executable, runtime.bundled_executable(str(self.bundle)))
         self.assertEqual(before, (self.binary.read_bytes(), self.binary.stat().st_mtime_ns, self.binary.stat().st_mode))
         raw = subprocess.check_output([sys.executable, '-I', '-B', str(Path(runtime.__file__)), '--inspect-bundle', str(self.bundle)])

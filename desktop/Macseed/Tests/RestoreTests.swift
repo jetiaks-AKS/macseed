@@ -799,10 +799,16 @@ import CryptoKit
     @MainActor static func securePassphraseChecks(repository: URL, python: URL) async throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp/macseed-passphrase-" + UUID().uuidString)
+        let base = ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL(fileURLWithPath: "/private/tmp")
+        let root = base.appendingPathComponent("macseed-passphrase-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
-        guard let age = ["/opt/homebrew/bin/age", "/usr/local/bin/age"].first(where: fm.isExecutableFile(atPath:)) else { preconditionFailure("Existing age required") }
+        // The separate CLI-route fixture can use a verified historical age on a controlled PATH.
+        let directories = (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
+        guard let age = directories.filter({ $0.hasPrefix("/") }).map({ $0 + "/age" }).first(where: fm.isExecutableFile(atPath:)) else {
+            preconditionFailure("CLI age fixture required")
+        }
         let keySecret = Data(("fixture-key-" + UUID().uuidString).utf8), bundleSecret = Data(("fixture-bundle-" + UUID().uuidString).utf8)
         let setup = Process(), input = Pipe()
         setup.executableURL = python
@@ -823,7 +829,14 @@ import CryptoKit
         if bundledOnly {
             let preparation = Process()
             preparation.executableURL = python
-            preparation.arguments = ["-B", repository.appendingPathComponent("desktop/Macseed/prepare-age.py").path, resources.path, "arm64"]
+            #if arch(arm64)
+            let architecture = "arm64"
+            #elseif arch(x86_64)
+            let architecture = "x86_64"
+            #else
+            #error("Unsupported bundled age test architecture")
+            #endif
+            preparation.arguments = ["-B", repository.appendingPathComponent("desktop/Macseed/prepare-age.py").path, resources.path, architecture]
             preparation.standardOutput = FileHandle.nullDevice; preparation.standardError = FileHandle.nullDevice
             try preparation.run(); preparation.waitUntilExit(); precondition(preparation.terminationStatus == 0)
             let descriptor: [String: Any] = ["Version": 1, "Mode": "development", "CoreRoot": core.path, "PythonExecutable": python.path]
@@ -938,7 +951,9 @@ import CryptoKit
                 let secure = tasks.domains.first { $0.id == CoreRestorePreparation.secureDomain }!
                 let counts = RestorePreviewMetrics.counts([secure])
                 precondition(counts.matching == (decision == .allMatch ? 1 : 0) && counts.changes == (decision == .importRequired ? 1 : 0) && counts.attention == (decision == .conflict ? 1 : 0))
-                precondition(RestorePreviewMetrics.badges(secure).map(\.1) == [1])
+                let badges = RestorePreviewMetrics.badges(secure)
+                precondition(badges.map(\.0) == (decision == .allMatch ? [] : [decision == .conflict ? "Attention" : "Planned"]))
+                precondition(badges.map(\.1) == (decision == .allMatch ? [] : [1]))
                 precondition(restore.canRebuild == (decision == .importRequired))
             } else { precondition(restore.preparation == nil && restore.preview == nil && !restore.canRebuild) }
             precondition(!runtime.events.contains { $0.type == "secure_publication_started" || $0.type == "operation_record" })
@@ -978,7 +993,7 @@ import CryptoKit
             await choose(bundle); try await preview(.importRequired)
             _ = try await execute()
             await choose(bundle); try await preview(.allMatch)
-            print("PASS: bundled v1.3.2 Capture -> missing Preview -> verified import -> matching Preview, without external age or Homebrew on controlled PATH")
+            print("PASS: bundled age Capture -> missing Preview -> verified import -> matching Preview, without external age or Homebrew on controlled PATH")
             let fake = bin.appendingPathComponent("age"), marker = root.appendingPathComponent("age-hijacked")
             let fakeBody = "#!/bin/sh\ntouch '" + marker.path + "'\nexit 99\n"
             func installFake() throws {

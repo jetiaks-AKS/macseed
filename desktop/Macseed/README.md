@@ -78,7 +78,7 @@ Build products, module caches and optional render fixtures remain in ignored
 
 Both build paths invoke `prepare-runtime.sh RESOURCE_DIRECTORY ARCHITECTURE`.
 `prepare-age.py` verifies and reuses the pinned official archive cache, downloading
-only when absent, and copies age v1.3.2 into `Contents/Helpers/age` with the upstream
+only when absent, and copies age v1.4.0 into `Contents/Helpers/age` with the upstream
 license in `Contents/Resources/ThirdPartyNotices/`. Initial preparation needs network
 access or the verified cache. One explicit arm64/x86_64 target is required; Intel
 execution and universal packaging remain unqualified. See the

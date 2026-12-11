@@ -11,17 +11,17 @@ import stat
 import struct
 import sys
 
-VERSION = 'v1.3.2'
+VERSION = 'v1.4.0'
 DESKTOP_BUNDLE = 'MACSEED_DESKTOP_BUNDLE'
 RELATIVE_EXECUTABLE = 'Contents/Helpers/age'
 LICENSE_SHA256 = 'afbdb4e07a359499db587ae632815809b1fc1670a92d5449af112ce9a67833a2'
 # Official release archives, verified with upstream Sigsum v0.13.1 and the
 # sigsum-generic-2025-1 policy. See docs/DISTRIBUTION.md for the trust record.
 ARTIFACTS = {
-    'arm64': dict(archive='e2020b073c44f692685a24d6abc378817eb81ffaaf49fd0531ef8565f767f2f5',
-                  binary='4012dfc2725883beafb710894af4f599b7a94f8c8e0f51f02cc96ab8df33915e', cpu=0x0100000c),
-    'x86_64': dict(archive='1d1e4bc66e1427edad7739ae7616157de0e79db8b6d2a1497d7d9925fb06a539',
-                   binary='0c2fbcffab91d0af398162a8ed792e096916c8c47c3c400e303904431103f492', cpu=0x01000007),
+    'arm64': dict(archive='4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876',
+                  binary='07af3c9eb6db71ff3a59ab89a08fa7af08bd80bbf4d8295b1c5fe0a61de2dc81', cpu=0x0100000c),
+    'x86_64': dict(archive='1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade',
+                   binary='25b244c6fca260dd487b6374b735cee50846462a2c8a9c15c476decd275bfca4', cpu=0x01000007),
 }
 
 

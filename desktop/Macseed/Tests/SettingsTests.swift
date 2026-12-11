@@ -45,9 +45,9 @@ import Foundation
         }
         let before = try snapshot()
         let observed = await inspect()
-        precondition(observed == .init(status: .available, version: "v1.3.2", architecture: architecture))
+        precondition(observed == .init(status: .available, version: "v1.4.0", architecture: architecture))
         precondition(try! snapshot() == before, "Read-only inspection changed bundle")
-        print("PASS: production CoreLocationResolver -> bounded reader -> Core age inspector reports verified v1.3.2 \(architecture) without modifying app")
+        print("PASS: production CoreLocationResolver -> bounded reader -> Core age inspector reports verified v1.4.0 \(architecture) without modifying app")
 
         let fake = root.appendingPathComponent("age"), marker = root.appendingPathComponent("executed")
         try Data(("#!/bin/sh\ntouch '" + marker.path + "'\nexit 99\n").utf8).write(to: fake)
@@ -72,10 +72,10 @@ import Foundation
 
         for output in ["not JSON", "{}", "{\"schema_version\":1,\"status\":\"available\"}",
                        "{\"schema_version\":1,\"status\":\"available\",\"version\":\"/private/path\",\"architecture\":\"arm64\"}",
-                       "{\"schema_version\":1,\"status\":\"missing\",\"version\":\"v1.3.2\"}"] {
+                       "{\"schema_version\":1,\"status\":\"missing\",\"version\":\"v1.4.0\"}"] {
             precondition(BundledAgeObservation.decode(.init(output: output, exitCode: 0, complete: true)).status == .unableToVerify)
         }
-        let valid = "{\"schema_version\":1,\"status\":\"available\",\"version\":\"v1.3.2\",\"architecture\":\"arm64\"}"
+        let valid = "{\"schema_version\":1,\"status\":\"available\",\"version\":\"v1.4.0\",\"architecture\":\"arm64\"}"
         precondition(BundledAgeObservation.decode(.init(output: valid, exitCode: 0, complete: false)).status == .unableToVerify)
         precondition(BundledAgeObservation.decode(.init(output: valid, exitCode: 2, complete: true)).status == .unableToVerify)
         var count = 0, next = observed
@@ -88,7 +88,7 @@ import Foundation
         }
         precondition(model.status == "Not Checked" && model.identity == "Bundled")
         await model.checkIfNeeded(); await model.checkIfNeeded()
-        precondition(count == 1 && model.status == "Available" && model.identity == "Bundled · v1.3.2 · \(architecture)")
+        precondition(count == 1 && model.status == "Available" && model.identity == "Bundled · v1.4.0 · \(architecture)")
         next = .init(status: .invalid); hold = true
         let pending = Task { await model.check() }
         while !model.checking { await Task.yield() }

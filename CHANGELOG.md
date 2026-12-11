@@ -254,6 +254,9 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Changed
 
+* Desktop Secure Transfer now bundles age v1.4.0. Passphrase-encrypted SSH
+  identities remain compatible in both directions with the previous v1.3.2 helper.
+
 * Capture Confirmation hides empty Scripts, and Save Complete shows category
   detail only for affected selections. Check groups shared inspection failures
   while retaining individual diagnostics. Shell selection keeps decision-relevant

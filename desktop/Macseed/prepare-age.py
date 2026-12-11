@@ -17,6 +17,7 @@ DESKTOP = Path(__file__).resolve().parent
 sys.path.insert(0, str(DESKTOP.parent.parent / 'modules/migration'))
 from age_runtime import ARTIFACTS, VERSION, LICENSE_SHA256, valid_binary
 
+DEFAULT_CACHE = DESKTOP / 'build/Dependencies' / ('age-' + VERSION)
 MAX_ARCHIVE = 64 * 1024 * 1024
 MEMBERS = {'age', 'age/age', 'age/LICENSE', 'age/age-keygen', 'age/age-inspect',
            'age/age-plugin-batchpass', 'age/age-plugin-pq', 'age/age-plugin-tag', 'age/age-plugin-tagpq'}
@@ -82,6 +83,11 @@ def publish(path, raw, mode):
             temporary.unlink(missing_ok=True)
 
 
+def archive_name(architecture):
+    upstream = 'amd64' if architecture == 'x86_64' else architecture
+    return f'age-{VERSION}-darwin-{upstream}.tar.gz'
+
+
 def prepare(resources, architecture, cache):
     if architecture not in ARTIFACTS:
         raise ValueError('age requires one explicit arm64 or x86_64 target; universal packaging is not qualified')
@@ -90,8 +96,7 @@ def prepare(resources, architecture, cache):
     for directory in (resources.parent.parent, resources.parent, resources):
         private_directory(directory)
     private_directory(cache, 0o700)
-    upstream_architecture = 'amd64' if architecture == 'x86_64' else architecture
-    name = f'age-{VERSION}-darwin-{upstream_architecture}.tar.gz'
+    name = archive_name(architecture)
     cached = cache / name
     if not cached.exists() and not cached.is_symlink():
         with tempfile.NamedTemporaryFile(dir=cache, prefix='.download-', delete=False) as output:
@@ -123,7 +128,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('resources', type=Path)
     parser.add_argument('architecture', choices=tuple(ARTIFACTS))
-    parser.add_argument('--cache', type=Path, default=DESKTOP / 'build/Dependencies' / ('age-' + VERSION))
+    parser.add_argument('--cache', type=Path, default=DEFAULT_CACHE)
     options = parser.parse_args()
     try:
         prepare(options.resources.absolute(), options.architecture, options.cache.absolute())

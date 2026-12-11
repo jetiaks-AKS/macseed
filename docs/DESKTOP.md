@@ -2138,7 +2138,7 @@ Capture Execute with explicit identity IDs, Restore Execute with explicit
 `secure_restore_inventory` operation, plus explicitly initiated `secure_check_inventory` /
 `secure_check_compare`. Ordinary operations retain their existing launch path.
 The selected Macseed 1.0 scope requires 16H and bundled age. Pinned, verified age
-v1.3.2 is implemented locally in `Contents/Helpers/age`. `CoreLocationResolver`
+v1.4.0 is implemented locally in `Contents/Helpers/age`. `CoreLocationResolver`
 binds every production launch to its app; Core validates the fixed helper path,
 file safety, architecture and pinned bytes for Capture encryption, Preview and
 Restore decryption. No external age/Homebrew fallback or runtime download exists.

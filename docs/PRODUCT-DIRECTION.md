@@ -263,7 +263,7 @@ Capture → Rebuild → Verification, byte matching, permissions/fingerprints an
 [SSH Environment Completion — Developer Environment Closure](CAPTURE-RESTORE.md#ssh-environment-completion--developer-environment-closure)
 implements configuration restoration, optional safe custom destinations, independent
 selection and bounded SSH → Git dependencies; joint real-Mac qualification remains open.
-Bundled age is required for 1.0 and pinned v1.3.2 is implemented: Desktop Secure Transfer needs
+Bundled age is required for 1.0 and pinned v1.4.0 is implemented: Desktop Secure Transfer needs
 no separate age/Homebrew installation. CLI installation consent is unchanged; age
 updates arrive with Macseed releases, without a runtime updater. Core Secure
 Migration remains the engine; migration defaults off. Broader release qualification
