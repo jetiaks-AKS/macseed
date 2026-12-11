@@ -251,9 +251,11 @@ under `logs/` must not enter Git.
 
 Validate proportionally. Documentation-only changes use diff/link review and
 `git diff --check`; do not run regression/syntax checks, macOS preference/PID
-inspection or workflows merely for documentation. For code, run focused existing
-harnesses first. Use `scripts/test.sh` for justified full integration/release
-validation and `scripts/lint.sh` for ShellCheck. Do not replace canonical runners.
+inspection or workflows merely for documentation. Local qualification defaults to
+focused cases for the changed behavior and its affected consumers. Running a
+complete suite locally requires explicit product-owner approval. Full regression
+runs in hosted CI. Use `scripts/test.sh` for repository tests and
+`scripts/lint.sh` for ShellCheck. Do not replace canonical runners.
 Use `scripts/test.sh --quick`, `--suite` and `--case` for focused feedback;
 [Contributing](CONTRIBUTING.md#focused-feedback-and-ci) owns runner options,
 partition completeness, timings and diagnostic privacy. Quick is not full acceptance.
@@ -275,7 +277,7 @@ mandatory full-suite cycle after every correction or checkpoint.
   non-contractual UI presentation.
 - **For incremental changes:** choose focused cases for the changed behavior and
   affected consumers. Desktop changes use relevant feature and/or presentation
-  cases; complete affected suites are not mandatory after every small correction.
+  cases.
   A successful Debug build alone does not prove behavioral correctness.
   Extend existing Native hierarchies with their shared category components and
   selection rules. Preserve sibling alignment, icons, disclosures, counters and
