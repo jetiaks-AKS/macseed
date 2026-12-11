@@ -105,6 +105,24 @@ def workspace_contract():
     return _workspace_contract
 
 
+def git_contract():
+    spec = importlib.util.spec_from_file_location('git_snapshot', ROOT / 'modules/core/git/snapshot.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_git(files):
+    raw = files.get('generated/git.conf')
+    if raw is None:
+        return {}
+    try:
+        sections, _ = parse_blueprint(files['blueprint.conf'])
+        return git_contract().capabilities(raw, sections['git-configuration'])
+    except (ValueError, subprocess.SubprocessError) as exc:
+        raise Invalid('invalid Git configuration or selection') from exc
+
+
 def ssh_contract():
     global _ssh_contract
     if _ssh_contract is None:
@@ -525,30 +543,10 @@ def selected_payload(files, blueprint, *, home=None):
         files[name] = "".join(output).encode()
     name = "generated/git.conf"
     if name in files:
-        with tempfile.TemporaryDirectory(prefix="mbt-git-") as directory:
-            source = Path(directory) / "source"
-            target = Path(directory) / "selected"
-            write_file(source, files[name])
-            result = subprocess.run(["git", "config", "--file", str(source),
-                                     "--no-includes", "--null", "--list"],
-                                    capture_output=True, check=False, timeout=30)
-            if result.returncode:
-                raise Invalid("invalid selected Git configuration")
-            selected = {key.lower() for key in sections["git-configuration"]}
-            for record in result.stdout.split(b"\0"):
-                if not record:
-                    continue
-                key, separator, value = record.partition(b"\n")
-                if not separator:
-                    raise Invalid("invalid Git configuration record")
-                if key.decode("ascii").lower() not in selected:
-                    continue
-                written = subprocess.run(["git", "config", "--file", str(target),
-                                          key.decode("ascii"), value.decode("utf-8")],
-                                         capture_output=True, check=False, timeout=30)
-                if written.returncode:
-                    raise Invalid("failed to select Git configuration")
-            files[name] = target.read_bytes() if target.exists() else b""
+        try:
+            files[name] = git_contract().project(files[name], sections["git-configuration"])
+        except (ValueError, subprocess.SubprocessError) as exc:
+            raise Invalid("invalid selected Git configuration") from exc
 
 
 def target_paths(files, home):
@@ -715,7 +713,7 @@ def pack(stage, output, home, replacement_sha256=None, *, apply_precedence=True)
             files['generated/homebrew-casks.json'] = (json.dumps(data, sort_keys=True) + '\n').encode()
     selected_payload(files, blueprint, home=home)
     portable_paths(files, home)
-    features = validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files)
+    features = validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files) | validate_git(files)
     secure = stage / "secure.age"
     if secure.exists() or secure.is_symlink():
         files["secure.age"] = checked_file(secure, 33 * 1024 * 1024)
@@ -851,7 +849,7 @@ def validate_archive(path, with_provenance=False):
         expected.add('generated/workspace/topology.json')
     required_features = manifest.get('required_features', {})
     supported_versions = {key: (1,) for key in WORKSPACE_EXTENSIONS.values()}
-    supported_versions.update({'shell-integration-placement': (1,), 'shell-integrations': (1,), 'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2, 3, 4, 5), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5, 6)})
+    supported_versions.update({'git-configuration': (2, 3, 4), 'shell-integration-placement': (1,), 'shell-integrations': (1,), 'starship': (1,), 'homebrew-environment': (1,), 'ssh-configuration': (2, 3, 4, 5), 'shell-aliases': (1, 2, 3, 4, 5), 'shell-state': (1, 2, 3, 4, 5, 6)})
     if (not isinstance(required_features, dict) or
             any(type(value) is not int or value not in supported_versions.get(key, ())
                 for key, value in required_features.items())):
@@ -890,7 +888,7 @@ def validate_archive(path, with_provenance=False):
         record = manifest["files"][name]
         if record != {"size": len(data), "sha256": digest(data)}:
             raise Invalid("Bundle integrity mismatch")
-    if required_features != (validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files)):
+    if required_features != (validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files) | validate_git(files)):
         raise Invalid('Bundle capabilities do not match payload')
     return (files, provenance) if with_provenance else files
 
@@ -941,9 +939,10 @@ def inspect_bundle(bundle, home):
     }
     if shell_candidates:
         result['shell_script_candidates'] = shell_candidates
-    if typed is not None:
-        result.update(required_features=validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files), restore_supported=True)
-        if typed._value['schema'] >= 2:
+    git_features = validate_git(files)
+    if typed is not None or git_features:
+        result.update(required_features=validate_workspace(files, exact=True) | validate_ssh(files) | validate_shell(files) | git_features, restore_supported=True)
+        if typed is not None and typed._value['schema'] >= 2:
             result['shell_functional_counts'] = shell_functional_counts(typed)
     return result
 
@@ -999,6 +998,19 @@ def narrow(stage, groups, *, workspace_preview=False):
             if line.strip() and not line.startswith("#"):
                 continue
         output.append(line)
+    # Narrow the generated Git payload as well as the selection before publication.
+    git_file = stage / 'generated/git.conf'
+    if git_file.exists():
+        chosen = parse_blueprint("".join(output).encode())[0]['git-configuration']
+        try:
+            original_git = checked_file(git_file)
+            contract = git_contract()
+            if set(contract.records(original_git)) != set(chosen):
+                candidate = git_file.with_name('git.narrow')
+                write_file(candidate, contract.project(original_git, chosen))
+                os.replace(candidate, git_file)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            raise Invalid('invalid Git selection') from exc
     replacement = path.with_name("blueprint.narrow")
     write_file(replacement, "".join(output).encode())
     os.replace(replacement, path)

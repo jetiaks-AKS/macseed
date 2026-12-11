@@ -179,8 +179,15 @@ blueprint_validate_syntax() {
         workspace_context=true
     fi
 
-    validation_output="$(awk -v workspace_context="$workspace_context" '
+    local git_catalog
+    git_catalog="$(dirname "${BASH_SOURCE[0]}")/../core/git/settings.tsv"
+    validation_output="$(awk -v git_catalog="$git_catalog" -v workspace_context="$workspace_context" '
         BEGIN {
+            while ((getline setting < git_catalog) > 0) {
+                split(setting, fields, "\t")
+                git_keys[fields[1]] = 1
+            }
+            close(git_catalog)
             sections["categories"] = 1
             sections["homebrew-packages"] = 1
             sections["homebrew-casks"] = 1
@@ -280,12 +287,12 @@ blueprint_validate_syntax() {
             }
 
             item_key = current_section SUBSEP $0
-            if (current_section == "git-configuration" &&
-                $0 != "user.name" && $0 != "user.email" &&
-                $0 != "init.defaultBranch" && $0 != "pull.rebase" &&
-                $0 != "core.editor" && $0 != "user.useConfigOnly" &&
-                $0 != "pull.ff") {
-                invalid("Unsupported Git Blueprint item: " $0)
+            if (current_section == "git-configuration" && !($0 in git_keys) &&
+                ($0 !~ /^macseed\.(profile|alias)-[a-z0-9-]+-[0-9a-f]+$/ ||
+                 substr($0,length($0)-24,1) != "-" || substr($0,length($0)-23) !~ /^[0-9a-f]+$/ ||
+                 length($0) > (index($0,"macseed.alias-") == 1 ? 81 : 83) ||
+                 length($0) < (index($0,"macseed.alias-") == 1 ? 40 : 42))) {
+                invalid("Unsupported Git Blueprint item")
                 next
             }
             item_count[item_key]++

@@ -1,0 +1,48 @@
+user.name	1	identity
+user.email	1	identity
+init.defaultBranch	1	branch
+pull.rebase	1	true;false;merges;interactive
+core.editor	1	vi;vim;nano;nvim;code --wait
+user.useConfigOnly	1	true;false
+pull.ff	1	true;false;only
+push.default	2	nothing;current;upstream;simple;matching
+push.autoSetupRemote	2	true;false
+fetch.prune	2	true;false
+rebase.autoSquash	2	true;false
+merge.ff	2	true;false;only
+merge.conflictStyle	2	merge;diff3;zdiff3
+commit.verbose	2	true;false
+diff.algorithm	2	myers;minimal;patience;histogram
+diff.colorMoved	2	no;default;plain;blocks;zebra;dimmed-zebra
+branch.sort	2	refname;-refname;committerdate;-committerdate
+tag.sort	2	refname;-refname;version:refname;-version:refname
+rerere.enabled	2	true;false
+alias.st	2	status;status --short;status -sb
+alias.co	2	checkout
+alias.br	2	branch;branch -v
+alias.ci	2	commit
+alias.lg	2	log --oneline;log --oneline --graph --decorate
+macseed.globalIgnore	2	ignore
+macseed.personalProfile	3	profile
+macseed.workProfile	3	profile
+macseed.globalAttributes	4	attributes
+macseed.sequenceEditor	4	preference
+macseed.pagers	4	preference
+macseed.diffTool	4	preference
+macseed.mergeTool	4	preference
+macseed.signing	4	preference
+macseed.credentials	4	preference
+color.ui	4	auto;always;never;true;false
+core.autocrlf	4	true;false;input
+core.eol	4	lf;crlf;native
+core.safecrlf	4	true;false;warn
+core.quotePath	4	true;false
+status.short	4	true;false
+status.branch	4	true;false
+status.showUntrackedFiles	4	no;normal;all
+log.date	4	short;relative;iso;iso-strict;local;default
+diff.renames	4	true;false;copies
+push.followTags	4	true;false
+fetch.pruneTags	4	true;false
+rebase.autoStash	4	true;false
+rerere.autoupdate	4	true;false

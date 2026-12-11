@@ -180,6 +180,12 @@ class ReliabilityTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(invoke('https://fixture.invalid/repo'), 0)
         self.assertEqual(marker.read_text(), '/usr/bin/false')
+        marker.unlink()
+        (self.home / '.gitconfig').write_text('[filter "sample"]\n required = false\n')
+        env['GIT_CONFIG_GLOBAL'] = str(self.home / '.gitconfig')
+        self.assertNotEqual(invoke('https://fixture.invalid/repo'), 0)
+        self.assertFalse(marker.exists(), 'A blocked CLI configuration must not start clone')
+
 
     def test_macos_read_batch_matches_scalar_and_refreshes_before_apply(self):
         mock_bin = self.root / 'bin'

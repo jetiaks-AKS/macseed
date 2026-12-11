@@ -2317,8 +2317,9 @@ deadline. Increasing local Git receive/resolve/update counters and received byte
 support a ten-minute no-progress limit within an incomplete reported phase; silent phases remain
 deadline-only. Ordinary CLI retains its clone-then-checkout sequence. SSH clones
 in CLI and application Restore use the same inert configuration snapshot and
-per-command SSH options. An ordinary CLI clone on another transport disables
-SSH for that invocation so a Git URL rewrite cannot activate a saved SSH route.
+per-command SSH options. An ordinary CLI clone on another supported transport uses the same bounded clone
+command with SSH disabled. Legacy index inspection and checkout suppress global
+attributes, hooks and filesystem monitors and decline local filters and includes.
 
 Clone requires durable private safety state before launch. It disables interactive
 prompts, credential helpers, hooks/templates, recursive submodules and shared SSH
@@ -2760,15 +2761,20 @@ and intact original settings. Verify exact bytes after publication.
 
 ## Git generated state
 
-`git.conf` is native non-executable Git config containing only `user.name`,
-`user.email`, `init.defaultBranch`, `pull.rebase`, `core.editor`,
-`user.useConfigOnly`, `pull.ff`. Read via `git config --file ... --no-includes`;
-reject unknown/duplicate keys, never execute the file.
+`git.conf` uses native Git config syntax. Readers use `git config --file ...
+--no-includes` and reject unknown and duplicate keys. The seven historical
+requirements retain their names and selection behavior: `user.name`, `user.email`,
+`init.defaultBranch`, `pull.rebase`, `core.editor`, `user.useConfigOnly` and `pull.ff`.
+Bundle V1 declares the highest Git feature in the selected payload. Historical keys
+alone need no Git feature declaration. Everyday settings, aliases and global ignore
+rules in their historical forms require version 2. Historical personal/work profile
+records use version 3. Additional selections and extended forms use version 4.
+Projection recomputes the exact feature for the selected records.
 
-Discovery reads direct global-file entries with origin checks. `include`/
-`includeIf` in `~/.gitconfig` or XDG global files makes the category externally
-managed: Discovery publishes an empty snapshot with warning; target Preview/
-Bootstrap preserves such configuration. Included files are not transferred.
+Discovery reads direct global-file entries with origin checks. The qualified
+profile graph below is the only supported include graph. Other includes in the
+primary or XDG global file mark the category externally managed. Discovery emits
+an empty snapshot with a warning and Restore preserves the configuration.
 Ambiguous keys across direct global files are excluded at source and block target
 action. `GIT_CONFIG_GLOBAL`, symlinks and foreign ownership block automatic Apply.
 
@@ -2779,24 +2785,206 @@ none. Stale absent-key selection warns without deletion. Without Blueprint all
 present supported keys participate.
 
 `user.name`/`user.email` must be nonempty single-line control-free strings.
-Git validates `init.defaultBranch`. `pull.rebase` accepts
+Git validates `init.defaultBranch`. The identity, branch, profile and Git data-path
+checks exclude recognized credential material. Unsupported recognized preferences
+produce partial Capture coverage without exposing their values. `pull.rebase` accepts
 `true/false/merges/interactive`; `user.useConfigOnly` accepts `true/false`;
 `pull.ff` accepts `true/false/only`. Discovery normalizes Git-valid boolean forms.
-`core.editor` supports only `vi`, `vim`, `nano`, `nvim`, `code --wait` when the
-executable is available in PATH; it is neither run for testing nor installed.
+The historical editor values are `vi`, `vim`, `nano`, `nvim` and `code --wait`.
+The provider and additional editor forms are listed below.
 
 Preview shows keys, not values. Bootstrap creates only selected missing direct
 global entries and verifies value/origin. Matching state is no-op; differing or
 multiple values and unavailable editors warn and preserve the target. Observation
-failure blocks mutation; unrelated entries remain. Ordinary Bootstrap does not replace values.
+failure blocks mutation and preserves unrelated entries. Preview checks the physical
+HOME-relative origin, Git lock, directory chain, mode, ACLs, metadata and proposed
+size. Each direct configuration file used for scalar publication is limited to 1 MiB.
+Ordinary Bootstrap does not replace values.
 
 Bundle Restore plans `set_setting` for selected differing scalars and restores the
-saved value in its unique validated physical origin. It re-observes count/value/
-origin before writing with native Git fixed-value matching, then verifies the
-saved value and single origin. Matching values are no-op; unselected keys remain
-untouched. Multiple values/origins, includes, externally managed files, unavailable
+saved value in its unique validated physical origin. Native Git edits a private
+copy after Core confirms the unique old value and origin.
+Core confirms the ordered rows, rechecks both global files under the destination
+Git lock, then publishes through the guarded file exchange. A missing file uses
+exclusive creation. Predecessor and uncertain-publication evidence stays in private
+local recovery directories. Verification checks the saved value and single origin.
+Matching values are no-op and unselected keys remain untouched. Multiple values/origins, unsupported includes, externally managed files, unavailable
 saved editors and observation errors retain their existing protections. Restore
 never removes keys or changes Capture semantics.
+
+### Personal and work Git identity profiles
+
+Under **Git Configuration**, each identity selects one relationship. Bundle V1
+saves its declaration order, scope, portable fragment location and static
+`user.name` and `user.email`. Up to 32 disjoint scopes are supported. Historical
+**Personal Identity** and **Work Identity** keep their identifiers. Other profiles
+use the fragment basename as their display name and a stable identifier derived
+from the full portable path. Global defaults
+remain separate selections. Selected names, emails and paths are private data in
+the ordinary unencrypted Bundle. Unselected identities, fragment comments and other
+file contents stay out of the selected Git payload.
+
+| Element | Qualified form |
+| --- | --- |
+| Global file | A single user-owned `~/.gitconfig`. Each direct default identity key occurs at most once, before the first include. An additional XDG global file, competing system identity or system include/file-consumer directive blocks profile qualification. |
+| Condition | One direct `[includeIf "gitdir:~/Projects/Work/"]`-style condition per profile. The trailing slash includes repositories below that directory. Scopes have 1–8 literal ASCII components, at most 256 characters total. Each component has at most 63 characters, starts with a letter or digit and may contain letters, digits, spaces, underscores, dots and hyphens. A trailing space or dot is unsupported. Roots must be disjoint even under case folding. |
+| Fragment | Historical locations are `~/.gitconfig-ROLE`, `~/.config/git/ROLE.inc` and `~/.config/git/ROLE.gitconfig`. Custom names include `.gitconfig-NAME`, `NAME.gitconfig` and extensionless or `.inc`/`.conf`/`.cfg` fragments in qualified Git directories. Relative locations resolve from the primary file. Execute creates missing safe ancestors at mode 0700. Preview never creates directories. |
+| Contents | Exactly one value for each identity key, in either order. Each value is nonblank, at most 512 UTF-8 bytes and excludes the Unicode Other categories (control, format, surrogate, private-use and unassigned). Primary and fragment files are bounded to 64 KiB and 8 KiB. Nested includes, extra keys, ambiguous origins, shared declarations and unsafe files or ancestors block qualification. |
+
+The primary and fragments must be direct, single-link, user-owned regular files
+with mode `0600`, `0640` or `0644`. The filesystem guards check directory
+ownership, ACLs, flags and extended attributes. Publication requires support for
+exclusive rename and atomic exchange on the destination volume.
+
+Macseed parses the held file bytes through native Git with includes disabled. It
+constructs a temporary global configuration containing only admitted declarations
+and checks both identity values, global scope and physical origin using native
+Git in disposable repositories inside each scope and outside all scopes.
+Repository-local settings, environment overrides and commit authorship are outside
+this global-configuration check. For a linked worktree Git matches its resolved
+Git directory. A checkout under Personal linked to a main repository under Work
+used the Work fragment in the disposable Restore test. [Git conditional includes](https://git-scm.com/docs/git-config#_conditional_includes)
+
+Prepare observes active declarations, selected candidate files and directory
+identities together. Execute rechecks that evidence and takes exclusive Git
+configuration locks. New fragments are created without replacement, then verified
+before one guarded primary-file publication activates the declarations. A matching
+inactive fragment can be adopted. Explicit global ignore, attributes, mailmap,
+commit template and ignored-revisions file references must resolve through direct
+HOME-relative or HOME-absolute paths with safe ancestors. Indirect or shared
+references, differing fragments and dangling active includes block profile recovery. Existing comments, unrelated settings, file
+metadata and declaration order are preserved within the qualified publication
+forms. If a race interrupts activation, a newly created fragment may remain
+inactive. The guarded publisher retains predecessor or pending recovery evidence.
+After an interrupted writer, inspect any surviving Git lock or pending recovery
+directory before retrying. Fresh preparation can adopt an unchanged fragment.
+Check independently reopens
+the graph and verifies the selected bindings. A matching repeat performs no writes.
+
+The Workspace clone and hook gates are independent. An admitted identity graph
+does not authorize a clone through a live conditional include. Effective-endpoint
+qualification remains part of Developer Environment Integration.
+
+### Everyday Git settings and aliases
+
+| Selected requirement | Accepted saved values | Effect during subsequent Git use |
+| --- | --- | --- |
+| `push.default` | `nothing`, `current`, `upstream`, `simple`, `matching` | Selects the default push refspec behavior. |
+| `push.autoSetupRemote` | Boolean | Sets upstream tracking on a qualifying first default push. |
+| `fetch.prune` | Boolean | Prunes stale remote-tracking refs according to the fetch refspec. |
+| `rebase.autoSquash` | Boolean | Reorders fixup and squash commits during interactive rebase. |
+| `merge.ff` | Boolean or `only` | Controls fast-forward merging. |
+| `merge.conflictStyle` | `merge`, `diff3`, `zdiff3` | Selects conflict-marker style. |
+| `commit.verbose` | Boolean | Controls the diff shown while composing a commit. |
+| `diff.algorithm` | `myers`, `minimal`, `patience`, `histogram` | Selects the diff algorithm. |
+| `diff.colorMoved` | `no`, `default`, `plain`, `blocks`, `zebra`, `dimmed-zebra` | Selects moved-line coloring. |
+| `branch.sort` | `refname`, `committerdate`, optionally prefixed with `-` | Orders branch listings. |
+| `tag.sort` | `refname`, `version:refname`, optionally prefixed with `-` | Orders tag listings. |
+| `rerere.enabled` | Boolean | Records and reuses conflict resolutions during subsequent Git operations. |
+
+Discovery canonicalizes the supported Git boolean spellings, including bare
+true and explicitly empty false for these new boolean keys. Equivalent target
+booleans satisfy the requirement. Restore replaces ordinary supported scalar
+drift in a unique direct origin. It preserves conflicting bare values and
+unrecognized target forms. The extended catalog includes `color.ui`, line-ending
+and path quoting preferences, short/branch/untracked status, fixed log-date
+styles, rename detection, `push.followTags`, `fetch.pruneTags`, `rebase.autoStash`
+and `rerere.autoupdate`. These settings affect future user Git commands. Macseed
+never pushes tags, prunes refs, rebases or stages resolutions as part of recovery.
+A selected `push.default=matching` uses capability 4. It affects which branches a
+subsequent user-initiated default push publishes. Macseed issues no push. The catalog defines the exact
+saved scalar values. [Git setting catalog](../../modules/core/git/settings.tsv)
+
+Each alias is selectable independently. Ordinary `alias.NAME` and the native
+`[alias "NAME"] command` spelling retain their exact parsed values. The latter
+supports spaces, case and Unicode when the target Git advertises subsection
+aliases. The five historical keys retain their selection identities. Additional
+IDs bind the exact physical key. Examples include `status -sb`,
+`log --graph --oneline -12`, `log --format="%h %s"` and `diff --cached --stat`.
+Only known Git builtins, bounded options, format strings, refs and relative
+arguments are admitted. Shell aliases, leading Git options, external commands,
+execution switches, credential-like values and ambiguous definitions are excluded.
+Macseed never invokes the alias. Differing target aliases are preserved.
+[Git aliases](https://git-scm.com/docs/git-config#Documentation/git-config.txt-alias)
+
+### Global ignore rules
+
+`macseed.globalIgnore` is one selectable generated requirement. Its private
+value encodes a binding kind (`dot`, `xdg`, `default` or a canonical `path-` token), a colon and canonical
+base64 for the exact UTF-8 bytes (up to 32 KiB). Only an explicit binding
+publishes `core.excludesFile`. Macseed never installs the generated
+`macseed.globalIgnore` key into Git. The ordinary Bundle is unencrypted.
+
+A single direct `core.excludesFile` may name `~/.gitignore_global`,
+`~/.config/git/ignore` or another qualified HOME file, such as
+`~/Rules/team.ignore`, using tilde or the matching source HOME path. Restore
+writes the portable tilde spelling when adding a binding. With no explicit
+setting, Git's standard XDG ignore file is eligible when no system override or
+unqualified system include intervenes. An unreferenced `~/.gitignore_global`
+is unmanaged. G1 restricts XDG to its default HOME location. Project
+`.gitignore` files, repository exclude files, external destinations and ignored
+project contents stay outside the Bundle. [Git ignore precedence and syntax](https://git-scm.com/docs/gitignore)
+
+Capture preserves comments, ordering, negation, escapes, CRLF and final-newline
+state. It excludes the entire file on unsupported metadata, control bytes,
+recognized credential material or source-manager markers. Eligible files are
+user-owned, regular, single-link, mode 0600, 0640 or 0644, without file flags,
+extended ACL entries or xattrs other than OS provenance. Recovery checks the
+HOME-relative directory chain by descriptor and rejects symlinks, writable-by-others
+parents and repository or manager roots. It creates missing qualified parents
+with mode 0700 and publishes a complete new file at mode 0600 with an exclusive
+rename. Existing matching bytes retain their metadata. Differing files and
+conflicting bindings are preserved. An explicit dot-file binding cannot hide
+existing active XDG rules.
+
+Preview binds the selected direct observations and ignore-file evidence to the
+prepared plan. Apply rechecks them before writing. File creation precedes a new
+binding. A failure between the two may leave the qualified file available for a
+fresh Preview and retry. Independent Check compares both effective global
+binding and bytes. Repository-specific ignore precedence and runtime alias
+execution are outside this predicate. Workspace continues to protect staged,
+dirty, untracked and ignored paths during checkout.
+
+### Practical Git recovery matrix
+
+Each row uses existing Git Configuration selection. Ordered or coupled directives
+form a single requirement, so narrowing a Bundle cannot detach a tool override,
+a credential reset, a signing reference or a file from its binding. The item inventory is bounded
+to 2,048 selections. Generated compound input is bounded to 1 MiB.
+
+| Requirement | Supported forms | Qualification boundary |
+| --- | --- | --- |
+| Global attributes | Standard XDG attributes or one direct `core.attributesFile` under HOME. Exact bytes including comments, CRLF and final newline state. Explicit text/EOL values, unset/reset text, diff and export-ignore, and unset merge (`-merge`). | Git can expand bare `text` and `export-ignore` through a system or repository macro. An explicit `!merge` can select an external `merge.default` driver. Capture and recovery exclude the whole file in either case. Existing v4 records remain inspectable. Filters, named drivers, custom macros, working-tree encoding and unsupported patterns are excluded. File/origin conflicts preserve the target. [Git attributes](https://git-scm.com/docs/gitattributes) |
+| Custom Git data paths | Examples include `~/Rules/team.gitignore`, `~/Rules/team.gitattributes` and `~/.config/git/profiles/Studio.inc`. File kinds use customary Git filenames or a Git-specific directory. Examples of dedicated Git directories include `~/.config/git` and `~/.gitconfig.d`. The portable path is bounded to 12 components and 384 UTF-8 bytes. | Ownership, links, metadata and ancestor checks apply before creating parents or publishing. Existing active default data cannot be silently displaced. Repository-owned, app/startup, external, shared or secret destinations are excluded. |
+| Core and sequence editor | `vi`, `vim`, `nano`, `nvim`, `emacs`, `emacsclient -c`, `code --wait`, `subl -w`, `mate -w`. Each editor is independent. | Resolve the named target-local program. Shell commands and arbitrary launchers require an execution contract. |
+| Pagers | `core.pager` and per-command log/diff/show/branch/tag/blame/reflog/status/grep/config pagers. Boolean per-command selection, empty pager, `cat`, `less`, `less -FRX`, `less -R`, `more`, `delta`. | Keep direct values together. External pipelines and unqualified programs are excluded. |
+| Diff and merge tools | Separate groups for `tool`, `guitool`, known native tool path and supported prompt, backup, temporary-file and trust-exit settings. Vim/Neovim diff, FileMerge, Meld, KDiff3, Beyond Compare, P4Merge and TkDiff use their named executables. | Target must resolve the qualified implementation. Custom `cmd`, external drivers and ambiguous cross-tool fallbacks are excluded. Git can inherit a mergetool command or path when a difftool-specific one is absent. |
+| SSH signing | `gpg.format=ssh`, optional standard signer, commit/tag booleans and one public `key::` reference or direct `~/.ssh/NAME.pub` with the captured public blob fingerprint. | Recheck target public bytes. No private-key access, agent use, signing operation or allowed-signers trust database transfer. |
+| OpenPGP signing | Full 40-hex v4 key or subkey fingerprint, optional exact-key `!`, standard GnuPG program, `commit.gpgSign` and `tag.gpgSign`. | Match the public packet fingerprint and KBX v1 index in the target default public keybox. Competing stores and configuration that can redirect the keyring block qualification. Short IDs, secret material, keyboxd, other formats and external stores have no qualified correspondence. Signing usability requires separate evidence. |
+| Credential helpers | Exact ordered empty resets and `osxkeychain`, `manager` or `manager-core`, including registered GCM paths. HTTPS host contexts and `useHttpPath` are supported. The exact GitHub CLI `!gh auth git-credential` declaration, including registered absolute paths, is admitted for GitHub and Gist. GCM explicit storage is restricted to `keychain` or `none`. | Qualify program metadata without invoking it. Preserve order and reset semantics. Reject competing origins, unqualified stores, extra credential settings, arbitrary shell snippets, credentials embedded in URLs, tokens and plaintext helpers. Keychain contents and remote authentication stay outside recovery. [Git credentials](https://git-scm.com/docs/gitcredentials) · [GitHub CLI](https://cli.github.com/manual/gh_auth_setup-git) · [GCM configuration](https://github.com/git-ecosystem/git-credential-manager/blob/main/docs/configuration.md) |
+
+Custom ignore filenames include `gitignore` or `.gitignore` with an optional
+dot, dash or underscore suffix, and files ending in `.gitignore` or `.ignore`.
+Attributes use the corresponding `gitattributes` name or `.gitattributes`
+suffix. Inside a Git directory, `ignore`, `excludes` and `attributes` naming
+families also accept descriptive suffixes. The portable-path and command
+grammars define the full accepted spellings.
+[Git data paths](../../modules/core/git/data_paths.py) · [Alias and provider forms](../../modules/core/git/preferences.py)
+
+Target provider evidence includes the resolved executable, installation origin,
+ownership, permissions and file identity. Supported origins are platform tools,
+registered application launchers and matching installed Homebrew formulae. A
+matching name on an arbitrary PATH is insufficient. Capture and Check do not
+launch providers. In ordinary Git use the user's environment and repository
+configuration can override a global preference. Check verifies the admitted
+global declarations and qualified local dependencies. Repository-local and system
+attributes can independently affect a subsequent user checkout.
+
+Managed Git uses noninteractive editor and pager settings. Workspace clone
+suppresses credential helpers and global attributes. Qualified identity includes
+still encounter the independent clone gate. Broader effective-endpoint integration,
+proprietary Git client preferences, unpushed commits and working-tree contents
+are outside this contract.
 
 ## SSH configuration
 

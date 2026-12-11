@@ -2333,7 +2333,7 @@ _Task._launch = _fixture_ignored_constraint
         (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 26.7.1\n')
 
 
-    def fixture(self, real=False, workspace=False, ssh=False, shell=False):
+    def fixture(self, real=False, workspace=False, ssh=False, shell=False, git=False):
         (self.project / 'scripts').mkdir(exist_ok=True)
         shutil.copy2(ROOT / 'scripts/ssh-identity-migrate.sh', self.project / 'scripts/ssh-identity-migrate.sh')
         self.home.chmod(0o700)
@@ -2364,6 +2364,7 @@ esac
             entry.write_text(entry.read_text().replace(marker, marker + '\n'.join(
                 name + '() { return 1; }' for name in disabled
                 if not (workspace and name == 'discover_workspace')
+                and not (git and name == 'discover_git')
                 and not (ssh and name == 'discover_ssh_configuration')
                 and not (shell and name == 'discover_zsh')) + '\n'))
         self.selection = {'categories': ['homebrew-packages'], 'items': {}, 'secure_identities': []}
@@ -2414,6 +2415,131 @@ esac
                            b'Host production\n HostName production.invalid\n User deploy\n' + suffix)
         target.chmod(0o600)
         return target
+
+    def test_git_profile_capture_default_full_narrow_and_stale(self):
+        self.fixture(git=True)
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        root = self.home / '.gitconfig'
+        root.write_text('[user]\n name = Default\n email = default@example.invalid\n'
+                        '[includeIf "gitdir:~/Work/"]\n path = ~/.gitconfig-work\n'
+                        '[includeIf "gitdir:~/Personal/"]\n path = .gitconfig-personal\n')
+        for role in ('work', 'personal'):
+            (self.home / ('.gitconfig-' + role)).write_text(
+                f'# excluded comment\n[user]\n name = {role}\n email = {role}@example.invalid\n')
+        selected = dict(categories=['git-configuration'], items={}, secure_identities=[])
+        full = self.prepare(selected)
+        row = next(r for r in full['inventory'] if r['domain'] == 'git-configuration')
+        self.assertEqual({i['item_id']: i['label'] for i in row['items']}, {
+            'macseed.personalProfile': 'Personal Identity', 'macseed.workProfile': 'Work Identity',
+            'user.name': 'user.name', 'user.email': 'user.email'})
+        for selection, keys in [(selected, {i['item_id'] for i in row['items']}),
+                                (dict(categories=[], items={'git-configuration': ['macseed.workProfile']},
+                                      secure_identities=[]), {'macseed.workProfile'})]:
+            prepared = self.prepare(selection)
+            archive = self.root / (str(len(keys)) + '.mbt')
+            result, events = self.execute(prepared['prepared_capture_id'], selection, archive)
+            self.assertEqual(result.returncode, 0, events)
+            files = bundle.validate_archive(archive)
+            self.assertEqual(bundle.validate_git(files), {'git-configuration': 3})
+            contract = bundle.git_contract()
+            records = contract.records(files['generated/git.conf'])
+            self.assertEqual(set(records), keys)
+            self.assertEqual(contract.profiles.decode('macseed.workProfile', records['macseed.workProfile']),
+                             [0, 'Work', '.gitconfig-work', 'work', 'work@example.invalid'])
+            self.assertNotIn(b'excluded comment', archive.read_bytes())
+            self.assertNotIn(b'work@example.invalid', result.stdout + result.stderr)
+        (self.home / '.gitconfig-work').write_text('[user]\n name = Changed\n email = work@example.invalid\n')
+        result, _ = self.execute(full['prepared_capture_id'], selected)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'captured.mbt').exists())
+
+    def test_git_practical_capture_relationships(self):
+        self.fixture(git=True)
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        contract = bundle.git_contract()
+        prefs = contract.preferences
+        alias = prefs.alias_id('alias.Équipe Paris.command')
+        config = ['[alias "Équipe Paris"]', 'command = log --graph --oneline -12',
+                  '[alias]', 'unsafe = !never-run', '[credential]', 'helper =', 'helper = osxkeychain',
+                  '[core]', 'attributesFile = ~/Rules/team.gitattributes', '[sequence]', 'editor = vim',
+                  '[pager]', 'log = false', '[diff]', 'tool = vimdiff', '[merge]', 'tool = vimdiff',
+                  '[user]', 'name = Default']
+        rules = self.home / 'Rules/team.gitattributes'
+        rules.parent.mkdir()
+        rules.write_bytes(b'*.txt text=auto eol=lf\r\n')
+        keys = {alias, 'macseed.credentials', 'macseed.sequenceEditor', 'macseed.pagers',
+                'macseed.diffTool', 'macseed.mergeTool', 'macseed.globalAttributes', 'user.name'}
+        for scope in ('Studio', 'Travel', 'Client'):
+            fragment = '.config/git/' + scope + '.inc'
+            config.extend([f'[includeIf "gitdir:~/{scope}/"]', f'path = ~/{fragment}'])
+            target = self.home / fragment
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(contract.profiles.fragment(scope, scope.lower() + '@example.invalid'))
+            keys.add(contract.profiles.key_for(contract.profiles.role_of(fragment)))
+        (self.home / '.gitconfig').write_text('\n'.join(config) + '\n')
+        full = dict(categories=['git-configuration'], items={}, secure_identities=[])
+        plan = self.prepare(full)
+        inventory = next(r for r in plan['inventory'] if r['domain']=='git-configuration')
+        self.assertEqual(inventory['reason'], 'source_partial')
+        labels = {i['item_id']: i['label'] for i in inventory['items']}
+        self.assertEqual(set(labels), keys)
+        self.assertEqual(labels[alias], 'Alias: Équipe Paris')
+        self.assertIn('Identity: Studio', labels.values())
+        for selection, expected in ((full, keys), (dict(categories=[], items={'git-configuration':[alias]},
+                                                          secure_identities=[]), {alias})):
+            prepared = plan if selection == full else self.prepare(selection)
+            archive = self.root / (str(len(expected)) + '.mbt')
+            result, events = self.execute(prepared['prepared_capture_id'], selection, archive)
+            self.assertEqual(result.returncode, 0, events)
+            files = bundle.validate_archive(archive)
+            self.assertEqual(bundle.validate_git(files), {'git-configuration':4})
+            data = contract.records(files['generated/git.conf'])
+            self.assertEqual(set(data), expected)
+            self.assertEqual(prefs.decode(alias,data[alias])[0], [['alias.Équipe Paris.command','log --graph --oneline -12']])
+            if selection == full:
+                self.assertEqual(prefs.decode('macseed.credentials',data['macseed.credentials'])[0],
+                                 [['credential.helper',''],['credential.helper','osxkeychain']])
+                self.assertEqual(contract.ignore.decode(data['macseed.globalAttributes'],'attributes')[1], rules.read_bytes())
+
+    def test_everyday_git_capture_selection_and_content_freshness(self):
+        self.fixture(git=True)
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        target = self.home / '.gitignore_global'
+        target.write_bytes(b'*.tmp\r\n!keep.tmp')
+        (self.home / '.gitconfig').write_text('[core]\n excludesFile = ~/.gitignore_global\n'
+            '[alias]\n st = status -sb\n co = !private-alias-command\n'
+            '[fetch]\n prune = true\n[user]\n name = Fixture\n'
+            '[credential]\n helper = private-credential-reference\n')
+        secret = 'ghp_' + 'x' * 24
+        with (self.home / '.gitconfig').open('a') as source:
+            source.write('[user]\n email = ' + secret + '\n')
+        selected = dict(categories=['git-configuration'], items={}, secure_identities=[])
+        full = self.prepare(selected)
+        row = next(row for row in full['inventory'] if row['domain'] == 'git-configuration')
+        self.assertEqual({entry['item_id'] for entry in row['items']},
+                         {'macseed.globalIgnore', 'alias.st', 'fetch.prune', 'user.name'})
+        self.assertEqual(next(item['label'] for item in row['items'] if item['item_id'] == 'macseed.globalIgnore'),
+                         'Global Ignore Rules')
+        target.write_bytes(b'# fixture\n*.tmp\r\n!keep.tmp')
+        result, events = self.execute(full['prepared_capture_id'], selected)
+        self.assertEqual(result.returncode, 2, events)
+        self.assertFalse((self.root / 'captured.mbt').exists())
+        for keys, expected in ((['user.name'], {}), (['alias.st', 'macseed.globalIgnore'], {'git-configuration': 2})):
+            chosen = dict(categories=[], items={'git-configuration': keys}, secure_identities=[])
+            plan = self.prepare(chosen)
+            destination = self.root / (keys[0] + '.mbt')
+            result, events = self.execute(plan['prepared_capture_id'], chosen, destination)
+            self.assertEqual(result.returncode, 0, events)
+            files = bundle.validate_archive(destination)
+            contract = bundle.git_contract()
+            records = contract.records(files['generated/git.conf'])
+            self.assertEqual(set(records), set(keys))
+            self.assertEqual(bundle.validate_git(files), expected)
+            if 'macseed.globalIgnore' in records:
+                self.assertEqual(contract.ignore.decode(records['macseed.globalIgnore']), ('dot', target.read_bytes()))
+            for private in (b'private-alias-command', b'private-credential-reference', b'!keep.tmp', secret.encode()):
+                self.assertNotIn(private, result.stdout + result.stderr)
+                self.assertNotIn(private, files['generated/git.conf'])
 
     def test_legacy_shell_category_capture_with_script_policy(self):
         self.fixture(shell=True)

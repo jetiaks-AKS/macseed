@@ -115,8 +115,8 @@ execution on 23 October 2026 took about 19 seconds. Use focused checks first and
 honor task-specific limits on full local runs. Repeat `--case` to select several
 methods in one process; full IDs from `--list` or `Class.method` are accepted.
 
-`scripts/test.sh` owns the canonical Core suite inventory: **48 suites / 1035 Python
-methods**, plus **9 Bundled Age Python methods** owned by Desktop (**1044 total**).
+`scripts/test.sh` owns the canonical Core suite inventory: **48 suites / 1055 Python
+methods**, plus **9 Bundled Age Python methods** owned by Desktop (**1064 total**).
 The admitted Graceful Stop (23), cancellation mocks (10) and external SSH identity
 (10) methods run as three whole suites in mandatory regression. Bundled Age runs
 once in the mandatory Desktop job, outside the Core inventory. Registration is

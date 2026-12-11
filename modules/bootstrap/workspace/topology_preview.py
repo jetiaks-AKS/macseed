@@ -112,7 +112,7 @@ class Inspector(discovery.Observer):
             assert args[0] == 'config' and '--no-includes' in args
             environment = {key: value for key, value in environment.items() if key not in (
                 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM')}
-        result = self.reader([self.git, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+        result = self.reader([self.git, '-c', 'core.attributesFile=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
                               '-c', 'submodule.recurse=false', '--no-optional-locks',
                               '-C', str(path), *args], min(15, remaining), env=environment)
         self.remember([str(path), args, result.returncode, hashlib.sha256(result.stdout).hexdigest()])

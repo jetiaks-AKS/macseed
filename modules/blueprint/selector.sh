@@ -82,11 +82,18 @@ blueprint_selector_load_items() {
             ;;
         git-configuration)
             load_git_configuration || return 2
-            local index
-            for index in 0 1 2 3 4 5 6; do
+            local index git_labels
+            local -a named_items
+            git_labels="$(python3 -B "$GIT_DOMAIN_DIR/snapshot.py" < "$file")" || return 2
+            while IFS=$'\t' read -r first second; do
+                [[ -n "$first" ]] || continue
+                index="$(git_configuration_index "$first")" || return 2
+                named_items[$index]="$second"
+            done <<< "$git_labels"
+            for index in "${!GIT_CONFIGURATION_KEYS[@]}"; do
                 [[ "${GIT_CONFIGURATION_SET[$index]}" == true ]] || continue
                 BLUEPRINT_SELECTOR_ITEMS+=("${GIT_CONFIGURATION_KEYS[$index]}")
-                BLUEPRINT_SELECTOR_LABELS+=("${GIT_CONFIGURATION_KEYS[$index]}")
+                BLUEPRINT_SELECTOR_LABELS+=("${named_items[$index]:-${GIT_CONFIGURATION_KEYS[$index]}}")
             done
             ;;
     esac

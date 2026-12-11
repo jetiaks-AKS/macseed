@@ -228,7 +228,7 @@ def command(remote, path, branch, ssh_config='/dev/null', *, observe=None):
             ('://' in remote and not remote.startswith(('https://', 'ssh://', 'file://'))) or
             '::' in remote):
         raise ValueError('unsupported transport')
-    config = read(['git', 'config', '--null', '--list'], cwd='/')
+    config = read(['git', 'config', '--no-includes', '--null', '--list'], cwd='/')
     if config.returncode != 0:
         raise ValueError('configuration unavailable')
     if observe is not None:
@@ -237,7 +237,9 @@ def command(remote, path, branch, ssh_config='/dev/null', *, observe=None):
         key = record.partition(b'\n')[0].lower()
         if key.startswith((b'filter.', b'url.', b'include', b'remote.', b'uploadpack.')):
             raise ValueError('unsupported clone configuration')
-    environment = dict(os.environ, LC_ALL='C', GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/usr/bin/false',
+    environment = dict(os.environ, LC_ALL='C', GIT_ATTR_NOSYSTEM='1', GIT_PAGER='cat',
+                       GIT_EDITOR='/usr/bin/false', GIT_SEQUENCE_EDITOR='/usr/bin/false',
+                       GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/usr/bin/false',
                        SSH_ASKPASS='/usr/bin/false', SSH_ASKPASS_REQUIRE='never', GIT_SSH_VARIANT='ssh',
                        GIT_SSH_COMMAND='ssh -F ' + shlex.quote(ssh_config) + ' -o BatchMode=yes -o StrictHostKeyChecking=yes '
                        '-o AddKeysToAgent=no '
@@ -246,7 +248,7 @@ def command(remote, path, branch, ssh_config='/dev/null', *, observe=None):
                        '-o PermitLocalCommand=no -o ClearAllForwardings=yes -o ForwardAgent=no')
     arguments = ['git', '-c', 'credential.helper=', '-c', 'credential.interactive=false',
                  '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
-                 '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'submodule.recurse=false',
+                 '-c', 'core.attributesFile=/dev/null', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'submodule.recurse=false',
                  '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
                  '-c', 'protocol.ssh.allow=always', '-c', 'protocol.file.allow=always',
                  'clone', '--progress', '--no-local', '--no-recurse-submodules', '--template=',
@@ -409,15 +411,12 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] in ('--transport-preview', '--cli-clone'):
         operation, remote, destination = sys.argv[1:]
         try:
-            if not uses_ssh(remote):
-                if operation == '--transport-preview':
-                    return 0
-                # Preserve ordinary CLI behavior while preventing an unqualified
-                # URL rewrite from switching this route into SSH.
-                return subprocess.run(['git', 'clone', remote, destination],
-                                      env=dict(os.environ, GIT_SSH_COMMAND='/usr/bin/false')).returncode
             with ExitStack() as scratch:
-                arguments, environment = command(remote, destination, None, ssh_configuration(scratch))
+                ssh = uses_ssh(remote)
+                config = ssh_configuration(scratch) if ssh else '/dev/null'
+                arguments, environment = command(remote, destination, None, config)
+                if not ssh:
+                    environment['GIT_SSH_COMMAND'] = '/usr/bin/false'
                 if operation == '--transport-preview':
                     return 0
                 return subprocess.run(arguments, env=environment, cwd='/', stdin=subprocess.DEVNULL,

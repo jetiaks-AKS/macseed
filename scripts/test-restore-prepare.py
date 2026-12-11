@@ -9,6 +9,7 @@ import plistlib
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1711,6 +1712,278 @@ verify_workspace_folders() {
         second = self.plan_result()
         self.assertTrue(all(r['disposition'] == 'satisfied' for r in second['plan'] if r['domain'] == 'git-configuration'))
 
+    def test_git_identity_profiles_restore_origins_stale_check_and_noop(self):
+        self.allow_application_bootstrap()
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        keys = ['user.name', 'user.email', 'macseed.personalProfile', 'macseed.workProfile',
+                'macseed.globalIgnore', 'alias.st']
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\n' + '\n'.join(keys) + '\n')
+            .replace('[workspace-folders]\nProjects', '[workspace-folders]\n'))
+        profiles = bundle.git_contract().profiles
+        raw = b'[user]\n name = Default\n email = default@example.invalid\n[macseed]\n'
+        for order, role in enumerate(('work', 'personal')):
+            record = [order, role.title(), '.gitconfig-' + role, role.title(), role + '@example.invalid']
+            raw += b' ' + profiles.KEYS[role].split('.')[1].encode() + b' = ' + profiles.encode(record) + b'\n'
+        rules = b'*.local\n'
+        raw += b' globalIgnore = ' + bundle.git_contract().ignore.encode('dot', rules) + b'\n[alias]\n st = status -sb\n'
+        bundle.write_file(self.stage / 'generated/git.conf', raw)
+        self.pack()
+        root = self.home / '.gitconfig'
+        original = b'# unrelated fixture\n[color]\n ui = auto\n'
+        root.write_bytes(original)
+        def rows(plan):
+            return {r['item_id']: r['disposition'] for r in plan['plan'] if r['domain'] == 'git-configuration'}
+        subset = dict(categories=[], items={'git-configuration': [
+            'restore:' + hashlib.sha256(b'git-configuration\0macseed.personalProfile').hexdigest()]})
+        plan = self.plan_result(selection=subset)
+        self.assertEqual(rows(plan), {keys[2]: 'planned'})
+        work = self.home / '.gitconfig-work'
+        personal = self.home / '.gitconfig-personal'
+        personal.write_text('[user]\n name = Existing\n email = other@example.invalid\n')
+        _, events = self.execute(plan['prepared_plan_id'], selection=subset)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertEqual(rows(self.plan_result(selection=subset)), {keys[2]: 'conflict'})
+        self.assertEqual(root.read_bytes(), original)
+        personal.unlink()
+        result, events = self.execute(self.plan_result(selection=subset)['prepared_plan_id'], selection=subset)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertFalse(work.exists())
+        self.assertNotIn('Default', root.read_text())
+        self.assertEqual(set(bundle.git_contract().records((self.project / 'config/generated/git.conf').read_bytes())), {keys[2]})
+        plan = self.plan_result()
+        self.assertEqual(rows(plan), {k: 'satisfied' if k == keys[2] else 'planned' for k in keys})
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        verified = events[-2]['data']['verification']['details']['verification_records']
+        self.assertEqual({r['item_id'] for r in verified if r['domain']=='git-configuration' and r['conformity']=='verified'}, set(keys))
+        self.assertIn(original, root.read_bytes())
+        self.assertEqual((self.home / '.gitignore_global').read_bytes(), rules)
+        self.assertLess(root.read_bytes().index(b'gitdir:~/Work/'), root.read_bytes().index(b'gitdir:~/Personal/'))
+        def git(repo, *args):
+            return subprocess.check_output(['/usr/bin/git', '-C', str(repo), *args], env=self.environment)
+        for directory in ('Personal', 'Work', 'Outside'):
+            repo = self.home / directory / 'repo'
+            repo.mkdir(parents=True)
+            git(repo, 'init', '-q', '--template=')
+            expected = 'Default' if directory == 'Outside' else directory
+            origin = root if directory == 'Outside' else self.home / ('.gitconfig-' + directory.lower())
+            for key, value in [('user.name', expected), ('user.email', expected.lower() + '@example.invalid')]:
+                self.assertEqual(git(repo, 'config', '--null', '--show-origin', '--show-scope', '--get', key),
+                                 b'global\0file:' + os.fsencode(origin) + b'\0' + value.encode() + b'\0')
+        primary = self.home / 'Work/repo'
+        git(primary, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'fixture')
+        linked = self.home / 'Personal/linked'
+        git(primary, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '-q', '--detach', str(linked))
+        self.assertTrue(os.fsdecode(git(linked, 'rev-parse', '--absolute-git-dir')).startswith(str(primary / '.git/worktrees')))
+        self.assertEqual(git(linked, 'config', '--show-origin', '--get', 'user.email').strip(),
+                         b'file:' + os.fsencode(work) + b'\twork@example.invalid')
+        def check():
+            req = dict(protocol_version=1, operation_id='profiles', operation='environment_compare',
+                       parameters=dict(bundle_path=str(self.archive)))
+            run = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
+                                 cwd=self.project, env=self.environment, input=json.dumps(req).encode(), capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            value = next(json.loads(line)['data'] for line in run.stdout.splitlines() if json.loads(line)['type']=='result')
+            return {r['item_id']: r['comparison_kind'] for r in value['comparison_records'] if r['domain']=='git-configuration'}
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (root, work, personal, self.home / '.gitignore_global')]
+        self.assertEqual(check(), dict.fromkeys(keys, 'matching'))
+        second = self.plan_result()
+        self.assertEqual(rows(second), dict.fromkeys(keys, 'satisfied'))
+        result, events = self.execute(second['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(before, [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (root, work, personal, self.home / '.gitignore_global')])
+        work.write_text('[user]\n name = Local\n email = local@example.invalid\n')
+        self.assertEqual(check()[keys[3]], 'differing')
+        self.assertEqual(rows(self.plan_result())[keys[3]], 'conflict')
+
+    def test_practical_git_restore_check_and_noop(self):
+        self.maxDiff = None
+        self.allow_application_bootstrap()
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        contract = bundle.git_contract()
+        prefs = contract.preferences
+        alias = prefs.alias_id('alias.Équipe Paris.command')
+        rows = {alias: [['alias.Équipe Paris.command', 'log --graph --oneline -12']],
+                'macseed.credentials': [['credential.helper',''], ['credential.helper','osxkeychain']],
+                'macseed.sequenceEditor': [['sequence.editor','vim']],
+                'macseed.pagers': [['pager.log','false'],['core.pager','cat']],
+                'macseed.diffTool': [['diff.tool','vimdiff'],['difftool.prompt','false']],
+                'macseed.mergeTool': [['merge.tool','vimdiff'],['mergetool.keepbackup','false']],
+                'macseed.signing': [['commit.gpgsign','false']]}
+        items = {key:prefs.encode(value,'') for key,value in rows.items()}
+        for order, scope in enumerate(('Studio','Travel','Client')):
+            path = '.config/git/identities/' + scope + '.inc'
+            profile = [order,scope,path,scope,scope.lower()+'@example.invalid']
+            items[contract.profiles.key_for(contract.profiles.role_of(path))] = contract.profiles.encode(profile)
+        paths = []
+        for domain, key, path, raw in [('attributes','macseed.globalAttributes','.config/git/data/team.gitattributes',b'*.txt text=auto eol=lf\n'),
+                                       ('ignore','macseed.globalIgnore','.config/git/data/team.ignore',b'*.local\n')]:
+            kind = contract.ignore.relationship(str(self.home), b'1', ('~/'+path).encode(), domain)
+            items[key] = contract.ignore.encode(kind,raw,domain)
+            paths.append((self.home / path,raw))
+        keys = set(items) | {'user.name','alias.st'}
+        raw = b'[alias]\n st = status -sb\n[user]\n name = Default\n[macseed]\n'
+        for key, value in items.items():
+            raw += key.split('.')[1].encode() + b' = ' + value + b'\n'
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\n' + '\n'.join(sorted(keys)) + '\n')
+            .replace('[workspace-folders]\nProjects', '[workspace-folders]\n'))
+        bundle.write_file(self.stage / 'generated/git.conf', raw)
+        self.pack()
+        root = self.home / '.gitconfig'
+        initial = b'# unrelated fixture\n[color]\n ui = auto\n'
+        root.write_bytes(initial)
+        plan = self.plan_result()
+        def states(plan):
+            return {r['item_id']:r['disposition'] for r in plan['plan'] if r['domain']=='git-configuration'}
+        self.assertEqual(states(plan), dict.fromkeys(keys,'planned'))
+        root.write_bytes(initial + b'[sequence]\n editor = nano\n')
+        _, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertEqual(states(self.plan_result())['macseed.sequenceEditor'], 'conflict')
+        self.assertFalse(any(path.exists() for path,_ in paths))
+        root.write_bytes(initial)
+        result, events = self.execute(self.plan_result()['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        actual = contract.profiles.entries(root.read_bytes())
+        self.assertEqual([v for k,v in actual if k=='credential.helper'], ['', 'osxkeychain'])
+        self.assertEqual([k for k,v in actual if k.startswith('includeif.')],
+                         ['includeif.gitdir:~/'+scope+'/.path' for scope in ('Studio','Travel','Client')])
+        self.assertIn(initial,root.read_bytes())
+        for path,raw in paths:
+            self.assertEqual(path.read_bytes(),raw)
+        request = dict(protocol_version=1, operation_id='practical', operation='environment_compare',
+                       parameters=dict(bundle_path=str(self.archive)))
+        result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
+            cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True)
+        self.assertEqual(result.returncode,0,result.stdout)
+        value = next(json.loads(l)['data'] for l in result.stdout.splitlines() if json.loads(l)['type']=='result')
+        self.assertEqual({r['item_id']:r['comparison_kind'] for r in value['comparison_records']
+                          if r['domain']=='git-configuration'}, dict.fromkeys(keys,'matching'))
+        files = [root, *(p for p,_ in paths), *(self.home / '.config/git/identities').iterdir()]
+        def stamps():
+            return [(p.stat().st_ino,p.stat().st_mtime_ns) for p in files]
+        before = stamps()
+        second = self.plan_result()
+        self.assertEqual(states(second),dict.fromkeys(keys,'satisfied'))
+        result, events = self.execute(second['prepared_plan_id'])
+        self.assertEqual(result.returncode,0,events)
+        self.assertEqual(stamps(), before)
+
+    def test_practical_git_narrow_restore_with_unavailable_helper(self):
+        self.allow_application_bootstrap()
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1',XDG_CONFIG_HOME=str(self.home/'.config'))
+        contract = bundle.git_contract()
+        prefs = contract.preferences
+        alias = prefs.alias_id('alias.record')
+        key = 'macseed.credentials'
+        records = {alias:prefs.encode([['alias.record','commit -am "fixture message"']],''),
+                   key:prefs.encode([['credential.helper','manager']],'')}
+        raw = b'[macseed]\n' + b''.join(k.split('.')[1].encode()+b' = '+v+b'\n' for k,v in records.items())
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\n' + '\n'.join(records) + '\n')
+            .replace('[workspace-folders]\nProjects','[workspace-folders]\n'))
+        bundle.write_file(self.stage/'generated/git.conf',raw)
+        # Force an unqualified launcher independently of installed GCM versions.
+        self.environment['GIT_EXEC_PATH'] = str(self.root / 'bin')
+        tool = self.root / 'bin/git-credential-manager'
+        tool.write_text('#!/bin/sh\ntouch "$TEST_MUTATIONS"\n')
+        tool.chmod(0o700)
+        self.pack()
+        plan = self.plan_result()
+        rows = {r['item_id']:r for r in plan['plan'] if r['domain']=='git-configuration'}
+        self.assertEqual((rows[key]['disposition'],rows[key]['reason']),('blocked','dependency_unavailable'))
+        selection = dict(categories=[], items={'git-configuration': [
+            'restore:' + hashlib.sha256(('git-configuration\0'+alias).encode()).hexdigest()]})
+        plan = self.plan_result(selection=selection)
+        self.assertEqual([r['item_id'] for r in plan['plan'] if r['domain']=='git-configuration'],[alias])
+        result, events = self.execute(plan['prepared_plan_id'],selection=selection)
+        self.assertEqual(result.returncode,0,events)
+        root = self.home/'.gitconfig'
+        self.assertEqual(contract.profiles.entries(root.read_bytes()),[('alias.record','commit -am "fixture message"')])
+        self.assertFalse((self.root/'mutations').exists())
+        root.write_text('[alias]\n record = status\n')
+        rows = [r for r in self.plan_result(selection=selection)['plan'] if r['domain']=='git-configuration']
+        self.assertEqual(rows[0]['disposition'],'conflict')
+        self.assertEqual(root.read_text(),'[alias]\n record = status\n')
+
+    def test_everyday_git_restore_check_stale_and_repeat(self):
+        self.allow_application_bootstrap()
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        keys = ['alias.st', 'fetch.prune', 'macseed.globalIgnore']
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\n' + '\n'.join(keys) + '\n')
+            .replace('[workspace-folders]\nProjects', '[workspace-folders]\n'))
+        raw = b'# fixture rules\r\n*.cache\n!important.cache'
+        record = bundle.git_contract().ignore.encode('dot', raw)
+        bundle.write_file(self.stage / 'generated/git.conf',
+            b'[fetch]\n prune = true\n[alias]\n st = status -sb\n[macseed]\n globalIgnore = ' + record + b'\n')
+        target = self.home / '.gitconfig'
+        def config(value):
+            target.write_text('[fetch]\n prune = ' + value + '\n[alias]\n unrelated = status\n')
+        config('false')
+        self.pack()
+        subset = dict(categories=[], items={'git-configuration': [
+            'restore:' + hashlib.sha256(b'git-configuration\0alias.st').hexdigest()]})
+        narrow = self.plan_result(selection=subset)
+        result, events = self.execute(narrow['prepared_plan_id'], selection=subset)
+        self.assertEqual(result.returncode, 0, events)
+        actual = (self.project / 'config/generated/git.conf').read_bytes()
+        self.assertEqual(bundle.git_contract().records(actual), {'alias.st': b'status -sb'})
+        self.assertFalse((self.home / '.gitignore_global').exists())
+        self.assertIn('prune = false', target.read_text())
+        config('false')
+        plan = self.plan_result()
+        def rows(plan):
+            return {r['item_id']: r['disposition'] for r in plan['plan'] if r['domain'] == 'git-configuration'}
+        self.assertEqual(rows(plan), dict.fromkeys(keys, 'planned'))
+        config('off')  # Still planned. Private observation binds the actual direct value.
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        ignore = self.home / '.gitignore_global'
+        self.assertFalse(ignore.exists())
+        plan = self.plan_result()
+        ignore.write_bytes(b'preserve my rules\n')
+        _, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertEqual(rows(self.plan_result())['macseed.globalIgnore'], 'conflict')
+        self.assertEqual(ignore.read_bytes(), b'preserve my rules\n')
+        ignore.unlink()
+        result, events = self.execute(self.plan_result()['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        details = events[-2]['data']['verification']['details']
+        self.assertEqual({r['item_id']: r['conformity'] for r in details['verification_records']
+                          if r['domain'] == 'git-configuration'}, dict.fromkeys(keys, 'verified'))
+        ignore_row = next(r for r in details['verification_records'] if r['item_id'] == 'macseed.globalIgnore')
+        self.assertEqual(ignore_row['predicate'], 'configuration_matches')
+        self.assertEqual(ignore.read_bytes(), raw)
+        self.assertEqual(stat.S_IMODE(ignore.stat().st_mode), 0o600)
+        self.assertIn('unrelated = status', target.read_text())
+        self.assertNotIn('globalIgnore', target.read_text())
+        self.assertNotIn(record, result.stdout + result.stderr)
+        def check():
+            request = dict(protocol_version=1, operation_id='git-check', operation='environment_compare',
+                           parameters=dict(bundle_path=str(self.archive)))
+            result = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
+                cwd=self.project, env=self.environment, input=json.dumps(request).encode(), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            report = next(json.loads(line)['data'] for line in result.stdout.splitlines() if json.loads(line)['type'] == 'result')
+            return {r['item_id']: r['comparison_kind'] for r in report['comparison_records'] if r['domain'] == 'git-configuration'}
+        before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (ignore, target)]
+        self.assertEqual(check(), dict.fromkeys(keys, 'matching'))
+        second = self.plan_result()
+        self.assertEqual(rows(second), dict.fromkeys(keys, 'satisfied'))
+        result, events = self.execute(second['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(before, [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (ignore, target)])
+        ignore.write_bytes(raw + b'\n')
+        self.assertEqual(check()['macseed.globalIgnore'], 'differing')
+
     def test_git_restore_has_typed_operation_and_verified_conformity(self):
         self.allow_application_bootstrap()
         blueprint = self.stage / 'blueprint.conf'
@@ -3122,14 +3395,18 @@ exit 0
 [[ "${TEST_GIT_BROKEN:-false}" != true ]] || exit 2
 case "$1" in
  --version) echo 'git version fixture'; exit 0 ;;
- clone) echo "human:$*" >> "$TEST_REPO_LOG"; exit 0 ;;
  check-ref-format) echo "${@: -1}"; exit 0 ;;
  -c)
-   [[ "$GIT_TERMINAL_PROMPT" == 0 && "$GIT_ASKPASS" == /usr/bin/false ]] || exit 2
+   [[ "$GIT_TERMINAL_PROMPT" == 0 && "$GIT_ASKPASS" == /usr/bin/false && "$GIT_ATTR_NOSYSTEM" == 1 &&
+      "$GIT_EDITOR" == /usr/bin/false && "$GIT_SEQUENCE_EDITOR" == /usr/bin/false && "$GIT_PAGER" == cat ]] || exit 2
+   if [[ "$GIT_SSH_COMMAND" == /usr/bin/false ]]; then
+     [[ "$*" == '-c credential.helper= -c credential.interactive=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow=always clone --progress --no-local --no-recurse-submodules --template= -- '* ]] || exit 2
+     echo "human:clone ${@: -2}" >> "$TEST_REPO_LOG"; exit 0
+   fi
    [[ "$SSH_ASKPASS_REQUIRE" == never && "$GIT_SSH_COMMAND" == *'BatchMode=yes'* &&
       "$GIT_SSH_COMMAND" == *'StrictHostKeyChecking=yes'* &&
       "$GIT_SSH_COMMAND" == *'UpdateHostKeys=no'* ]] || exit 2
-   [[ "$*" == '-c credential.helper= -c credential.interactive=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow=always clone --progress --no-local --no-recurse-submodules --template= --branch main -- '* ]] || exit 2
+   [[ "$*" == '-c credential.helper= -c credential.interactive=false -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c protocol.file.allow=always clone --progress --no-local --no-recurse-submodules --template= --branch main -- '* ]] || exit 2
    [[ "$GIT_SSH_COMMAND" == *'ControlPath=none'* && "$GIT_SSH_COMMAND" == *'-F /dev/null'* ]] || exit 2
    [[ ! -t 0 && ! -t 1 && -f "$TEST_BOUNDARY" ]] || exit 2
    if (: </dev/tty) 2>/dev/null; then exit 2; fi
@@ -3144,6 +3421,13 @@ case "$1" in
    exit 0 ;;
  -C)
    target="$2"; shift 2
+   if [[ "$1" == config && "$2" == --local && "$3" == --no-includes && "$4" == --name-only && "$5" == --get-regexp ]]; then exit 1; fi
+    if [[ "$1" == -c ]]; then
+        [[ "$2" == core.attributesFile=/dev/null && "$3" == -c && "$4" == core.hooksPath=/dev/null &&
+           "$5" == -c && "$6" == core.fsmonitor=false ]] || exit 2
+        shift 6
+        if [[ "$1" == -c && "$2" == submodule.recurse=false ]]; then shift 2; fi
+    fi
    case "$1" in
      rev-parse) echo true ;;
      remote) echo "${TEST_ORIGIN:-$TEST_REPO_REMOTE}" ;;
@@ -4567,6 +4851,12 @@ class TopologyPreviewTests(unittest.TestCase):
                     (git / 'info').mkdir(); (git / 'info/exclude').write_text('protected\n')
                 self.assertEqual(self.git_rows(self.preview())[0]['reason'], 'workspace_protected_files')
 
+        (git / 'info/exclude').unlink()
+        (self.home / '.gitconfig').write_text('[core]\n excludesFile = ~/.gitignore_global\n[alias]\n co = checkout\n')
+        (self.home / '.gitignore_global').write_bytes(b'protected\n')
+        self.assertEqual(self.git_rows(self.preview())[0]['reason'], 'workspace_protected_files')
+        self.assertEqual((self.base / 'protected').read_text(), 'retain')
+
     def test_occupied_branch_origin_and_independent_clone_conflicts(self):
         self.branches[0] = 'occupied'; self.configure()
         self.fixture.linked(self.base, self.home / 'Projects/extra', self.oid, 'occupied')
@@ -5019,7 +5309,9 @@ print('PASS: FIFO, regular-file and symlink races rejected before reading')
         self.paths, self.branches, self.parents = self.paths[:1], ['main'], [0]
         self.configure()
         shutil.rmtree(self.home / 'Projects')
-        for content in ('[core]\nhooksPath = missing-hooks\n',
+        (self.home / '.gitconfig-work').write_text('[user]\n name = Work\n email = work@example.invalid\n')
+        for content in ('[includeIf "gitdir:~/Work/"]\npath = ~/.gitconfig-work\n',
+                        '[core]\nhooksPath = missing-hooks\n',
                         '[include]\npath = missing-config\n',
                         '[init]\ntemplateDir = missing-template\n'):
             (self.home / '.gitconfig').write_text(content)

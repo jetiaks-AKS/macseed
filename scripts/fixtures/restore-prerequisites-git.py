@@ -27,9 +27,8 @@ def reject():
 
 def local_command():
     if args in (["--version"], ["check-ref-format", "--branch", "main"],
-                ["config", "--null", "--list"],
-                ["config", "--global", "--no-includes", "--null", "--list", "--show-origin", "--show-scope"],
-                ["config", "--global", "--add", "user.name", "Restored User"]):
+                ["config", "--no-includes", "--null", "--list"],
+                ["config", "--global", "--no-includes", "--null", "--name-only", "--list", "--show-origin", "--show-scope"]):
         return True
     if args[:2] == ["-C", str(target)]:
         return args[2:] in (["rev-parse", "--is-inside-work-tree"], ["remote", "get-url", "origin"],
@@ -39,6 +38,9 @@ def local_command():
                         ["--no-includes", "--null", "--list", "--show-origin", "--show-scope"]):
             return True
         path = Path(args[2]).resolve()
+        if path in (home / ".gitconfig", home / ".config/git/config") and len(args) == 9:
+            return (args[3:8] == ["--no-includes", "--null", "--show-origin", "--show-scope", "--get-regexp"]
+                    and args[8].startswith("^(include") and args[8].endswith(")$"))
         return (path.is_relative_to(root) and path.name == "selected"
                 and args[3:] == ["user.name", "Restored User"])
     return False
@@ -47,7 +49,7 @@ def local_command():
 def clone_command():
     event("clone")
     settings = ("credential.helper=", "credential.interactive=false", "core.hooksPath=/dev/null",
-                "core.fsmonitor=false", "gc.auto=0", "maintenance.auto=false", "submodule.recurse=false",
+                "core.fsmonitor=false", "core.attributesFile=/dev/null", "gc.auto=0", "maintenance.auto=false", "submodule.recurse=false",
                 "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always",
                 "protocol.file.allow=always")
     expected = [arg for setting in settings for arg in ("-c", setting)]
@@ -66,6 +68,8 @@ def clone_command():
     if (len(ssh) < 3 or ssh[:2] != ["ssh", "-F"]
             or ssh[3:] != [arg for option in options for arg in ("-o", option)]
             or os.environ.get("GIT_TERMINAL_PROMPT") != "0"
+            or os.environ.get("GIT_ATTR_NOSYSTEM") != "1" or os.environ.get("GIT_PAGER") != "cat"
+            or os.environ.get("GIT_EDITOR") != "/usr/bin/false" or os.environ.get("GIT_SEQUENCE_EDITOR") != "/usr/bin/false"
             or os.environ.get("GIT_ASKPASS") != "/usr/bin/false"
             or os.environ.get("SSH_ASKPASS") != "/usr/bin/false"
             or os.environ.get("GIT_SSH_VARIANT") != "ssh"

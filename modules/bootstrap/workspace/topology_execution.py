@@ -199,7 +199,7 @@ class Consumer:
         base = self.home / self.paths[group['base_item_id']]
         target = row['branch'] if member['head_kind'] == 'branch' else member['head_oid']
         # Explicit local branch/commit, disabled guessing, no hooks, filters or lazy fetch.
-        args = [observer.git, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+        args = [observer.git, '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null', '-c', 'core.fsmonitor=false',
                 '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'submodule.recurse=false',
                 '-c', 'checkout.guess=false', '-c', 'worktree.guessRemote=false',
                 '-c', 'worktree.useRelativePaths=false', '-c', 'protocol.allow=never', '-C']

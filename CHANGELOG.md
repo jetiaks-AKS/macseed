@@ -11,6 +11,19 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Added
 
+* Git Configuration can recover named identity profiles, ordinary Git aliases,
+  global attributes and ignore files in supported HOME locations, and selected
+  editor, pager, diff, merge, signing and credential-helper preferences. Rebuild
+  checks local providers and preserves conflicting configuration and files.
+
+* Git Configuration can capture, rebuild and check independently selected personal
+  and work identities for nonoverlapping project directories. Rebuild preserves
+  the global default identity and conflicting target fragments.
+
+* Git Configuration can recover 12 everyday Git settings, five individually
+  selectable static aliases and portable global ignore rules. Check verifies
+  the ignore file and its binding. Rebuild preserves conflicting files and aliases.
+
 * SSH Configuration can recover a selected Host with its inherited static
   preferences and ordered identity references, including profiles that omit
   `HostName`. It can capture effective settings from user-owned Include fragments and restore a

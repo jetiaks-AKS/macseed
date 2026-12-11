@@ -737,7 +737,7 @@ def inserted_content(original, insertions):
     return b''.join([*parts, original[previous:]])
 
 
-def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.MAX_BYTES, prepare=None, verify=None, tracked=False, create_only=False, insertions=None):
+def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.MAX_BYTES, prepare=None, verify=None, tracked=False, create_only=False, insertions=None, replace_original=None):
     # Callers qualify the candidate; this publisher preserves metadata and races.
     with parent(home, path) as (directory, name, recheck):
         try:
@@ -746,10 +746,13 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
             original, old, metadata = b'', None, None
         if create_only and old is not None:
             raise base.Invalid('target_changed')
+        if replace_original is not None and (original != replace_original or old is None or
+                tracked or create_only or insertions is not None or prepare is not None or verify is not None):
+            raise base.Invalid('target_changed')
         if (len(candidate) > limit or
                 (insertions is not None and (not tracked or create_only or prepare is not None or verify is not None)) or
                 (insertions is not None and inserted_content(original, insertions) != candidate) or
-                (insertions is None and old is not None and not candidate.startswith(original))):
+                (insertions is None and replace_original is None and old is not None and not candidate.startswith(original))):
             raise base.Invalid('candidate_invalid')
         document = document_id(directory, name, old) if old is not None and old.st_flags else None
         if document is not None:

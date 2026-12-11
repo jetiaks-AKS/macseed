@@ -129,6 +129,15 @@ private struct CaptureRefinementHost: View {
 }
 
 @main struct PresentationTests {
+    // Window-server ordering animations can occupy the shared AppKit worker pool
+    // across hundreds of disposable windows and starve the next Core fixture.
+    @MainActor static func fixtureWindow(contentRect: NSRect, styleMask: NSWindow.StyleMask,
+                                         backing: NSWindow.BackingStoreType, defer deferred: Bool) -> NSWindow {
+        let window = NSWindow(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: deferred)
+        window.animationBehavior = .none
+        return window
+    }
+
     @MainActor static func capturePreviewRefinementChecks(captureOnly: Bool = false) async throws {
         setbuf(stdout, nil)
         _ = NSApplication.shared
@@ -185,10 +194,10 @@ private struct CaptureRefinementHost: View {
         func host<V: View>(_ content: V, width: CGFloat = 721, dark: Bool = false) -> NSHostingView<some View> {
             let view = NSHostingView(rootView: content.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
             view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: 900),
+            let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: 900),
                 styleMask: [.titled], backing: .buffered, defer: false)
             windows.append(window); window.isReleasedWhenClosed = false
-            window.animationBehavior = .none
+
             window.contentView = view; window.orderFront(nil)
             return view
         }
@@ -481,9 +490,9 @@ private struct CaptureRefinementHost: View {
         if !CommandLine.arguments.contains("--no-renders") { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         func render(_ content: RestorePreviewContent, _ name: String) throws -> CGFloat {
             let host = NSHostingView(rootView: content.frame(width: 721).background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 721, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: 721, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
-            defer { window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
             host.setFrameSize(host.fittingSize); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -564,7 +573,7 @@ private struct CaptureRefinementHost: View {
                 selectAll: { selection = $0 ? all : [] }, expansion: Binding(get: { expanded }, set: { expanded = $0 }),
                 addIdentity: { added = true }, removeIdentity: { removed = $0 }, manualIDs: manual)
             let host = NSHostingView(rootView: view.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
             windows.append(window)
             window.isReleasedWhenClosed = false; window.contentView = host; host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.orderFront(nil); try await Task.sleep(for: .milliseconds(60)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -629,7 +638,7 @@ private struct CaptureRefinementHost: View {
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let fitting = host.fittingSize
             precondition(abs(fitting.width - width) < 1 && fitting.height > 80 && fitting.height < 530, "Settings must retain compact native geometry")
-            let window = NSWindow(contentRect: .init(origin: .zero, size: fitting), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(origin: .zero, size: fitting), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host
             window.orderFront(nil)
             try await Task.sleep(for: .milliseconds(60))
@@ -683,7 +692,7 @@ private struct CaptureRefinementHost: View {
         for width: CGFloat in [580, 1040] { for dark in [false, true] {
             let host = NSHostingView(rootView: CaptureSecureInputView(runtime: runtime, challenge: challenge, restoring: true)
                 .frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.orderFront(nil); try? await Task.sleep(for: .milliseconds(60)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             precondition(host.fittingSize.width <= width + 1 && host.fittingSize.height < 640)
@@ -847,7 +856,7 @@ private struct CaptureRefinementHost: View {
                     RestorePreviewMetrics(domains: tasks.domains)
                     TaskDomainList(domains: tasks.domains, restoreSettingsPreview: true, restorePreviewHierarchy: true, expansion: .constant(ids))
                 }.padding(16).frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
-                let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.orderFront(nil); try? await Task.sleep(for: .milliseconds(60)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                 precondition(host.fittingSize.width <= width + 1 && host.fittingSize.height.isFinite)
@@ -1039,7 +1048,7 @@ private struct CaptureRefinementHost: View {
                     } else { RestoreRebuildProgressContent(tasks: progress, activity: "Preparing secure import…", stopping: false) }
                 }.padding(16).frame(width: width).background(Color(nsColor: .windowBackgroundColor))
                 let host = NSHostingView(rootView: content)
-                let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.orderFront(nil); try? await Task.sleep(for: .milliseconds(60)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                 precondition(host.fittingSize.width <= width + 1 && host.fittingSize.height.isFinite)
@@ -1122,9 +1131,9 @@ private struct CaptureRefinementHost: View {
         }
         func host<V: View>(_ content: V, width: CGFloat) -> (NSHostingView<some View>, NSWindow) {
             let view = NSHostingView(rootView: content.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
             windows.append(window)
-            window.animationBehavior = .none
+
             window.isReleasedWhenClosed = false; window.contentView = view; window.orderFront(nil)
             return (view, window)
         }
@@ -1449,7 +1458,7 @@ private struct CaptureRefinementHost: View {
             MainWindowPolicy.apply(to: window)
             window.setContentSize(NSSize(width: 1600, height: 800))
             window.orderFront(nil)
-            defer { window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             await settle(window)
             guard let split = splitController(in: host.view), let sidebar = split.splitViewItems.first else {
                 preconditionFailure("Missing native sidebar in \(name)")
@@ -1615,9 +1624,10 @@ private struct CaptureRefinementHost: View {
             let expanded = Set(tree.roots.map(\.id) + tree.children.values.flatMap { $0.map(\.id) })
             let host = NSHostingView(rootView: CaptureResultContent(result: result,
                 expansion: .constant(expanded)).frame(width: 985))
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(120)); host.layoutSubtreeIfNeeded()
             let shown = text(host)
             precondition(shown.contains("Save Complete") && shown.contains("9 domains · 26 items saved"), shown)
@@ -1854,7 +1864,7 @@ private struct CaptureRefinementHost: View {
         precondition(app.contains(".background(MainWindowConfiguration())") && app.contains(".windowResizability(.contentSize)"))
         precondition(app.contains("MainWindowPolicy.preferred.width") && !app.contains("MainWindowPolicy.maximum"))
         _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: MainWindowPolicy.preferred),
+        let window = fixtureWindow(contentRect: NSRect(origin: .zero, size: MainWindowPolicy.preferred),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         MainWindowPolicy.apply(to: window)
@@ -1891,7 +1901,7 @@ private struct CaptureRefinementHost: View {
                 }.frame(width: CGFloat(width), height: 800).background(Color(nsColor: .windowBackgroundColor))
                     .environment(\.colorScheme, .light)
                 let host = NSHostingView(rootView: content)
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua); window.contentView = host
                 host.frame = NSRect(x: 0, y: 0, width: width, height: 800)
                 host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -2280,7 +2290,7 @@ private struct CaptureRefinementHost: View {
             let root = view.padding(28).frame(width: CGFloat(width), height: CGFloat(height), alignment: .topLeading)
                 .background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: root)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.frame = window.contentView!.bounds
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -2447,7 +2457,7 @@ private struct CaptureRefinementHost: View {
             let content = view.padding(28).frame(width: CGFloat(width), height: CGFloat(height), alignment: .topLeading)
                 .background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.frame = window.contentView!.bounds
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -2499,7 +2509,7 @@ private struct CaptureRefinementHost: View {
             let content = view.padding(28).frame(width: 785, height: 1000, alignment: .topLeading)
                 .background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 1000), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 1000), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.frame = window.contentView!.bounds
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -2548,7 +2558,7 @@ private struct CaptureRefinementHost: View {
             RestoreExecutionCategories(domains: domains, showsWarnings: false, resultStatuses: true)
         }.padding(28).frame(width: 785, height: 850, alignment: .topLeading).background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 850), styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 850), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; host.frame = window.contentView!.bounds
         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
         let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
@@ -3188,7 +3198,7 @@ private struct CaptureRefinementHost: View {
                     }.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
                         .coordinateSpace(name: "result").onPreferenceChange(WorkflowAnchorFrames.self) { frames = $0 }
                     let host = NSHostingView(rootView: content)
-                    let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+                    let window = fixtureWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
                     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
                     let scroll = scrolls(host)
@@ -3666,12 +3676,12 @@ private struct CaptureRefinementHost: View {
                 .padding(28).frame(maxWidth: .infinity, alignment: .leading)
         }) }
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 850),
+        let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 785, height: 850),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFront(nil)
-        defer { window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
         flush(host)
         let scroller = scrollView(host)!
@@ -3841,9 +3851,9 @@ private struct CaptureRefinementHost: View {
             }.frame(width: 1458, height: 100))
         }
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1458, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 1458, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
-        defer { window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func scrollers(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollers)
         }
@@ -3926,7 +3936,7 @@ private struct CaptureRefinementHost: View {
         host.sizingOptions = []
         let window = NSWindow(contentViewController: host); window.isReleasedWhenClosed = false
         MainWindowPolicy.apply(to: window); window.setContentSize(MainWindowPolicy.minimum); window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func settle() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03)); host.view.layoutSubtreeIfNeeded(); host.view.displayIfNeeded() }
         func descendants<T: NSView>(_ view: NSView, _: T.Type) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants($0, T.self) } }
         settle()
@@ -4033,9 +4043,9 @@ private struct CaptureRefinementHost: View {
         let restore = RestoreModel(runtime: runtime)
         func check<V: View>(_ view: V, boxes: Int) {
             let host = NSHostingView(rootView: view.frame(width: 720))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
-            defer { window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)); host.layoutSubtreeIfNeeded()
             func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
             let actual = buttons(host).filter { $0.target is NativeSelectionCheckbox.Coordinator }
@@ -4230,7 +4240,7 @@ private struct CaptureRefinementHost: View {
                         .coordinateSpace(name: "workflow").onPreferenceChange(WorkflowAnchorFrames.self) { anchors = $0 })
                 }
                 let host = NSHostingView(rootView: content)
-                let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
                 flush(host)
                 let scrollers = scrollViews(host)
@@ -4347,7 +4357,7 @@ private struct CaptureRefinementHost: View {
                 }.frame(width: width)
             }.padding(20).frame(height: 1350, alignment: .top).background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width * 3 + 80, height: 1350),
+            let window = fixtureWindow(contentRect: CGRect(x: 0, y: 0, width: width * 3 + 80, height: 1350),
                 styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil); flush(host)
             try snapshot(host, "Capture-\(Int(width))")
@@ -4399,7 +4409,7 @@ private struct CaptureRefinementHost: View {
             }.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
                 .coordinateSpace(name: "alignment").onPreferenceChange(WorkflowAnchorFrames.self) { anchors = $0 }
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil); flush(host)
             let scrollers = scrollViews(host)
             precondition(scrollers.count == 1 && scrollers[0].contentView.bounds.height >= 96)
@@ -4474,7 +4484,7 @@ private struct CaptureRefinementHost: View {
             }.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
                 .coordinateSpace(name: "notices").onPreferenceChange(WorkflowAnchorFrames.self) { anchors = $0 }
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil); flush(host)
             let scrollers = scrollViews(host)
             precondition(scrollers.count == 1 && scrollers[0].contentView.bounds.height >= 96)
@@ -4821,7 +4831,7 @@ private struct CaptureRefinementHost: View {
             RestoreResultActions(result: result, refresh: {}, done: {}).modifier(WorkspaceFooterPadding())
         }.frame(width: 985, height: 1100).background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 985, height: 1100), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 985, height: 1100), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
         func flush() { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1)); host.layoutSubtreeIfNeeded(); host.displayIfNeeded() }
         func snapshot(_ suffix: String) {
@@ -5026,7 +5036,7 @@ private struct CaptureRefinementHost: View {
             }.frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor))
                 .coordinateSpace(name: "preview-grouping").onPreferenceChange(WorkflowAnchorFrames.self) { footerFrame = $0["footer"] ?? .zero }) }
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil); flush(host)
             let viewports = scrolls(host)
             precondition(viewports.count == 1, "Prerequisites, manual and automatic tasks share one viewport")
@@ -5111,7 +5121,7 @@ private struct CaptureRefinementHost: View {
                 RestoreAreaSelectionView(model: model, area: settings, hierarchyIndent: 24)
             }.frame(width: width)
             let host = NSHostingView(rootView: content)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: host.fittingSize.height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; host.frame = window.contentView!.bounds
             host.layoutSubtreeIfNeeded()
             func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
@@ -5327,9 +5337,9 @@ private struct CaptureRefinementHost: View {
             }.padding(24).frame(width: 420, height: 360).background(Color(nsColor: .windowBackgroundColor))
         }
         let host = NSHostingView(rootView: fixture(false))
-        let window = NSWindow(contentRect: .init(x: 100, y: 200, width: 420, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = fixtureWindow(contentRect: .init(x: 100, y: 200, width: 420, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         try await Task.sleep(for: .milliseconds(100))
         host.rootView = fixture(true)
         try await Task.sleep(for: .milliseconds(500)); host.layoutSubtreeIfNeeded()
@@ -5380,11 +5390,11 @@ private struct CaptureRefinementHost: View {
                     NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                     let state = SelectionHelpFixtureState()
                     let host = NSHostingView(rootView: SelectionHelpFixtureView(state: state, flow: flow))
-                    let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: height),
+                    let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: height),
                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host
                     window.makeKeyAndOrderFront(nil)
-                    defer { window.close() }
+                    defer { window.orderOut(nil); window.contentView = nil; window.close() }
                     func settle() async {
                         try? await Task.sleep(for: .milliseconds(180))
                         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -5543,10 +5553,10 @@ private struct CaptureRefinementHost: View {
                             action: ShellCommandPresentation.coverageSummary), coverageHelp: "Selected alias results are shown separately. This warning does not mean matching aliases failed verification.")
                     }.padding(24).frame(width: CGFloat(width)).background(Color(nsColor: .windowBackgroundColor))
                     let host = NSHostingView(rootView: view)
-                    let window = NSWindow(contentRect: .init(x: 120, y: 200, width: width, height: 360),
+                    let window = fixtureWindow(contentRect: .init(x: 120, y: 200, width: width, height: 360),
                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                    defer { window.close() }
+                    defer { window.orderOut(nil); window.contentView = nil; window.close() }
                     func settle() async {
                         try? await Task.sleep(for: .milliseconds(120))
                         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -5608,10 +5618,10 @@ private struct CaptureRefinementHost: View {
                     NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                     let state = ShellConsentFixtureState()
                     let host = NSHostingView(rootView: ShellConsentFixtureView(state: state, flow: flow))
-                    let window = NSWindow(contentRect: NSRect(x: 120, y: 200, width: width, height: 560),
+                    let window = fixtureWindow(contentRect: NSRect(x: 120, y: 200, width: width, height: 560),
                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                    defer { window.close() }
+                    defer { window.orderOut(nil); window.contentView = nil; window.close() }
                     for selectAliases in [true, false] {
                     let keepTitle = flow == .capture ? "Continue Without Scripts" : selectAliases ? "Aliases & Functions only" : "Keep current selection"
                     let includeTitle = flow == .capture ? "Include Scripts" : "Include 2 scripts"
@@ -5760,9 +5770,10 @@ private struct CaptureRefinementHost: View {
                     }.padding(20).frame(width: CGFloat(width)).background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.colorScheme, dark ? .dark : .light)
                     let host = NSHostingView(rootView: view)
-                    let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 1200), styleMask: [.titled], backing: .buffered, defer: false)
+                    let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 1200), styleMask: [.titled], backing: .buffered, defer: false)
+
                     window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                    defer { window.contentView = nil; window.close() }
+                    defer { window.orderOut(nil); window.contentView = nil; window.close() }
                     try await Task.sleep(for: .milliseconds(120))
                     host.layoutSubtreeIfNeeded()
                     let nodes = elements(host)
@@ -5832,9 +5843,10 @@ private struct CaptureRefinementHost: View {
                 let view = CaptureCategorySelectionView(model: model, category: category, expansion: .constant(expanded),
                     displayTitle: "Aliases & Functions").frame(width: 580)
                 let host = NSHostingView(rootView: view)
-                let window = NSWindow(contentRect: .init(x: 80, y: 120, width: 580, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 80, y: 120, width: 580, height: 720), styleMask: [.titled], backing: .buffered, defer: false)
+
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded()
                 let nodes = elements(host)
                 func frames(_ label: String) -> [NSRect] {
@@ -5882,9 +5894,10 @@ private struct CaptureRefinementHost: View {
             let scripts = ShellScriptSelectionView(scripts: [script], available: [], selected: [], editable: true,
                 flow: .capture, expanded: .constant(expanded), select: { _, _ in }, selectAll: { _ in }, inspections: [script.id: refused])
             let host = NSHostingView(rootView: scripts.frame(width: 580))
-            let window = NSWindow(contentRect: .init(x: 80, y: 120, width: 580, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 80, y: 120, width: 580, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded()
             precondition(text(host).contains("Needs Attention") && text(host).contains(refused.explanation) == expanded)
         }
@@ -5897,9 +5910,10 @@ private struct CaptureRefinementHost: View {
                 captureHierarchy: true, expansion: .constant(tree), captureShellScripts: [script], captureShellScriptInspections: [script.id: inspection])
                 .frame(width: 985)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(120)); host.layoutSubtreeIfNeeded()
             for title in expanded ? ["Shell", "Custom Commands", "Aliases & Functions", "Scripts"] : ["Shell"] {
                 let header = elements(host).first { [.button, .disclosureTriangle].contains($0.accessibilityRole?()) && ($0.accessibilityLabel?()?.hasPrefix(title + ",") == true) }
@@ -5952,9 +5966,9 @@ private struct CaptureRefinementHost: View {
                     captureHierarchy: true, expansion: .constant(tree), captureShellScripts: issue == "empty" ? [] : scripts, captureShellScriptInspections: inspections)
                 precondition(view.captureDisclosureIDs(in: .advanced).contains(ShellCommandPresentation.scriptsID) == (issue != "empty"))
                 let host = NSHostingView(rootView: view.padding(20).frame(width: 580))
-                let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 580, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 580, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(120)); host.layoutSubtreeIfNeeded()
                 let nodes = elements(host)
                 let labels = nodes.compactMap { $0.accessibilityLabel?() }
@@ -6005,12 +6019,12 @@ private struct CaptureRefinementHost: View {
         let view = EnvironmentComparisonView(result: result, categoryExpansion: .constant(expansion))
             .padding(20).frame(width: 720, height: 640)
         let host = NSHostingView(rootView: view)
-        let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 720, height: 640),
+        let window = fixtureWindow(contentRect: NSRect(x: 60, y: 60, width: 720, height: 640),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func elements(_ value: AnyObject, depth: Int = 0) -> [AnyObject] {
             guard depth < 36 else { return [] }
             return [value] + (value.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
@@ -6116,12 +6130,12 @@ private struct CaptureRefinementHost: View {
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
         defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
         let host = NSHostingView(rootView: AnyView(EmptyView()))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 360),
+        let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 360),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
-        defer { window.contentView = nil; window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func elements(_ node: AnyObject, depth: Int = 0) -> [AnyObject] {
             guard depth < 40 else { return [] }
             return [node] + (node.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
@@ -6339,7 +6353,7 @@ private struct CaptureRefinementHost: View {
                 // Native help buttons require AppKit hosting; ImageRenderer cannot
                 // render their platform-backed controls.
                 let host = NSHostingView(rootView: content)
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(width), height: host.fittingSize.height),
+                let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(width), height: host.fittingSize.height),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host
                 host.frame = window.contentView!.bounds; host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -6506,9 +6520,9 @@ private struct CaptureRefinementHost: View {
             }
             for width in (CommandLine.arguments.contains("--no-renders") ? [] : [CGFloat(580), 985]) {
                 let host = NSHostingView(rootView: preview.frame(width: width))
-                let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 0, y: 0, width: width, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(100))
                 host.layoutSubtreeIfNeeded()
                 let text = labels(host)
@@ -6565,7 +6579,7 @@ private struct CaptureRefinementHost: View {
                     }.padding(28).frame(width: CGFloat(width)).background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.colorScheme, dark ? .dark : .light)
                     let host = NSHostingView(rootView: content)
-                    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(width), height: host.fittingSize.height),
+                    let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: CGFloat(width), height: host.fittingSize.height),
                         styleMask: [.borderless], backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false; window.contentView = host
                     host.frame = window.contentView!.bounds; host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -7306,9 +7320,10 @@ private struct CaptureRefinementHost: View {
                     restoreSettingsPreview: true, restorePreviewHierarchy: true, settingsCategories: settings,
                     expansion: .constant(expansion)).frame(width: width)
                 let host = NSHostingView(rootView: view)
-                let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 2400), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 2400), styleMask: [.titled], backing: .buffered, defer: false)
+
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
                 let headers = elements(host).filter { [.button, .disclosureTriangle].contains($0.accessibilityRole?()) }
                     .compactMap { $0.accessibilityLabel?() }
@@ -7383,9 +7398,10 @@ private struct CaptureRefinementHost: View {
                     RestoreSettingPreviewLeaf(item: item, title: "Finder — Finder", stateTitles: [state: title])
                 }.frame(width: width)
                 let host = NSHostingView(rootView: view)
-                let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
                 let nodes = elements(host)
                 let statuses = nodes.filter { $0.accessibilityLabel?() == title }
@@ -7411,9 +7427,10 @@ private struct CaptureRefinementHost: View {
                     status: RestorePreviewCategoryStatus(domain: domain, stateTitles: [:], expanded: expanded),
                     counts: RestorePreviewMetrics.badges(domain), expanded: expanded).frame(width: width)
                 let host = NSHostingView(rootView: view)
-                let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+                let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+
                 window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-                defer { window.contentView = nil; window.close() }
+                defer { window.orderOut(nil); window.contentView = nil; window.close() }
                 try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
                 let nodes = elements(host)
                 let controls = ["Needs Attention", "Planned", "Attention"].map { label -> NSRect in
@@ -7472,9 +7489,10 @@ private struct CaptureRefinementHost: View {
                 captureHierarchy: !preview, settingsCategories: settings, expansion: .constant(expanded ? tree : []))
                 .frame(width: 985)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 1600), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 1600), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
             for (_, _, title) in specification {
                 let label = header(host, title)
@@ -7509,9 +7527,10 @@ private struct CaptureRefinementHost: View {
                 expansion: .constant(expanded ? RestorePreviewHierarchy.disclosureIDs([fileDomain], settings: [])
                     : [DeveloperSelectionGroup.shell.id, ShellCommandPresentation.commandsID])).frame(width: 985)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
             precondition(!header(host, "Shell").contains("Needs Attention"))
             precondition(header(host, "Scripts").contains("Needs Attention"))
@@ -7526,9 +7545,10 @@ private struct CaptureRefinementHost: View {
             let view = RestoreFinalDomain(domain: macOS, expansion: .constant(expanded), treeExpansion: .constant(["macos-finder"]))
                 .frame(width: 985)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 985, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
             precondition(header(host, "macOS Settings").components(separatedBy: "Needs Attention").count - 1 == (expanded ? 1 : 2))
             if expanded {
@@ -7548,9 +7568,10 @@ private struct CaptureRefinementHost: View {
             ("Rebuild Selection", AnyView(ItemDetails(items: [diagnostic], compactAttention: true))) ]
         func verifyItem(_ view: AnyView, expectedStatus: String, iconOnly: Bool) async throws {
             let host = NSHostingView(rootView: view.padding(16).frame(width: 580).background(Color(nsColor: .windowBackgroundColor)))
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: 580, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: 580, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
             let labels = elements(host).flatMap { value -> [String] in
                 var text = [value.accessibilityLabel?()].compactMap { $0 }
@@ -7724,9 +7745,10 @@ private struct CaptureRefinementHost: View {
                 EnvironmentStatusActions(model: model, runtime: runtime).modifier(WorkspaceFooterPadding())
             }.frame(width: CGFloat(width), height: 900).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, dark ? .dark : .light)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             try await Task.sleep(for: .milliseconds(150)); host.layoutSubtreeIfNeeded()
             func button(_ title: String) -> AnyObject? {
                 elements(host).first { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == title }
@@ -7760,9 +7782,10 @@ private struct CaptureRefinementHost: View {
                 RestoreView(model: selection, runtime: runtime).padding(28)
             }.frame(width: CGFloat(width), height: 900).background(Color(nsColor: .windowBackgroundColor))
                 .environment(\.colorScheme, dark ? .dark : .light))
-            let referenceWindow = NSWindow(contentRect: host.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+            let referenceWindow = fixtureWindow(contentRect: host.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+
             referenceWindow.isReleasedWhenClosed = false; referenceWindow.contentView = reference; referenceWindow.orderFront(nil)
-            defer { referenceWindow.contentView = nil; referenceWindow.close() }
+            defer { referenceWindow.orderOut(nil); referenceWindow.contentView = nil; referenceWindow.close() }
             try await Task.sleep(for: .milliseconds(100)); reference.layoutSubtreeIfNeeded()
             for section in ["Standard Setup", "For Experienced Users"] {
                 let heading = frame(section, in: host), action = frame("Expand All " + section, in: host)
@@ -7873,9 +7896,9 @@ private struct CaptureRefinementHost: View {
             return try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: raw))
         }
         let host = NSHostingView(rootView: AnyView(EmptyView()))
-        let window = NSWindow(contentRect: .init(x: 80, y: 80, width: 800, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = fixtureWindow(contentRect: .init(x: 80, y: 80, width: 800, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-        defer { window.contentView = nil; window.close() }
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
         func render<V: View>(_ view: V) async throws {
             host.rootView = AnyView(view.background(Color(nsColor: .windowBackgroundColor)))
             try await Task.sleep(for: .milliseconds(100))
@@ -8151,9 +8174,10 @@ private struct CaptureRefinementHost: View {
 
         for width: CGFloat in [420, 985] {
             let host = NSHostingView(rootView: AnyView(EmptyView()))
-            let window = NSWindow(contentRect: .init(x: 100, y: 100, width: width, height: 1800), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = fixtureWindow(contentRect: .init(x: 100, y: 100, width: width, height: 1800), styleMask: [.titled], backing: .buffered, defer: false)
+
             window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
-            defer { window.contentView = nil; window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             func settle() async throws { try await Task.sleep(for: .milliseconds(100)); host.layoutSubtreeIfNeeded() }
             func show<V: View>(_ view: V) async throws {
                 host.rootView = AnyView(view.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
@@ -8942,8 +8966,8 @@ private struct CaptureRefinementHost: View {
         if CommandLine.arguments.contains("--native-controls") {
             _ = NSApplication.shared
             let previousAppearance = NSApp.appearance
-            let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
-            let settings = NSWindow(contentRect: main.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            let main = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+            let settings = fixtureWindow(contentRect: main.frame, styleMask: [.titled], backing: .buffered, defer: false)
             let sheet = NSPanel(contentRect: main.frame, styleMask: [.titled], backing: .buffered, defer: false)
             let windows = [main, settings, sheet]
             var schemes: [Int: ColorScheme] = [:]

@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Managed Git operations are noninteractive, including after preference recovery.
+export GIT_PAGER=cat GIT_EDITOR=/usr/bin/false GIT_SEQUENCE_EDITOR=/usr/bin/false
+
 # Consume Core-validated non-secret evidence and close its descriptor before
 # sourcing modules or starting any children. The external secret FD is never here.
 APPLICATION_SECURE_ROWS=()

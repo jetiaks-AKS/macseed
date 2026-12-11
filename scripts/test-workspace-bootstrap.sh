@@ -772,7 +772,7 @@ mkdir -p "$TEST_ROOT/git-bin"
 cat > "$TEST_ROOT/git-bin/git" <<'GIT'
 #!/bin/bash
 case "$1" in
-    config) [[ "$*" == 'config --null --list' ]]; exit $? ;;
+    config) [[ "$*" == 'config --no-includes --null --list' ]]; exit $? ;;
     check-ref-format) exec /usr/bin/git "$@" ;;
 esac
 while [[ "$1" == -c && $# -ge 2 ]]; do shift 2; done
@@ -786,6 +786,16 @@ GIT
 chmod 700 "$TEST_ROOT/git-bin/git"
 export PATH="$TEST_ROOT/git-bin:$PATH"
 export MUTATION_LOG CLONE_STATUS CLONE_CREATES_REPOSITORY
+# A physical local filter declaration blocks the legacy index and checkout paths.
+(
+    unset -f git
+    export PATH=/usr/bin:/bin
+    repo="$HOME/guarded-checkout"
+    /usr/bin/git init -q "$repo" || exit 1
+    /usr/bin/git -C "$repo" config filter.fixture.required false || exit 1
+    repository_is_clean "$repo"; [[ $? -eq 2 ]] || exit 1
+    repository_checkout "$repo" other; [[ $? -eq 2 ]]
+) && pass 'index and checkout reject repository-local filters' || fail 'local worktree configuration guard'
 git() {
     if [[ "$1" == check-ref-format ]]; then command git "$@"; return $?; fi
     local repo_path="$2"
@@ -794,6 +804,13 @@ git() {
         [[ "$CLONE_VERIFY_MODE" == normal ]] || OBSERVATION_MODE="$CLONE_VERIFY_MODE"
     fi
     shift 2
+    if [[ "$1" == config && "$2" == --local && "$3" == --no-includes && "$4" == --name-only && "$5" == --get-regexp ]]; then return 1; fi
+    if [[ "$1" == -c ]]; then
+        [[ "$2" == core.attributesFile=/dev/null && "$3" == -c && "$4" == core.hooksPath=/dev/null &&
+           "$5" == -c && "$6" == core.fsmonitor=false ]] || return 2
+        shift 6
+        if [[ "$1" == -c && "$2" == submodule.recurse=false ]]; then shift 2; fi
+    fi
     case "$1" in
         rev-parse) [[ "$OBSERVATION_MODE" != worktree-error ]] || return 128; echo true ;;
         remote)
@@ -805,7 +822,7 @@ git() {
             echo "$OBSERVED_BRANCH"
             ;;
         diff)
-            if [[ "$*" == 'diff --cached --quiet' ]]; then return "$INDEX_STATUS"; fi
+            if [[ "$*" == 'diff --no-ext-diff --no-textconv --cached --quiet' ]]; then return "$INDEX_STATUS"; fi
             return "$WORKTREE_STATUS"
             ;;
         checkout)

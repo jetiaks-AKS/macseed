@@ -118,9 +118,10 @@ private final class SecureTestClock: @unchecked Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         for version in 1...6 {
+            precondition(CoreRestoreInspection.supportsBundleFeatures(["git-configuration": version]) == [2, 3, 4].contains(version))
             precondition(CoreRestoreInspection.supportsBundleFeatures(["ssh-configuration": version]) == [2, 3, 4, 5].contains(version))
         }
-        if CommandLine.arguments.contains("--ssh-bundle-features-only") { return }
+        if CommandLine.arguments.contains("--ssh-bundle-features-only") || CommandLine.arguments.contains("--bundle-features-only") { return }
         if CommandLine.arguments.contains("--agent-environment-only") {
             try await agentEnvironment(directory)
             return

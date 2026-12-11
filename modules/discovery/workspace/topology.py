@@ -94,12 +94,13 @@ class Observer:
         self.counts = dict.fromkeys(COUNTERS, 0)
         self.environment = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         self.environment.update(LC_ALL='C', GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0',
-            GIT_NO_LAZY_FETCH='1', GIT_CONFIG_NOSYSTEM='1',
+            GIT_NO_LAZY_FETCH='1', GIT_PAGER='cat', GIT_EDITOR='/usr/bin/false',
+            GIT_SEQUENCE_EDITOR='/usr/bin/false', GIT_ATTR_NOSYSTEM='1', GIT_CONFIG_NOSYSTEM='1',
             GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null')
         self.git = None
 
     def run(self, path, *args, absent=False):
-        command = [self.git, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+        command = [self.git, '-c', 'core.attributesFile=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
                    '-C', str(path), *args]
         result = subprocess.run(command, env=self.environment, capture_output=True, timeout=15)
         if absent and result.returncode == 1:

@@ -165,14 +165,26 @@ repository_clone() {
 # Repository Is Clean (0 clean, 1 tracked/staged changes, 2 read error)
 # ==========================================
 
+# Index and worktree inspection can trigger clean filters. Read only the
+# repository's physical keys before these operations and isolate global state.
+repository_worktree_admitted() {
+    local rc=0
+    [[ -z "${GIT_CONFIG+x}${GIT_CONFIG_COUNT+x}${GIT_CONFIG_PARAMETERS+x}${GIT_DIR+x}${GIT_WORK_TREE+x}${GIT_COMMON_DIR+x}${GIT_INDEX_FILE+x}" ]] || return 2
+    application_observe local git -C "$1" config --local --no-includes --name-only --get-regexp \
+        '^(include|filter[.]|extensions[.]|submodule[.]|remote[.].*[.]promisor$)' >/dev/null || rc=$?
+    [[ $rc -eq 1 ]]
+}
+
 repository_is_clean() {
 
     local repository_path="$1"
 
+    local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1
+    repository_worktree_admitted "$repository_path" || return 2
     local worktree_result index_result
-    application_observe local git -C "$repository_path" diff --quiet
+    application_observe local git -C "$repository_path" -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false diff --no-ext-diff --no-textconv --quiet
     worktree_result=$?
-    application_observe local git -C "$repository_path" diff --cached --quiet
+    application_observe local git -C "$repository_path" -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false diff --no-ext-diff --no-textconv --cached --quiet
     index_result=$?
     [[ $worktree_result -le 1 && $index_result -le 1 ]] || return 2
     [[ $worktree_result -eq 0 && $index_result -eq 0 ]] || return 1
@@ -189,7 +201,9 @@ repository_checkout() {
     local repository_path="$1"
     local branch="$2"
 
-    git -C "$repository_path" checkout --no-overwrite-ignore "$branch" >/dev/null 2>&1
+    local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_NO_LAZY_FETCH=1
+    repository_worktree_admitted "$repository_path" || return 2
+    git -C "$repository_path" -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false checkout --no-overwrite-ignore "$branch" >/dev/null 2>&1
 
 }
 

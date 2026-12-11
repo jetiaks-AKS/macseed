@@ -1280,7 +1280,9 @@ class SelectionTests(unittest.TestCase):
         for name, path in bundle.ITEMS.items():
             target = self.stage / 'generated' / path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes( b'first|workspace\nsecond|workspace\n' if name == 'workspace-folders' else b'PRIVATE_VALUE')
+            fixtures = {'workspace-folders': b'first|workspace\nsecond|workspace\n',
+                        'git-configuration': b'[user]\nname = PRIVATE_NAME\nemail = PRIVATE_EMAIL\n'}
+            target.write_bytes(fixtures.get(name, b'PRIVATE_VALUE'))
         for path in bundle.CATEGORIES.values():
             target = self.stage / 'generated' / path
             target.parent.mkdir(parents=True, exist_ok=True)

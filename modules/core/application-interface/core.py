@@ -435,6 +435,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                            BLUEPRINT_GENERATED_DIR=str(stage / "generated"),
                            BUNDLE_RESTORE_PREVIEW="true", MACSEED_PERFORMANCE_SCOPE="preview", PREVIEW_SUMMARY_FILE=str(summary_file),
                            MACSEED_APPLICATION_EXECUTION="true", PREVIEW_PLAN_FILE=str(plan_file), MACSEED_ITEM_STATE_DIR=str(private))
+        environment['MACSEED_GIT_PREVIEW_EVIDENCE'] = str(private / 'git.evidence')
         environment['MACSEED_PREVIEW_INTEGRATION_PACKAGES'] = ' '.join(sorted(packages))
         try:
             preview_status = bounded_read(["./bootstrap.sh", "--dry-run"], PHASE_SECONDS,
@@ -731,6 +732,12 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                                         if key != 'external_tools'}
         identity = {"bundle": source_identity, "stage": stage_identity,
                     "disabled_groups": sorted(disabled_groups), "summary": identity_summary}
+        git_evidence = private / 'git.evidence'
+        if git_evidence.exists():
+            fingerprint = bundle.checked_file(git_evidence, 64).decode('ascii')
+            if not PREPARED_PLAN_ID.fullmatch(fingerprint):
+                raise PreviewFailed()
+            identity['git_observation'] = fingerprint
         if dependencies is not None:
             identity['ssh_identity_dependencies'] = dependencies[1]
         if ssh_approvals is not None:
@@ -1206,6 +1213,11 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 for name in ("BLUEPRINT_FILE", "BLUEPRINT_GENERATED_DIR",
                              "SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE"):
                     environment.pop(name, None)
+                if categories.get('git-configuration') and sections['git-configuration']:
+                    git_evidence = stage.parent / 'git.evidence'
+                    # Missing evidence (e.g. unavailable Git at Preview) cannot authorize a later write.
+                    environment['MACSEED_GIT_EXPECTED_EVIDENCE'] = (
+                        bundle.checked_file(git_evidence, 64).decode('ascii') if git_evidence.exists() else 'unavailable')
                 environment.update(workspace_environment)
                 environment.pop('MACSEED_SSH_EXPECTED_EVIDENCE', None)
                 environment.update(ssh_environment)
@@ -1654,6 +1666,7 @@ def dispatch(version, channel=None):
                  "MACSEED_SHELL_SCRIPT_APPROVALS", "MACSEED_SHELL_EXPECTED_EVIDENCE",
                  "MACSEED_PREVIEW_INTEGRATION_PACKAGES", "MACSEED_SHELL_INTEGRATION_PACKAGES",
                  "MACSEED_SHELL_STARSHIP_APPROVALS", "MACSEED_STARSHIP_INSTALL_OBSERVATION",
+                 "MACSEED_GIT_PREVIEW_EVIDENCE", "MACSEED_GIT_EXPECTED_EVIDENCE",
                  "MACSEED_CAPTURE_INVENTORY", "MACSEED_ITEM_STATE_DIR", pkg_preparation.CONTEXT):
         os.environ.pop(name, None)
     try:

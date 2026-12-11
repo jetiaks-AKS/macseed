@@ -3861,12 +3861,21 @@ import CryptoKit
         func json(_ value: Any, _ name: String) throws { try JSONSerialization.data(withJSONObject: value).write(to: core.appendingPathComponent(name)) }
         let domains = DeveloperSelectionGroup.allCases.flatMap(\.domains).filter { $0 != CaptureHierarchy.secureTransferID }
         let rows: [[String: Any]] = domains.map { domain in
+            if domain == "git-configuration" {
+                return ["domain": domain, "label": "Git Configuration", "selection_mode": "items",
+                        "availability": "available", "source_present": true, "capture_selected": true,
+                        "items": [["item_id": "personal", "label": "Personal Identity"],
+                                  ["item_id": "work", "label": "Work Identity"],
+                                  ["item_id": "studio", "label": "Identity: Studio"],
+                                  ["item_id": "alias", "label": "Alias: Équipe Paris"],
+                                  ["item_id": "helpers", "label": "Credential Helpers"]]]
+            }
             let itemMode = ["ssh-configuration", "git-repositories", "workspace-folders", "vscode-workspaces"].contains(domain)
             return ["domain": domain, "label": CaptureCategory.title(for: domain), "selection_mode": itemMode ? "items" : "category",
                     "availability": "available", "source_present": true, "capture_selected": true,
                     "items": itemMode ? [["item_id": "fixture-" + domain, "label": domain == "ssh-configuration" ? "development" : "Development"]] : []]
         }
-        var inspection: [String: Any] = ["format_version": 1, "selected_categories": domains, "selected_item_counts": [:], "secure_component": true,
+        var inspection: [String: Any] = ["format_version": 1, "required_features": ["git-configuration": 4], "selected_categories": domains, "selected_item_counts": [:], "secure_component": true,
             "restore_selection": ["groups": [["id": "Developer", "domains": domains]], "inventory": rows]]
         try json(inspection, "inspection.json"); try write("secure-ui", core.appendingPathComponent("mode"))
         try write(repo.appendingPathComponent("modules/migration").path, core.appendingPathComponent("migration-path"))
@@ -3890,6 +3899,13 @@ import CryptoKit
             model.selectDeveloperGroup(group, included: false)
             precondition(model.selection == initial && !model.includeSecure)
         }
+        model.selectArea("git-configuration", included: true)
+        precondition(model.selection.categories.contains("git-configuration"))
+        precondition(Set(model.canonicalSelection.items["git-configuration"] ?? []) == ["personal", "work", "studio", "alias", "helpers"])
+        model.selectItem("git-configuration", item: "personal", included: false)
+        precondition(Set(model.selection.items["git-configuration"] ?? []) == ["work", "studio", "alias", "helpers"] && model.developerGroupState(.git) == .mixed)
+        model.selectArea("git-configuration", included: false)
+        precondition(model.selection == initial && !model.includeSecure)
         let afterSelection = try Data(contentsOf: core.appendingPathComponent("requests.jsonl"))
         precondition(afterSelection == calls, "Checkboxes never authenticate, prepare or import")
         model.toggleAll(); model.toggleAll(); precondition(!model.includeSecure)
@@ -3949,6 +3965,7 @@ import CryptoKit
         precondition(model.developerGroupState(.ssh) == .all)
         try await snapshot("rebuild-ssh-full-light", expansion: expanded)
         precondition(model.preparation == nil && model.preview == nil)
+        inspection.removeValue(forKey: "required_features")
         inspection["secure_component"] = false
         inspection["restore_selection"] = ["groups": [["id": "Shell", "domains": ["shell-zsh"]]], "inventory": [
             ["domain": "shell-zsh", "label": "Shell", "selection_mode": "category", "availability": "unsupported",

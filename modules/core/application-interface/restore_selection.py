@@ -29,6 +29,17 @@ def identity(domain, source):
 
 
 def label(source, domain=None):
+    if domain == 'git-configuration':
+        labels = {'macseed.globalIgnore': 'Global Ignore Rules', 'macseed.personalProfile': 'Personal Identity',
+                  'macseed.workProfile': 'Work Identity', 'macseed.globalAttributes': 'Global Attributes',
+                  'macseed.sequenceEditor': 'Sequence Editor', 'macseed.pagers': 'Git Pagers',
+                  'macseed.signing': 'Commit and Tag Signing', 'macseed.credentials': 'Credential Helpers',
+                  'macseed.diffTool': 'Diff Tool', 'macseed.mergeTool': 'Merge Tool'}
+        dynamic = re.fullmatch(r'macseed\.(profile|alias)-([a-z0-9-]+)-[0-9a-f]{24}',source)
+        if dynamic:
+            return ('Identity: ' if dynamic[1]=='profile' else 'Alias: ') + dynamic[2]
+        if source in labels:
+            return labels[source]
     # Values/remotes are never candidates. Unsafe identifiers get a neutral label.
     if domain in ('homebrew-packages', 'homebrew-casks'):
         token = r'[A-Za-z0-9][A-Za-z0-9+_.@-]*'
@@ -58,6 +69,7 @@ def inventory(files):
     sources = {}
     shell_names = {}
     environment_details = {}
+    git_names = bundle.git_contract().dynamic_labels(files['generated/git.conf']) if sections['git-configuration'] else {}
     for domain in (*bundle.SELECTABLE_ITEMS, *bundle.CATEGORIES):
         items = sections.get(domain, [])
         if domain == 'ssh-configuration' and categories[domain]:
@@ -90,7 +102,7 @@ def inventory(files):
                 info = environment_details[key].copy()
                 entries.append(dict(item_id=key, label=info.pop('label'), environment=info))
             else:
-                entries.append(dict(item_id=key, label=label(names.get(value, value), domain)))
+                entries.append(dict(item_id=key, label=git_names[value] if domain == 'git-configuration' and value in git_names else label(names.get(value, value), domain)))
         rows.append({'domain': domain, 'label': display_label,
                      'selection_mode': 'items' if item_mode else 'category',
                      'availability': 'available' if available else 'unavailable',

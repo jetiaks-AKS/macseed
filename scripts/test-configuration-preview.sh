@@ -45,7 +45,7 @@ detail() { :; }
 
 git() {
     if [[ -n "$GIT_READ_FAILURE_KEY" &&
-          "$*" == "config --global --no-includes --null --list --show-origin --show-scope" ]]; then
+          "$*" == "config --global --no-includes --null --name-only --list --show-origin --show-scope" ]]; then
         return 2
     fi
 
@@ -78,6 +78,14 @@ mv() {
 }
 
 source "$PROJECT_ROOT/modules/core/git/git.sh"
+eval "$(declare -f git_scalar_call | sed '1s/git_scalar_call/production_scalar_call/')"
+git_scalar_call() {
+    if [[ "$1" == scalar ]]; then
+        printf '%s\n' 'Git scalar write attempted' >> "$MUTATION_LOG"
+        return 2
+    fi
+    production_scalar_call "$@"
+}
 source "$PROJECT_ROOT/modules/vscode/settings.sh"
 
 cd "$TEST_ROOT" || exit 1

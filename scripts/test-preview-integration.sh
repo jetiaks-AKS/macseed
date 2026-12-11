@@ -89,7 +89,7 @@ git() {
     if [[ "${1:-}" == config ]]; then
         case "$*" in
             *--file*--no-includes*) "$REAL_GIT" "$@" ;;
-            'config --global --no-includes --null --list --show-origin --show-scope' )
+            'config --global --no-includes --null --name-only --list --show-origin --show-scope' )
                 [[ "$TEST_CASE" != git-error ]] || return 2
                 "$REAL_GIT" "$@" ;;
             *) mutation "git $*" ;;
@@ -101,7 +101,10 @@ git() {
             rev-parse) [[ "$TEST_CASE" != workspace-error ]] || return 2; echo true ;;
             remote) if [[ "$TEST_CASE" == remote-warning ]]; then echo https://example.invalid/other; else echo https://example.invalid/repo; fi ;;
             branch) echo other ;;
-            diff) [[ "$TEST_CASE" != dirty-warning ]] ;;
+            config) [[ "$4 $5 $6 $7" == '--local --no-includes --name-only --get-regexp' ]] || { mutation "git $*"; return 99; }; return 1 ;;
+            -c) [[ "$4 $5 $6 $7 $8" == 'core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false' &&
+                   "$9" == diff && "${10}" == --no-ext-diff && "${11}" == --no-textconv ]] || { mutation "git $*"; return 99; }
+                [[ "$TEST_CASE" != dirty-warning ]] ;;
             *) mutation "git $*" ;;
         esac
     else

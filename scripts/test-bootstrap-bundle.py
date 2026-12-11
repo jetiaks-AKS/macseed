@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Focused, sandboxed Bundle tests. No real Toolkit or HOME state is touched."""
+import base64
+import struct
 import importlib.util
 import fcntl
 import glob
@@ -693,6 +695,475 @@ class BundleTests(unittest.TestCase):
         content = bundle.validate_archive(self.bundle)["generated/git.conf"]
         self.assertIn(b"Selected", content)
         self.assertNotIn(b"excluded@example.invalid", content)
+
+    def test_git_profile_bundle_admission_and_projection(self):
+        contract = bundle.git_contract()
+        profiles = contract.profiles
+        work = [0, 'Projects/Work', '.gitconfig-work', 'Work', 'work@example.invalid']
+        personal = [1, 'Personal', '.gitconfig-personal', 'Personal', 'personal@example.invalid']
+        def raw(rows):
+            return b'[macseed]\n' + b''.join(key.encode() + b' = ' + record + b'\n' for key, record in rows)
+        def record(p):
+            return profiles.KEYS[profiles.role_of(p[2])].split('.')[1], profiles.encode(p)
+        key = 'macseed.workProfile'
+        source = raw([record(work), record(personal)]) + b'[alias]\n st = status\n'
+        with self.assertRaises(ValueError):
+            contract.records(source + b'# ignored\0bytes\n')
+        chosen = contract.project(source, [key])
+        self.assertEqual(contract.capabilities(chosen, [key]), {'git-configuration': 3})
+        self.assertEqual(contract.capabilities(contract.project(source, ['alias.st']), ['alias.st']), {'git-configuration': 2})
+        for rows in ([record(work), record([1, 'projects/work/Nested', *personal[2:]])],
+                     [record(work), record([0, *personal[1:]])],
+                     [('personalProfile', profiles.encode(work))], [record(work), record(work)],
+                     [('workProfile', b'!!!!')]):
+            with self.subTest(rows=len(rows)), self.assertRaises(ValueError):
+                contract.records(raw(rows))
+        for idx, value in [(0, True), (1, '../Work'), (1, 'Work/*'), (1, '/Work'), (2, '.gitconfig'),
+                           (2, '.ssh/config'), (3, 'Name\n[alias]'), (4, '')]:
+            bad = list(work)
+            bad[idx] = value
+            with self.assertRaises(ValueError):
+                profiles.encode(bad)
+        path = self.stage / 'blueprint.conf'
+        path.write_bytes(path.read_bytes().replace(b'git-configuration="false"', b'git-configuration="true"')
+                         .replace(b'[git-configuration]\n', b'[git-configuration]\nmacseed.workProfile\n'))
+        bundle.write_file(self.stage / 'generated/git.conf', source)
+        self.pack()
+        files = bundle.validate_archive(self.bundle)
+        self.assertEqual(files['generated/git.conf'], chosen)
+        with tarfile.open(self.bundle) as tar:
+            manifest = json.load(tar.extractfile('manifest.json'))
+        self.assertEqual(manifest['required_features'], {'git-configuration': 3})
+        for features in ({}, {'git-configuration': 2}, {'git-configuration': True}):
+            manifest['required_features'] = features
+            files['manifest.json'] = json.dumps(manifest).encode()
+            changed = self.root / 'wrong-features.mbt'
+            with tarfile.open(changed, 'w', format=tarfile.USTAR_FORMAT) as tar:
+                for name, data in sorted(files.items()):
+                    entry = tarfile.TarInfo(name)
+                    entry.mode, entry.size = 0o600, len(data)
+                    tar.addfile(entry, io.BytesIO(data))
+            with self.assertRaises(bundle.Invalid):
+                bundle.validate_archive(changed)
+
+    def test_git_profile_graph_rejects_external_and_ambiguous_origins(self):
+        p = bundle.git_contract().profiles
+        home = self.root / 'profile-home'
+        home.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'),
+                                     'GIT_CONFIG_NOSYSTEM': '1'}, clear=True):
+            graph = p.Graph()
+            root = home / '.gitconfig'
+            work = [0, 'Projects/Work', '.gitconfig-work', 'Work', 'work@example.invalid']
+            bind = p.declaration(work)
+            safe = p.fragment(*work[-2:])
+            target = home / work[2]
+            target.write_bytes(safe)
+            for before, fragment in [
+                (bind + b'[user]\n email = late@example.invalid\n', safe),
+                (b'[user]\n name = A\n name = B\n' + bind, safe),
+                (bind + bind, safe), (bind.replace(b'gitdir:', b'gitdir/i:'), safe),
+                (bind.replace(b'gitdir:~/Projects/Work/', b'onbranch:main'), safe),
+                (bind.replace(b'Work/', b'*/'), safe), (bind.replace(b'~/.gitconfig-work', b'../other'), safe),
+                (bind + b'[core]\n excludesFile = ~/.gitconfig-work\n', safe),
+                (bind, safe + b'\0hidden'), (bind, safe + b'[include]\n path = ~/.other\n'), (bind, safe + b'[credential]\n helper = fixture\n'),
+                (bind, safe + b'[alias]\n st = status\n'), (bind, safe + b'[core]\n hooksPath = hooks\n'),
+                (bind, safe + b'[user]\n email = second@example.invalid\n')]:
+                root.write_bytes(before)
+                target.write_bytes(fragment)
+                with self.assertRaises(ValueError):
+                    graph.observe([work])
+            root.write_bytes(bind)
+            target.unlink()
+            with self.assertRaises(ValueError):
+                graph.observe([work])
+            target.symlink_to(root)
+            with self.assertRaises((OSError, ValueError)):
+                graph.observe([work])
+            target.unlink()
+            target.write_bytes(safe)
+            os.link(target, home / 'shared')
+            with self.assertRaises(ValueError):
+                graph.observe([work])
+            (home / 'shared').unlink()
+            (home / 'Projects').symlink_to(self.stage, target_is_directory=True)
+            with self.assertRaises((OSError, ValueError)):
+                graph.observe([work])
+            (home / 'Projects').unlink()
+            (home / '.config/git').mkdir(parents=True)
+            (home / 'other-ignore').symlink_to(target)
+            root.write_bytes(bind + b'[core]\n excludesFile = ~/other-ignore\n')
+            with self.assertRaises(ValueError):
+                graph.observe([work])
+            root.write_bytes(bind)
+            (home / '.config/git/config').write_bytes(b'[user]\n name = another\n')
+            with self.assertRaises(ValueError):
+                graph.observe([work])
+            self.assertEqual(root.read_bytes(), bind)
+
+        # Exercise the production system-key query against a disposable physical
+        # file. The native parser must ignore unrelated executable directives.
+        system = self.root / 'system.gitconfig'
+        native = subprocess.run
+        def system_query(args, **options):
+            self.assertEqual(args[1:4], ['config', '--system', '--no-includes'])
+            return native([p.GIT, 'config', '--file', str(system), *args[3:]], **options)
+        with patch.dict(os.environ, {'HOME': str(home)}, clear=True), patch.object(p.subprocess, 'run', side_effect=system_query):
+            system.write_text('[credential]\n helper = fixture\n')
+            p.Graph()
+            for directive in ('[user]\n name = System\n', '[include]\n path = other\n',
+                              '[core]\n excludesFile = ~/.gitconfig-work\n'):
+                system.write_text(directive)
+                with self.assertRaises(ValueError):
+                    p.Graph()
+
+    def test_git_profile_existing_xdg_fragment_and_narrowed_order(self):
+        p = bundle.git_contract().profiles
+        home = self.root / 'profile-home'
+        home.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'HOME': str(home), 'GIT_CONFIG_NOSYSTEM': '1'}, clear=True):
+            graph = p.Graph()
+            personal = [1, 'Projects/Private', '.config/git/personal.inc', 'Private', 'p@example.invalid']
+            work = [0, 'Projects/Work', '.config/git/work.gitconfig', 'Work', 'w@example.invalid']
+            self.assertEqual(graph.observe([work])[-1], {'work':'create'})
+            self.assertFalse((home / '.config').exists())
+            (home / '.config/git').mkdir(parents=True)
+            saved = home / personal[2]
+            raw = b'# retained comment\n[user]\n email = p@example.invalid\n name = Private\n'
+            saved.write_bytes(raw)
+            before = saved.stat()
+            self.assertEqual(graph.observe([personal])[-1], {'personal': 'bind'})
+            graph.publish([personal], p.digest(graph.observe([personal])))
+            graph.publish([work], p.digest(graph.observe([work])))
+            self.assertEqual(saved.read_bytes(), raw)
+            self.assertEqual((saved.stat().st_ino, saved.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+            root = (home / '.gitconfig').read_bytes()
+            self.assertEqual(root, p.declaration(work) + p.declaration(personal))
+            (home / work[1] / '.git').mkdir(parents=True)  # A scope may itself be a checkout.
+            self.assertEqual(graph.observe([personal, work])[-1], {'personal': 'match', 'work': 'match'})
+
+    def test_git_profile_concurrent_publication_preserves_unbound_files(self):
+        p = bundle.git_contract().profiles
+        home = self.root / 'profile-home'
+        home.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config'),
+                                     'GIT_CONFIG_NOSYSTEM': '1'}, clear=True):
+            graph = p.Graph()
+            wanted = [[0, 'Work', '.gitconfig-work', 'Work', 'w@example.invalid'],
+                      [1, 'Personal', '.gitconfig-personal', 'Personal', 'p@example.invalid']]
+            root = home / '.gitconfig'
+            saved = b'# unrelated configuration\n'
+            root.write_bytes(saved)
+            proof = p.digest(graph.observe(wanted))
+            competing = home / '.gitconfig-work.lock'
+            competing.touch(mode=0o600)
+            with self.assertRaises(FileExistsError):
+                graph.publish(wanted, proof)
+            self.assertFalse(graph.published)
+            self.assertTrue(competing.exists())
+            competing.unlink()
+            publish = graph.fs.publish_content
+            def race(*args, **kwargs):
+                publish(*args, **kwargs)
+                root.write_bytes(saved + b'# concurrent edit\n')
+            with patch.object(graph.fs, 'publish_content', side_effect=race), self.assertRaises(ValueError):
+                graph.publish(wanted, proof)
+            self.assertTrue(graph.published)
+            self.assertEqual(root.read_bytes(), saved + b'# concurrent edit\n')
+            self.assertEqual((home / '.gitconfig-work').read_bytes(), p.fragment(*wanted[0][-2:]))
+            self.assertFalse((home / '.gitconfig-personal').exists())
+            self.assertFalse(list(home.glob('*.lock')))
+            self.assertTrue(list(home.glob('.macseed-shell-predecessor-*')))
+            graph.publish(wanted, p.digest(graph.observe(wanted)))
+            self.assertEqual(graph.observe(wanted)[-1], {'work': 'match', 'personal': 'match'})
+            self.assertTrue(root.read_bytes().startswith(saved + b'# concurrent edit\n'))
+
+    def test_git_v4_admission_dependencies_and_data_files(self):
+        contract = bundle.git_contract()
+        prefs, files = contract.preferences, contract.ignore
+        new_key = prefs.alias_id('alias.Équipe Paris.command')
+        value = prefs.encode([['alias.Équipe Paris.command', 'log --format="%h %s" --all -12']],'')
+        source = b'[macseed]\n' + new_key.split('.')[1].encode() + b' = ' + value + b'\n'
+        self.assertEqual(contract.capabilities(source, [new_key]), {'git-configuration':4})
+        self.assertEqual(contract.dynamic_labels(source), {new_key:'Alias: Équipe Paris'})
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+                             .replace('[git-configuration]\n', '[git-configuration]\n' + new_key + '\n'))
+        bundle.write_file(self.stage / 'generated/git.conf',source)
+        self.pack()
+        archive_files = bundle.validate_archive(self.bundle)
+        with tarfile.open(self.bundle) as tar:
+            manifest = json.load(tar.extractfile('manifest.json'))
+        self.assertEqual(manifest['required_features'], {'git-configuration':4})
+        manifest['required_features'] = {'git-configuration':3}
+        archive_files['manifest.json'] = json.dumps(manifest).encode()
+        downgraded = self.root / 'downgraded.mbt'
+        with tarfile.open(downgraded,'w',format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in sorted(archive_files.items()):
+                entry = tarfile.TarInfo(name)
+                entry.mode, entry.size = 0o600,len(data)
+                tar.addfile(entry,io.BytesIO(data))
+        with self.assertRaises(bundle.Invalid):
+            bundle.validate_archive(downgraded)
+        secret = b'ghp_' + b'x' * 24
+        for line in (b'[user]\n name = ', b'[user]\n email = ', b'[init]\n defaultBranch = '):
+            with self.assertRaises(ValueError):
+                contract.records(line + secret + b'\n')
+        variants = [('alias.Studio.command','status'),('alias.studio.command','diff')]
+        distinct = b'[macseed]\n' + b''.join(prefs.alias_id(k).split('.')[1].encode()+b' = '+
+                                            prefs.encode([[k,v]],'')+b'\n' for k,v in variants)
+        self.assertEqual(len(contract.records(distinct)),2)
+        self.assertFalse(prefs.conflicting_alias(variants, [variants[0]]))
+        self.assertTrue(prefs.conflicting_alias([('alias.studio','log')],[variants[0]]))
+        aliases = bytearray(b'[macseed]\n')
+        for index in range(2049):
+            native = 'alias.a' + str(index)
+            item = prefs.alias_id(native)
+            if index == 2048:
+                self.assertEqual(len(contract.records(bytes(aliases))),2048)
+            aliases.extend(item.split('.')[1].encode()+b' = '+prefs.encode([[native,'status']],'')+b'\n')
+        with self.assertRaises(ValueError):
+            contract.records(bytes(aliases))
+        for value, version in ((b'matching', 4), (b'simple', 2)):
+            self.assertEqual(contract.capabilities(b'[push]\n default = ' + value + b'\n', ['push.default']),
+                             {'git-configuration': version})
+        duplicate = prefs.alias_id('alias.st.command')
+        with self.assertRaises(ValueError):
+            contract.records(b'[alias]\n st = status\n[macseed]\n' + duplicate.split('.')[1].encode() +
+                             b' = ' + prefs.encode([['alias.st.command','log']],'') + b'\n')
+        for expansion in ['!fixture', '-c x=y status','external-tool arg','log --ext-diff','diff --output=/outside',
+                          'log --show-signature','status; fixture','log '+chr(10)+'status']:
+            with self.subTest(expansion=expansion), self.assertRaises(ValueError):
+                prefs.alias_value(expansion)
+        for raw in [b'*.jpg filter=lfs', b'*.data merge=custom', b'* diff=external', b'[attr]text filter=external',
+                    b'* working-tree-encoding=UTF-16', b'# token=private-value']:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                files.encode('xdg',raw,'attributes')
+        # Actual Git attribute resolution, without running any drivers.
+        repo = self.root / 'attr-repo'
+        env = dict(PATH='/usr/bin:/bin', HOME=str(self.root), GIT_CONFIG_NOSYSTEM='1', GIT_ATTR_NOSYSTEM='1')
+        subprocess.run(['/usr/bin/git', 'init', '-q', str(repo)], env=env, check=True)
+        (repo / '.gitattributes').write_text('[attr]text example\n[attr]export-ignore example\n')
+        attr = self.root / 'attr'
+        for rule, expected in ((b'* text', 'set'), (b'* export-ignore', 'set'),
+                               (b'* text=auto eol=lf', 'unspecified'), (b'* -text !export-ignore', 'unspecified')):
+            attr.write_bytes(rule)
+            native = subprocess.check_output(['/usr/bin/git', '-C', str(repo), '-c', 'core.attributesFile=' + str(attr),
+                                              'check-attr', 'example', '--', 'sample'], env=env)
+            self.assertEqual(native.strip().split()[-1].decode(), expected)
+            self.assertEqual(files.decode(files.encode('xdg', rule, 'attributes'), 'attributes')[1], rule)
+            if expected == 'set':
+                with self.assertRaises(ValueError):
+                    files.attributes(rule, for_recovery=True)
+            else:
+                files.attributes(rule, for_recovery=True)
+        attr.write_bytes(b'* !merge')
+        state = subprocess.check_output(['/usr/bin/git', '-C', str(repo), '-c', 'core.attributesFile=' + str(attr),
+                                         'check-attr', 'merge', '--', 'sample'], env=env)
+        self.assertTrue(state.endswith(b': unspecified\n'))
+        with self.assertRaises(ValueError):
+            files.attributes(attr.read_bytes(), for_recovery=True)
+        for ambiguous in ('\u00a0# example', '\ufeff[attr]text example', '* text\u00a0#'):
+            with self.assertRaises(ValueError):
+                files.encode('xdg', ambiguous.encode(), 'attributes')
+        for path in ['../git/test.gitignore','.ssh/team.gitignore','.config/other/attributes',
+                     'Library/LaunchAgents/team.gitattributes','.git/hooks/gitignore','.zshrc']:
+            for domain in ('ignore','attributes'):
+                with self.assertRaises(ValueError):
+                    files.path_for('path-'+base64.urlsafe_b64encode(path.encode()).decode(),domain)
+        home = self.root / 'prefs-home'
+        home.mkdir()
+        env = dict(HOME=str(home), PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+        with patch.dict(os.environ,env,clear=True):
+            engine = prefs.Preferences()
+            rows = [['credential.helper',''],['credential.helper','osxkeychain']]
+            key = 'macseed.credentials'
+            lock = home / '.gitconfig.lock'
+            lock.symlink_to(home / 'absent')
+            with self.assertRaises(ValueError):
+                engine.assess(key,rows,'',engine.read(),[])
+            self.assertTrue(lock.is_symlink())
+            lock.unlink()
+            plan = engine.assess(key,rows,'',engine.read(),['credential.helper'])
+            self.assertEqual(plan[0],'create')
+            with self.assertRaises(ValueError):
+                engine.assess(key,rows,'',engine.read(),['credential.credentialstore'])
+            for k,v in [('credential.helper','store'), ('credential.helper','!fixture'),
+                        ('credential.helper','!gh auth git-credential'),
+                        ('credential.https://elsewhere.invalid.helper','!gh auth git-credential'),
+                        ('credential.https://user@github.com.helper','osxkeychain'),
+                        ('difftool.vimdiff.cmd','fixture')]:
+                group = prefs.group(k)
+                with self.assertRaises(ValueError):
+                    prefs.validate(group,[[k,v]])
+            for value, name in [('manager','git-credential-manager'), ('manager-core','git-credential-manager-core'),
+                                ('osxkeychain','git-credential-osxkeychain')]:
+                self.assertEqual(prefs.helper('credential.helper',value),(name,None,True))
+            self.assertEqual(prefs.helper('credential.https://github.com.helper','!/opt/homebrew/bin/gh auth git-credential'),
+                             ('gh','/opt/homebrew/bin/gh',False))
+            with self.assertRaises(ValueError):
+                prefs.validate(key,[['credential.helper','manager'],['credential.credentialstore','plaintext']])
+            marker = self.root / 'executed'
+            tool = self.root / 'git-credential-manager'
+            tool.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n')
+            tool.chmod(0o700)
+            with patch.dict(os.environ, {'PATH':str(self.root)+':/usr/bin:/bin'}):
+                with self.assertRaises(ValueError):
+                    engine.assess(key,[['credential.helper','manager']],'',engine.read(),[])
+            self.assertFalse(marker.exists())
+            root = home / '.gitconfig'
+            root.write_text('[credential]\n helper = osxkeychain\n helper =\n')
+            self.assertEqual(engine.assess(key,rows,'',engine.read(),[])[0],'different')
+            with self.assertRaises(ValueError):
+                engine.apply(key,rows,'',plan[1])
+            scope = 'credential.https://github.com.helper'
+            self.assertFalse(prefs.competing_system(['credential.helper'], key, [[scope,''],[scope,'!gh auth git-credential']]))
+            self.assertTrue(prefs.competing_system(['credential.helper'], key, [[scope,'!gh auth git-credential']]))
+            self.assertTrue(prefs.competing_system(['credential.credentialstore'], key, rows))
+            with self.assertRaises(ValueError):
+                prefs.validate(key, [['credential.helper','manager'],['credential.username','private-name']])
+            # A filename can satisfy both filename grammars. The two
+            # independent data requirements cannot bind the same physical path.
+            kind = 'path-' + base64.urlsafe_b64encode(b'Rules/gitattributes.ignore').decode()
+            collision = (b'[macseed]\n globalIgnore = ' + files.encode(kind,b'*.tmp') +
+                         b'\n globalAttributes = ' + files.encode(kind,b'*.txt text','attributes') + b'\n')
+            with self.assertRaises(ValueError):
+                contract.records(collision)
+            diff = [['diff.tool','vimdiff']]
+            for field in ('cmd','path'):
+                root.write_text('[mergetool "vimdiff"]\n ' + field + ' = fixture-program\n')
+                with self.assertRaises(ValueError):
+                    engine.assess('macseed.diffTool',diff,'',engine.read(),[])
+            root.write_text('[difftool "vimdiff"]\n cmd = fixture-program\n')
+            with self.assertRaises(ValueError):
+                engine.assess('macseed.mergeTool',[['merge.tool','vimdiff']],'',engine.read(),[])
+            self.assertFalse(marker.exists())
+            root.write_text('# unrelated\n')
+            pager = [['core.pager','cat']]
+            with patch.object(prefs,'trusted_program',return_value=('first provider observation',)):
+                token = engine.assess('macseed.pagers',pager,'',engine.read(),[])[1]
+            with patch.object(prefs,'trusted_program',return_value=('changed provider observation',)):
+                with self.assertRaises(ValueError):
+                    engine.apply('macseed.pagers',pager,'',token)
+            self.assertEqual(root.read_text(),'# unrelated\n')
+            root.write_text('[mailmap]\n file = ~/other\n')
+            (home / 'other').symlink_to(home / 'team.gitattributes')
+            with self.assertRaises(ValueError):
+                files.file_references(engine,engine.read(),'attributes','team.gitattributes')
+            self.assertFalse((home/'team.gitattributes').exists())
+
+    def test_git_v4_profile_order_across_narrowed_selections(self):
+        p = bundle.git_contract().profiles
+        home = self.root / 'profile-order'
+        home.mkdir(mode=0o700)
+        with patch.dict(os.environ, {'HOME':str(home),'GIT_CONFIG_NOSYSTEM':'1'},clear=True):
+            root = home / '.gitconfig'
+            root.write_bytes(p.fragment('Default','default@example.invalid'))
+            graph = p.Graph()
+            names = ('Studio','Voyage','Équipe')
+            profiles = [[i,'Repo'+str(i),'.config/git/profiles/'+name+'.inc',name,'user'+str(i)+'@example.invalid']
+                        for i,name in enumerate(names)]
+            for profile in reversed(profiles):
+                graph.publish([profile],p.digest(graph.observe([profile])))
+            self.assertEqual(list(graph.observe(profiles)[2].values()),profiles)
+            cases = [(p[1],home / p[2],p[4]) for p in profiles] + [('Outside',root,'default@example.invalid')]
+            for scope, origin, email in cases:
+                repo = home / scope / 'probe'
+                repo.mkdir(parents=True)
+                subprocess.run([p.GIT,'init','--bare','-q','--template=',str(repo)],check=True)
+                value = subprocess.check_output([p.GIT,'-C',str(repo),'config','--null','--show-scope',
+                                                 '--show-origin','--get','user.email'])
+                self.assertEqual(value,b'global\0file:'+os.fsencode(origin)+b'\0'+email.encode()+b'\0')
+            (home / '.gitconfig').write_bytes(b''.join(p.declaration(profile) for profile in reversed(profiles)))
+            with self.assertRaises(ValueError):
+                graph.observe(profiles)
+
+    def test_git_v4_public_signing_references(self):
+        prefs = bundle.git_contract().preferences
+        home = self.root / 'sign-home'
+        directory = home / '.ssh'
+        directory.mkdir(mode=0o700,parents=True)
+        signing = 'macseed.signing'
+        def public(octet):
+            blob = struct.pack('>I',11) + b'ssh-ed25519' + struct.pack('>I',32) + bytes([octet])*32
+            return b'ssh-ed25519 ' + base64.b64encode(blob)
+        path = directory / 'studio.pub'
+        path.write_bytes(public(7) + b' fixture comment\n')
+        rows = [['gpg.format','ssh'],['user.signingkey','~/.ssh/studio.pub'],['commit.gpgsign','true']]
+        with patch.dict(os.environ,dict(HOME=str(home),PATH='/usr/bin:/bin'),clear=True):
+            proof,_ = prefs.validate(signing,rows,capture=True)
+            self.assertEqual(prefs.decode(signing,prefs.encode(rows,proof)),(rows,proof))
+            self.assertEqual(prefs.validate(signing,rows,proof,local=True)[0],proof)
+            path.write_bytes(public(8))
+            with self.assertRaises(ValueError):
+                prefs.validate(signing,rows,proof,local=True)
+            private = directory / 'studio'
+            private.write_text('fixture sentinel')
+            path.unlink()
+            path.symlink_to(private)
+            with self.assertRaises((ValueError,OSError)):
+                prefs.validate(signing,rows,proof,local=True)
+            with self.assertRaises(ValueError):
+                prefs.validate(signing,[rows[0],['user.signingkey','~/.ssh/studio']],capture=True)
+            inline = [rows[0],['user.signingkey','key::'+public(7).decode()]]
+            self.assertEqual(prefs.validate(signing,inline,proof,local=True)[0],proof)
+            self.assertEqual(private.read_text(),'fixture sentinel')
+            # Standalone v4 RSA public packet in a KBX v1 container, with an
+            # independently calculated packet fingerprint and blob checksum.
+            body = bytes.fromhex('0400000001010800') + b'\xa5'*256 + bytes.fromhex('0011010001')
+            packet = b'\x99' + struct.pack('>H',len(body)) + body
+            fingerprint = hashlib.sha1(packet).digest()
+            header = bytes.fromhex('00000020010100024b425866') + bytes(20)
+            raw = (struct.pack('>IBBHIIHH',48+len(packet)+20,2,1,0,48,len(packet),1,28)
+                   +fingerprint+bytes(8)+packet)
+            record = header+raw+hashlib.sha1(raw).digest()
+            self.assertTrue(prefs.keybox_has(record,fingerprint.hex().upper()))
+            self.assertFalse(prefs.keybox_has(record,'0'*40))
+            for bad in [record[:-1], header+raw+bytes(20)]:
+                with self.assertRaises(ValueError):
+                    prefs.keybox_has(bad,fingerprint.hex().upper())
+            pgp = home / '.gnupg'
+            pgp.mkdir(mode=0o700)
+            (pgp/'pubring.kbx').write_bytes(record)
+            rows = [['user.signingkey', fingerprint.hex().upper()+'!'],['commit.gpgsign','true']]
+            self.assertEqual(prefs.validate(signing,rows,capture=True)[0], fingerprint.hex().upper())
+            with self.assertRaises(ValueError):
+                prefs.decode(signing,prefs.encode(rows,'0'*40))
+            common = pgp/'common.conf'
+            common.write_text('use-keyboxd\n')
+            with self.assertRaises(ValueError):
+                prefs.validate(signing,rows,capture=True)
+            common.unlink()
+            with self.assertRaises(ValueError):
+                prefs.validate(signing,rows,fingerprint.hex().upper(),local=True)
+
+    def test_git_extension_exact_capability_and_closed_grammar(self):
+        path = self.stage / 'blueprint.conf'
+        path.write_bytes(path.read_bytes().replace(b'git-configuration="false"', b'git-configuration="true"')
+                         .replace(b'[git-configuration]\n', b'[git-configuration]\nalias.st\n'))
+        bundle.write_file(self.stage / 'generated/git.conf', b'[alias]\n st = status -sb\n')
+        self.pack()
+        files = bundle.validate_archive(self.bundle)
+        with tarfile.open(self.bundle) as archive:
+            manifest = json.load(archive.extractfile('manifest.json'))
+        self.assertEqual(manifest['required_features'], {'git-configuration': 2})
+        for feature in ({}, {'git-configuration': 1}, {'git-configuration': True}, {'git-configuration': 3}):
+            manifest['required_features'] = feature
+            files['manifest.json'] = json.dumps(manifest).encode()
+            changed = self.root / 'changed.mbt'
+            with tarfile.open(changed, 'w', format=tarfile.USTAR_FORMAT) as archive:
+                for name, raw in sorted(files.items()):
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode = len(raw), 0o600
+                    archive.addfile(info, io.BytesIO(raw))
+            with self.subTest(feature=feature), self.assertRaises(bundle.Invalid):
+                bundle.validate_archive(changed)
+        for raw in (b'[alias]\n st = !private\n', b'[alias]\n st = -c key=value status\n',
+                    b'[alias]\n st = status\n st = status\n', b'[core]\n excludesFile = ~/private\n',
+                    b'[macseed]\n globalIgnore = custom:AAAA\n', b'[macseed]\n globalIgnore = dot:AA==\n',
+                    b'[fetch]\n prune = true\n', b'[alias]\n st = status\n[push]\n default = simple\n'):
+            with self.subTest(raw=raw), self.assertRaises(bundle.Invalid):
+                bundle.validate_git({**files, 'generated/git.conf': raw})
 
     def test_staged_capture_keeps_working_blueprint(self):
         working = self.config / "blueprint.conf"

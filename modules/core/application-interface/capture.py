@@ -14,6 +14,7 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'bundle'))
 import bundle
+import restore_selection
 from reporting import item, opaque
 from secure import terminate, export_secure
 from age_runtime import DESKTOP_BUNDLE, executable as age_executable
@@ -694,6 +695,9 @@ def row(destination_path):
         label = (source if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_. -]{0,79}', source) else f'Repository {index}') if domain == 'git-repositories' else identity
         if topology:
             label = labels[index - 1] if re.fullmatch(r'[\w .+-]{1,80}', labels[index - 1]) else f'Repository {index}'
+        if domain == 'git-configuration':
+            label = (labels[index - 1] if identity.startswith(('macseed.alias-', 'macseed.profile-'))
+                     else restore_selection.label(identity, domain))
         if domain == 'app-store' and re.fullmatch(r'[\w .+()&-]{1,160}', labels[index - 1]):
             label = labels[index - 1]
         entries.append({'item_id': identity, 'label': label, '_source': source})

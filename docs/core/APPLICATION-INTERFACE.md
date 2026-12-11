@@ -444,12 +444,21 @@ of selected item outcomes, without an additional requirement,
 planned change, warning or readiness condition. Check retains this limitation as
 `resolved / partial` scope coverage with `shell_activation_unknown`, severity `info`,
 phase `scope`; unresolved requirements and other diagnostics keep their usual counts.
-An unknown observation must not become an Apply decision. For supported selected
-scalar Git settings, ordinary value drift yields `set_setting` / `planned`, not
-`target_conflict`. Execute re-observes the unique direct origin, restores and
-verifies the saved value; a matching subsequent Prepare is `satisfied`. Unselected
-keys and ambiguous/error protections are unchanged; see
-[Git configuration](../toolkit/CONFIGURATION.md#git-generated-state).
+An unknown observation must not become an Apply decision. For selected Git
+scalars, qualified drift yields `set_setting` / `planned`. Prepare binds the
+observed direct state to the plan ID. Execute rechecks before writing. A
+matching subsequent Prepare is `satisfied`. Git Bundle feature version 2 uses
+the existing item hierarchy and confirmation, including the compound
+`configuration_matches` predicate for global ignore rules. Version 3 admits the independently selectable
+`macseed.personalProfile` and `macseed.workProfile` items beneath the same Git
+category. Each binds its condition, fragment and identity pair to the prepared
+observation. Check uses `configuration_matches` for the whole relationship.
+Version 4 adds independently selected custom profiles and aliases, a global
+attributes binding and coherent tool, signing and credential requirements.
+Selection IDs remain stable across value changes. Exact feature admission applies
+after projection. Display names identify a profile or alias. Identity values,
+helper declarations and file data stay out of public operation records.
+[Git data and selection contract](../toolkit/CONFIGURATION.md#git-generated-state)
 
 Readiness contains `ready`, `ready_scope=environment`, `conditions`,
 `check_policy=all_cask_item_conditions_then_first_operation_blocker_per_domain`,

@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Managed Git operations are noninteractive, including after preference recovery.
+export GIT_PAGER=cat GIT_EDITOR=/usr/bin/false GIT_SEQUENCE_EDITOR=/usr/bin/false
+
 CORE_ROOT="$(
     # The launch descriptor belongs only to Core, not path-resolution children.
     if [[ $# -eq 2 && "$1" == --secure-fd && "$2" =~ ^[0-9]+$ && "$2" -gt 2 ]]; then
