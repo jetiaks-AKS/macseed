@@ -291,6 +291,47 @@ Possible Saved Environment history/profiles, confirmed-difference preselection f
 - **Git:** work on `develop`; preserve `main`, released history and all local commits. Avoid force-push, destructive reset and unreviewed cross-cutting changes. A documentation-only local commit may be kept unpushed and later published with validated implementation to avoid unnecessary hosted CI cycles.
 - **Privacy and safety:** no implicit deletions; Bundle ordinary metadata is private but not encrypted; SSH private identity migration requires explicit consent and its separate encrypted contract. Do not weaken idempotency, failure-state honesty or conflict preservation for UI convenience.
 
+### Mandatory security and privacy qualification
+
+On 2026-12-10 the product owner made security, privacy and protection of user
+data non-negotiable release criteria. The owner authorizes substantial
+engineering time and additional qualification effort, including delaying a
+release until its security criteria are met.
+
+| Level | When required | Acceptance decision |
+| --- | --- | --- |
+| Functional development | Every substantial functional checkpoint | Review affected trust boundaries, selection, authorization and execution. Exercise positive, negative and adversarial cases. Correct confirmed material defects in the checkpoint and preserve existing safety and verification guarantees. |
+| Comprehensive Security and Privacy Audit | Within Final Qualification, after functional completion and Stage 17 distribution implementation, before external Alpha / Early Access | Independently assess the product and its packaged production paths. Functional tests, hosted CI and Native acceptance supply supporting evidence. The audit requires its own findings, verification and disposition. |
+| Release Security Qualification | After Early Access and Commercialization and Licensing, before public Macseed 1.0 | Review all changes since the comprehensive audit, including licensing, activation, distribution, updates and packaged Free/Pro variants. Repeat broader qualification wherever a change invalidates prior evidence. |
+
+Public commercial Macseed 1.0 requires independent professional human security
+review of the critical components. Seek this review before external Early
+Access where practical. The reviewer must examine actual source code, critical
+trust boundaries, relevant tests and the packaged application. AI-generated
+implementation and AI-only review cannot satisfy this gate. Commissioning paid
+services requires separate product-owner approval.
+
+Classify findings by demonstrated impact on users and their data, the attacker's
+required access and the reach of the affected production path. Apply these
+criteria at both external release gates.
+
+| Severity | Classification | Required disposition |
+| --- | --- | --- |
+| Critical | A reachable boundary failure permits severe, broad compromise, such as unauthorized execution or disclosure of private identities from ordinary use. | Blocks release until independently verified closed. |
+| High | A reachable failure can cause serious unauthorized disclosure, execution, modification or loss, even with narrower exposure or additional prerequisites. | Blocks release until independently verified closed. |
+| Medium | A security or privacy failure has bounded impact or requires restrictive conditions. | Document remediation or explicit product-owner risk acceptance, with the rationale and affected scope. |
+| Low / Informational | Limited hardening weakness or an observation with no demonstrated adverse impact. | Record the disposition and any follow-up proportionate to the finding. |
+
+For material findings, correct the root cause and independently verify the fix
+and its regression coverage, or remove the affected capability and independently
+prove that the vulnerable path is unavailable in the candidate. A confirmed
+open Critical or High finding blocks both external Early Access and public
+release. An unqualified high-risk boundary stays open. A passing result applies
+only to the reviewed scope, revision and artifacts. Successful CI, static
+analysis or an audit cannot establish the absence of all vulnerabilities.
+The [qualification guide](qualification/README.md#security-and-privacy-audit-evidence)
+defines audit coverage, methods, evidence and private reporting.
+
 ### Shell scope for 1.0
 
 The Shell taxonomy is **Custom Commands**, **Variables & PATH**, **Shell Settings**
@@ -361,12 +402,22 @@ independent consent. The [mixed Native recovery procedure](qualification/SSH-CON
 
 ### Git Configuration Completion
 
-Bring everyday local configuration coverage closer to the existing repository and
-worktree recovery. Starting from the [supported global keys](toolkit/CONFIGURATION.md#git-generated-state),
-evaluate Git aliases, common push/fetch/pull behavior, global ignore configuration,
-personal/work profiles with bounded `includeIf` relationships, signing settings,
-credential-helper references and useful editor, merge and diff settings. Ordinary
-configuration transfer excludes credentials, tokens and signing secrets.
+G1 extends [direct global Git recovery](toolkit/CONFIGURATION.md#git-generated-state)
+with everyday settings, individually selected static aliases and a coupled global
+ignore file and binding. Repository checkout and transport qualification remain independent.
+
+G2 implements independently selectable personal and work identities for disjoint
+literal HOME-relative Git directory scopes. Rebuild preserves direct defaults and
+unrelated configuration, and Check verifies each selected relationship with native
+Git origin evidence. Linked worktrees match their Git metadata location.
+[Qualified profile forms and publication limits](toolkit/CONFIGURATION.md#personal-and-work-git-identity-profiles)
+
+G3 extends this engine to custom profile names and paths, ordinary Git aliases,
+global attributes, editors, pagers, comparison tools, public signing references
+and ordered credential-helper declarations. Target-local provider qualification
+and user-data preservation apply to each selection. The [consolidated Git engineering review](qualification/README.md#consolidated-git-engineering-audit)
+records local corrections and qualification. Hosted Git qualification remains open.
+[Practical Git recovery matrix](toolkit/CONFIGURATION.md#practical-git-recovery-matrix)
 
 Remote repositories supply published history. Macseed reconstructs local settings,
 checkout locations, branches, topology and dependencies. Recovery of unpushed
@@ -387,7 +438,7 @@ and obtain missing real-Mac, Native and packaged evidence at their respective ga
 
 Shell functional development closed with hosted CI #192. SSH v3–v5 implementation
 and audit are complete. Operator Native Capture and read-only Check are accepted.
-Hosted CI for the accumulated SSH patch is pending. [Roadmap](../ROADMAP.md#current-practical-execution-order)
+Hosted CI #195 qualified the accumulated SSH patch. [Roadmap](../ROADMAP.md#current-practical-execution-order)
 owns the remaining sequence and the comprehensive pre-Alpha Native gate.
 
 Fast CI / Full CI separation is deferred. Keep mandatory Full CI, its registered

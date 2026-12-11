@@ -75,7 +75,7 @@ This procedure performs local configuration inspection. Listener availability, s
 
 ## Engineering audit and local evidence
 
-The audit covered the accumulated SSH working tree on `develop` at `282c5427593d67cbd9453c819a1d4220adaaefa2`. Hosted CI #192 qualifies the published Shell baseline. Hosted CI for the accumulated SSH patch is pending.
+The audit covered the accumulated SSH working tree on `develop` at `282c5427593d67cbd9453c819a1d4220adaaefa2`. Hosted CI #192 qualifies the published Shell baseline. Hosted CI #195 subsequently passed all nine jobs on the published SSH revision `90db4ed179dbdf61dbb57bfe0077eabef825f84e`. Mixed Native recovery remains deferred to Final Qualification.
 
 | Priority | Observed condition | Correction and evidence |
 |---|---|---|

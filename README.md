@@ -87,7 +87,7 @@ remain opt-in, with default `~/.ssh` or explicit safe custom destinations. Indep
 SSH Configuration / SSH Keys selection, authorized IdentityFile corrections and
 SSH → Git dependencies are implemented. Unified Developer UI is visually accepted.
 SSH Configuration v3–v5 is implemented and audited. Operator Native Capture and
-read-only Check are accepted. Hosted CI for the accumulated SSH patch is pending.
+read-only Check are accepted. Hosted CI #195 passed all nine jobs for the SSH checkpoint.
 Mixed Native SSH recovery belongs to Final Qualification before Alpha / Early Access.
 Continuing Homebrew qualification, remaining completion/runtime qualification and
 Stage 3C durable recovery remain open. Stage 17 packaged

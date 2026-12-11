@@ -19,6 +19,162 @@ the other successful jobs. This qualifies the configured inventory, not the
 standalone coverage and release gates tracked in [TODO](../../TODO.md#cancellation-recovery-and-runtime-reliability).
 The subsequent optimization checkpoint remains **HOSTED NOT YET VERIFIED**.
 
+## Security and privacy audit evidence
+
+The [product policy](../PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification)
+sets the three qualification levels, severity criteria and release blockers.
+For Final Qualification, prepare a risk-based plan that identifies assets,
+trust boundaries, realistic attacker capabilities and the security invariants
+each review or test will verify. Cover every area below.
+
+| Area | What to qualify |
+| --- | --- |
+| Bundle and Capture | Treat externally supplied Bundles as untrusted. Check archive extraction, path traversal, resource limits, malformed input and schema validation. Trace unselected data, sensitive metadata and diagnostic logs through Capture and export. |
+| Secure Migration | Review encrypted SSH identities, cryptographic assumptions, secret handling, temporary data and cleanup across success, failure and cancellation. |
+| Filesystem and recovery | Check ownership, permissions, symlinks, hardlinks, races, atomic publication and unintended modification. Verify recovery, cancellation, process ownership and protection of retained rollback data. |
+| Execution and consent | Check command and argument injection, executable resolution, PATH and environment manipulation. Verify Native/Core Protocol V1 request validation, request ownership, selection and consent enforcement. |
+| Shell, SSH, Git and Workspace | Trace the authorization for recovering executable Shell scripts and configuration separately from any authorization to execute them. Arbitrary restored content can execute with the user's privileges. Check SSH configuration, forwarding, multiplexing and transport boundaries, Git aliases, hooks, helpers and external processes, and preservation of repositories, worktrees and user files. |
+| Supply chain and distribution | Verify third-party dependency provenance and integrity, bundled runtimes, signing, notarization, packaged application integrity and update trust against the artifacts intended for distribution. |
+
+Use independent source-code review sessions, appropriate static analysis,
+dependency vulnerability scanning, fuzz testing of high-risk parsers and input
+boundaries, and controlled adversarial testing in disposable environments.
+Exercise positive and negative regression cases through production entry points
+and inspect the actual packaged artifacts. Keep destructive testing off the
+operator's real environment. For each remediation, independently verify that
+the root cause is addressed and related guarantees still hold.
+
+For the [mandatory professional human review](../PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification),
+record the independent reviewer's findings against the actual source revision,
+critical trust boundaries, relevant tests and packaged application. Seek review
+before external Early Access where practical and retain its disposition with
+the public commercial 1.0 qualification evidence.
+
+For each boundary or finding, record the exact source revision, packaged
+artifact identifier and digest, configuration or edition tested, expected
+invariant, method, result, reviewer and limitations. Tie severity and
+disposition to that evidence. Link fixes or capability removal to an independent
+retest on the corrected candidate. At the 1.0 gate, identify which earlier
+results still apply and which required fresh evidence.
+
+Before external testing begins, establish and document a monitored private
+security-reporting channel and a response procedure covering intake, triage,
+severity, remediation, independent verification, communication with the
+reporter and coordinated disclosure. Keep exploitable details of open findings
+out of public GitHub Issues. Keep sensitive audit evidence, credentials,
+personal configuration and exploit fixtures out of public repository history.
+Publish only sanitized scope, disposition and qualification evidence.
+
+## Git identity profiles — local functional qualification
+
+The unpublished G2 working tree on `90db4ed` passed disposable Capture,
+Restore Prepare/Execute and independent Check cases. The mixed Restore fixture
+selected one profile first, then both profiles with global defaults, a static
+alias and global ignore rules. Apple Git 2.54.0 reported the expected values,
+global scope and physical origins inside Personal, inside Work and outside
+both. A linked checkout under Personal inherited Work from its main repository's
+Git directory. A repeat preserved file inodes and modification times.
+
+Focused adversarial cases covered ambiguous origins, shared or redirected
+files, nested and executable fragment settings, stale preparation, competing
+locks and a concurrent edit after the first fragment was created. The concurrent
+edit and inactive fragment survived. Fresh preparation completed recovery.
+Workspace continued to block clone when the live global file contained a
+conditional include. A historical Bundle created by the published `90db4ed`
+packer passed current validation, inspection and unpacking with exact identity
+values. Desktop feature negotiation and the existing Git selection hierarchy
+passed in the Debug fixtures.
+
+Hosted CI #195 qualifies the published SSH baseline. Hosted Git qualification,
+mixed Native recovery and the independent release security gates remain open.
+[Profile contract and platform limits](../toolkit/CONFIGURATION.md#personal-and-work-git-identity-profiles)
+
+## Practical Git configuration — local functional qualification
+
+The unpublished G3 working tree on `90db4ed` qualified the existing Git
+Configuration hierarchy and Bundle V1 feature negotiation on arm64 macOS.
+Disposable Capture produced both a full Bundle and a Unicode alias-only Bundle.
+Mixed Restore recovered three named profiles, a global default, historical and
+subsection aliases, exact ignore and attributes bytes, editor, pager, diff,
+merge, signing and ordered credential settings. Independent Check matched the
+selected requirements. A repeat preserved the configuration and data file inodes
+and modification times. A changed target invalidated Prepare. Narrowing Restore
+to an alias succeeded with an unavailable, unselected credential provider.
+
+Focused qualification covered 25 distinct Python cases through `scripts/test.sh`,
+the Git generated-state, Blueprint selector, configuration Preview, Preview
+integration and Workspace Bootstrap Shell suites, and two supervised Swift
+fixture runs. Canonical lint and whitespace checks passed.
+
+The functional security review covered native Git parsing with includes disabled,
+selection and origin binding, conflicting and indirect files, missing and
+replaced prerequisites, declaration order, exclusive publication and transport
+isolation. Disposable worktrees exercised Git's metadata-directory matching.
+The Desktop fixtures exercised feature negotiation and narrowed selection. The
+Debug runtime descriptor pointed to this working tree and the embedded arm64 age
+helper reported `v1.4.0`.
+
+Native Apple Git 2.54.0 resolved the Keychain helper supplied by Xcode. A
+separate isolated publication verified a GitHub-scoped reset and the installed
+Homebrew GitHub CLI launcher. Neither helper was invoked. Public SSH blob and
+OpenPGP v4 public-keybox fixtures covered correspondence, altered evidence and
+unsupported stores. GnuPG and Git Credential Manager were absent from the host.
+Their installed-provider positive paths, real signing, remote authentication
+and Keychain access have no local execution evidence here.
+
+The published packer and the preserved pre-G3 packer produced historical Git
+payloads with no feature declaration, version 2 and version 3. Current
+inspection and unpacking preserved their selected values. Both earlier readers
+rejected a version 4 Bundle. Hosted Git qualification, mixed Native recovery,
+Stage 17 packaging and independent professional security review remain open.
+[Capability and exclusion matrix](../toolkit/CONFIGURATION.md#practical-git-recovery-matrix)
+
+### Consolidated Git engineering audit
+
+The review followed the unpublished G1–G3 changes on `90db4ed` through native
+Git observation, Capture projection, Bundle V1 admission, Prepare/Execute,
+Verification and independent Check. Core remains the owner of the Git grammar,
+physical origins, requirement identities and selection. Desktop consumes the
+existing Protocol V1 hierarchy. Compound settings contribute one requirement each.
+
+| Severity | Finding and disposition |
+| --- | --- |
+| P0 | A repository macro could expand a bare global `text` or `export-ignore`; an unspecified merge attribute could select `merge.default`. Attribute parsing also treated Unicode whitespace as a Git separator. The parser now follows Git line and field boundaries. Capture and recovery exclude rules with these context-dependent effects. Native `check-attr` verified the distinction using inert attribute names. Prior v4 records with ordinary bare attributes remain readable. |
+| P0 | The ordinary non-SSH CLI clone used separate launch arguments. Historical index inspection and checkout could consume existing filters or hooks. CLI clone now shares the bounded clone command and retains the SSH prohibition on its non-SSH route. Legacy worktree operations isolate global configuration, suppress hooks and filesystem monitors, and check local configuration before touching the index or worktree. |
+| P0 | A competing scalar edit could turn native Git fixed-value replacement into a successful append. Core now checks the unique source and ordered candidate, holds the Git lock and uses guarded exchange or exclusive creation. A competing create or replacement preserves the competing value. |
+| P1 | Capture silently omitted unsupported preference groups. Supported siblings now retain their separate identities and Capture reports partial coverage. Recognizable credential strings in identity, branch and path fields are excluded. Target values and excluded declarations stay out of diagnostics. |
+| P1 | Boolean comparison disagreed with Discovery on equivalent spellings and on explicitly empty values. The shared predicate distinguishes bare true from explicitly empty false. Equivalent target spelling survives repeat Execute. A selected `push.default=matching` now uses v4 admission; no Macseed command invokes push. |
+| P1 | An existing root lock could survive Preview for a new preference; a native scalar writer could replace a file with unqualified metadata. Preview checks locks, physical origins and metadata before the write, and Execute rechecks. Conflicting files, ACLs and locks remain user-owned. |
+| P1 | The full PresentationTests executable could exhaust AppKit's shared worker pool while ordering transient test windows. Its synthetic windows disable ordering animations and detach transient content during cleanup. Production views, user input paths, assertions and runner deadlines are preserved. |
+
+On 2026-12-11 the canonical runners passed 51 distinct Python cases and five
+complete Shell suites covering Git generated state, configuration Preview,
+integrated Preview, Workspace Bootstrap and global Verification. The Python
+cases included full and narrowed Restore, independent Check, stale plans,
+concurrent edits, transport refusal, historical admission and secure restore
+prerequisites. A historical selection fixture now supplies valid private Git
+values. All three of its consumers passed with the privacy assertions intact.
+Canonical lint with ShellCheck 0.12.0, Bash syntax and whitespace checks passed.
+
+The complete supervised PresentationTests executable reached its final completion
+marker in 174.07 seconds. The runner confirmed cleanup within the existing
+600-second deadline. SettingsTests inspected the embedded arm64 age v1.4.0
+through the Debug app. All nine BundledAgeTests passed. The consolidated review
+reuses the recorded bidirectional secure.age passphrase recovery evidence for
+the unchanged helper and Secure Migration implementation.
+
+Apple Git independently resolved a GitHub-scoped helper reset and the ordinary
+Keychain fallback in a disposable HOME after recovery. Helper order, qualification
+and Check were observed without invoking either helper. OpenPGP and GCM retain
+their installed-provider gates. Public-key conformity establishes public
+correspondence only. No signing or remote authentication was attempted.
+
+Hosted CI #195 passed all nine jobs for the SSH baseline. Subsequent Git
+publication needs its own hosted result. Final Qualification retains mixed Native
+recovery, packaged-platform verification, the mandatory Security and Privacy
+Audit and independent professional human review. Developer Environment Integration
+and Stage 3C remain separate roadmap checkpoints.
+
 ## Reports
 
 - [Mixed Native SSH Configuration procedure](SSH-CONFIGURATION-NATIVE-PROCEDURE.md) covers the v3–v5 recovery deferred to Final Qualification and records the accepted operator Capture and read-only Check.

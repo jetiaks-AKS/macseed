@@ -34,18 +34,11 @@ Existing references retain the
 [provider qualification limits](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
 and [open dependency cases](docs/toolkit/CONFIGURATION.md#remaining-shell-recovery-integration-planned).
 
-## SSH Configuration Completion
-
-- [ ] Qualify the accumulated SSH v3–v5 and Check corrections in hosted CI.
-
 ## Git Configuration Completion
 
-- [ ] Bound aliases, push/fetch/pull behavior and global ignore recovery against
-  the [current direct-global-key contract](docs/toolkit/CONFIGURATION.md#git-generated-state).
-- [ ] Evaluate personal/work profiles and bounded `includeIf` with their file
-  relationships. Assess editor, merge, diff, signing and credential-helper
-  settings. Specify which references can be restored and verified without
-  transferring secrets or running arbitrary configuration.
+- [ ] Qualify the consolidated G1–G3 changes in hosted CI when publication is authorized.
+- [ ] Qualify installed GnuPG and Git Credential Manager on representative supported Macs.
+- [ ] Qualify mixed Native Git recovery during Final Qualification.
 
 ## Developer Environment Integration
 
@@ -330,6 +323,12 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
 
 ## Early Access / Macseed 1.0
 
+- [ ] During Final Qualification, after functional completion and Stage 17
+  implementation, carry out the product-wide [Comprehensive Security and Privacy Audit](docs/qualification/README.md#security-and-privacy-audit-evidence).
+  Record independent findings, remediation verification and a release decision
+  for the exact external Alpha / Early Access candidate.
+- [ ] Before inviting external testers, publish a security policy with private
+  reporting instructions and establish the vulnerability response procedure.
 - [ ] Run real Capture/Restore/Status validation with approximately 10–20 technical external
   users; collect only voluntarily shared privacy-safe reports/issues.
 - [ ] Resolve observed compatibility/UX problems before public 1.0 launch.
@@ -349,6 +348,13 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
   including saved-environment inspection and recovery across entitlement changes.
   Complete commercial release qualification after unrestricted Alpha / Early Access
   and before public 1.0.
+- [ ] After Early Access and Commercialization and Licensing, complete
+  [Release Security Qualification](docs/PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification)
+  on the 1.0 Free and Pro candidates. Review all changes since the audit, repeat
+  invalidated checks, and record independent closure of release blockers.
+- [ ] Obtain and record the mandatory independent professional human security
+  review of critical components before public commercial 1.0. Seek review
+  before external Early Access where practical.
 
 ## Deferred product capabilities
 

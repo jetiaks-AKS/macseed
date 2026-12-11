@@ -51,8 +51,8 @@ development and its hosted qualification. SSH Configuration v3–v5 implementati
 host-scoped defaults, bounded static preferences, Include graphs and single-hop
 ProxyJump dependencies. Forwarding and multiplexing are configuration data.
 Preserve the independent Git transport gate and keep sockets and listeners
-outside recovery. Operator Native Capture and read-only Check are accepted. Hosted CI for
-the accumulated SSH patch is pending. Use focused qualification and hosted CI for
+outside recovery. Operator Native Capture and read-only Check are accepted. Hosted CI #195 passed all nine jobs at
+`90db4ed` for the accumulated SSH patch. Use focused qualification and hosted CI for
 the remaining functional checkpoints. Mixed Native SSH recovery is deferred to
 comprehensive Final Qualification before Alpha / Early Access.
 Git Configuration Completion and Developer Environment Integration precede Stage 3C
@@ -306,8 +306,12 @@ mandatory full-suite cycle after every correction or checkpoint.
   integration/release checkpoint, why focused cases and prior evidence are
   insufficient, and the exact command, scope and expected cost. Checkpoint closure
   alone is not a reason. Respect explicit task limits and stop rules.
-- **Security and CI:** test affected security boundaries with focused positive and
-  fail-closed negative cases. Preserve authentication, consent, privacy, path/link/
+- **Security and CI:** at every substantial functional checkpoint, review the
+  affected trust boundaries and security implications. Verify authorization,
+  selection and execution with focused positive and adversarial negative
+  regression cases. Correct confirmed material security defects in the checkpoint.
+  Follow the [mandatory security and privacy qualification policy](docs/PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification)
+  for Final Qualification and public release. Preserve authentication, consent, privacy, path/link/
   ownership, freshness, no-clobber and cancellation assertions. Mandatory CI gates
   and their configured coverage remain required; local evidence reuse cannot replace them.
 - **When a test fails:** determine whether it exposes a real product defect or an

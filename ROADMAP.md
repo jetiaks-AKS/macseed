@@ -14,7 +14,7 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
 - **Implemented — Qualification Open:** development-runtime execution, completion
   and integration, native Workspace E2E, Homebrew Setup Installer handoff and the
   remaining supported-domain, lifecycle, security and accessibility gates.
-- **SSH implementation complete. Hosted CI pending.** SSH v3–v5 implementation and audit are complete. Shell functional development and hosted qualification closed with B6B.3. B4 Custom Commands passed real-Mac
+- **SSH v3–v5 functional development is hosted-qualified.** CI #195 passed all nine jobs at `90db4ed`. Shell functional development and hosted qualification closed with B6B.3. B4 Custom Commands passed real-Mac
   GUI acceptance on 2026-11-18. B5 Variables & PATH passed its
   [controlled real-Mac mixed Capture, Restore and Check](docs/qualification/SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance).
   [Provider qualification](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c),
@@ -255,10 +255,13 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    preferences, bounded Include graphs, single-hop ProxyJump and
    [declarative forwarding and multiplexing](docs/toolkit/CONFIGURATION.md#forwarding-and-control-sockets).
    The consolidated audit is complete. The operator accepted Native Capture and
-   read-only Check. Hosted CI for the accumulated patch is pending.
-3. **Git Configuration Completion.** Extend local configuration recovery around
-   the [Git priorities](docs/PRODUCT-DIRECTION.md#git-configuration-completion),
-   including everyday behavior and personal/work profiles.
+   read-only Check. Hosted CI #195 passed. Mixed Native recovery remains a Final Qualification gate.
+3. **Git Configuration Completion.** G1 implements selected everyday settings,
+   static aliases and portable global ignore rules. G2 implements locally qualified
+   personal/work identities with bounded conditional fragments. G3 extends profiles,
+   global rules, aliases and local tool relationships. The consolidated engineering
+   review and corrections are recorded in the [qualification evidence](docs/qualification/README.md#consolidated-git-engineering-audit). Hosted Git qualification remains open.
+   [Git completion scope](docs/PRODUCT-DIRECTION.md#git-configuration-completion)
 4. **Developer Environment Integration.** Close demonstrated dependency gaps across
    Shell, SSH, Git and Workspace, including effective-endpoint readiness for
    SSH-dependent clones. Retain final real transport and Native E2E gates.
@@ -282,7 +285,9 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    Desktop Capture → Rebuild → Verify → Check → no-op in an isolated macOS account,
    packaged clean-Mac E2E, supported-platform/interoperability matrices, real
    Restore/Check, security, interruption/recovery and accessibility release gates.
-   This includes the deferred [mixed Native SSH recovery](docs/qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md), Native Workspace E2E, isolated Git-over-SSH,
+   Complete the mandatory product-wide [Comprehensive Security and Privacy Audit](docs/PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification)
+   on the packaged candidate and close its release blockers before external testing.
+   Final Qualification also includes the deferred [mixed Native SSH recovery](docs/qualification/SSH-CONFIGURATION-NATIVE-PROCEDURE.md), Native Workspace E2E, isolated Git-over-SSH,
    Homebrew Setup Installer qualification and all retained supported-domain gates.
    Establish native HOME/Core/journal/preferences isolation and backup protection
    before those workflows. Separate standalone native integration and controlled
@@ -294,6 +299,8 @@ alongside the following sequence. Remaining functional checkpoints use focused q
     Qualify the official Free and Pro distribution before public release.
 11. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
     gates are satisfied, feedback is addressed and supported limits are documented.
+    After Early Access and Commercialization and Licensing, complete Release
+    Security Qualification for the public 1.0 candidate and its packaged editions.
 
 Apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise)
 at each bounded checkpoint. Obtain the product owner's decision before deferring
@@ -388,7 +395,9 @@ the packaged application. [Distribution](docs/DISTRIBUTION.md) owns these gates.
 
 ## Early Access / Alpha
 
-**Entry requires comprehensive Final Qualification**, including Native recovery. Approximately 10–20 technical external users exercise real
+**Entry requires comprehensive Final Qualification**, including Native recovery,
+the product-wide security and privacy audit, and a documented private reporting
+channel and vulnerability response procedure. Approximately 10–20 technical external users exercise real
 Capture/Restore/Status workflows and voluntarily share privacy-safe reports/issues.
 Resolve observed compatibility and UX failures before public launch; local
 fixtures and development builds do not replace this product validation.
@@ -407,7 +416,9 @@ license management and recovery across entitlement changes.
 **Planned.** The first complete native Desktop release builds on the mature CLI
 Core. Close mandatory Restore capability, reliability/security and distribution
 gaps, document supported scope and remaining limitations, and complete Early
-Access feedback qualification. No release date or current CI/release success is
+Access feedback qualification. Apply the [release security criteria](docs/PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification)
+to changes since the comprehensive audit and to the final Free and Pro artifacts.
+No release date or current CI/release success is
 implied by completed Stage 16J.
 
 <a id="environment-manager--post-10--future-direction"></a>
