@@ -370,8 +370,17 @@ class Inspector(discovery.Observer):
         self.remember(template_override)
         if template_override:
             raise contract.Unsupported('workspace_hooks_unsupported')
-        if self.run(path, 'config', '--no-includes', '--get-regexp', pattern, absent=True, hook_config=True):
-            raise contract.Unsupported('workspace_hooks_unsupported')
+        routing = self.run(path, 'config', '--no-includes', '--null', '--get-regexp', pattern,
+                           absent=True, hook_config=True)
+        if routing:
+            from clone_execution import profile_includes
+            try:
+                fields = [entry.partition(b'\n') for entry in routing.rstrip(b'\0').split(b'\0')]
+                if any(not key.startswith(b'includeif.') for key, _, _ in fields):
+                    raise ValueError('unsupported hook routing')
+                self.remember(profile_includes([(key, value) for key, _, value in fields]))
+            except (OSError, ValueError):
+                raise contract.Unsupported('workspace_hooks_unsupported') from None
         if common is None:
             return
         directory = common / 'hooks'
@@ -428,7 +437,7 @@ class Inspector(discovery.Observer):
         from clone_execution import command, ssh_configuration, uses_ssh
         try:
             with ExitStack() as scratch:
-                configuration = ssh_configuration(scratch) if uses_ssh(remote) else '/dev/null'
+                configuration = ssh_configuration(scratch, remote) if uses_ssh(remote) else '/dev/null'
                 command(remote, str(destination), branch, configuration,
                         observe=lambda data: self.remember(hashlib.sha256(data).hexdigest()))
         except (OSError, ValueError):

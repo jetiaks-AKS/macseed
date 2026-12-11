@@ -5,6 +5,8 @@ export GIT_PAGER=cat GIT_EDITOR=/usr/bin/false GIT_SEQUENCE_EDITOR=/usr/bin/fals
 
 # Consume Core-validated non-secret evidence and close its descriptor before
 # sourcing modules or starting any children. The external secret FD is never here.
+unset MACSEED_GIT_SCOPE_RECEIPTS
+WORKSPACE_GIT_SCOPE_RECEIPTS=""
 APPLICATION_SECURE_ROWS=()
 if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true &&
       "${MACSEED_SECURE_EVIDENCE_FD:-}" =~ ^[0-9]+$ &&
@@ -529,10 +531,10 @@ bootstrap_application_readiness_timed() (
             [[ $? -ne 1 ]] || needs_network=true
         done <<< "$repositories"
     fi
-    if [[ "${MACSEED_WORKSPACE_CLONE_REQUIRED:-false}" == true &&
+    if [[ "${MACSEED_WORKSPACE_CLONE_REQUIRED:-false}" != false &&
           ( "$focus" == all || "$focus" == git-repositories ) ]]; then
         repository_git_readiness >/dev/null 2>&1 || { echo "$REPOSITORY_APPLICATION_CONDITION"; return 2; }
-        needs_network=true
+        [[ "$MACSEED_WORKSPACE_CLONE_REQUIRED" == loopback ]] || needs_network=true
     fi
     if [[ "$BOOTSTRAP_READINESS_VALIDATED" != true ]] && ! bootstrap_run_startup_validation >/dev/null 2>&1; then
         echo invalid_selected_input
@@ -683,7 +685,7 @@ bootstrap_application_readiness_report_timed() {
                 ssh_configuration_scope_selected || continue
             fi
         else
-            if [[ "$domain" != git-repositories || "${MACSEED_WORKSPACE_CLONE_REQUIRED:-false}" != true ]]; then
+            if [[ "$domain" != git-repositories || "${MACSEED_WORKSPACE_CLONE_REQUIRED:-false}" == false ]]; then
                 bootstrap_item_scope_selected "$domain" || continue
             fi
         fi

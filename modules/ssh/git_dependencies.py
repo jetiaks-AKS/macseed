@@ -5,9 +5,11 @@ reasons leave this module; profiles and file evidence stay in the digest-bound
 Workspace execution context, never ordinary Protocol rows.
 """
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import urlsplit
 
 import config
@@ -32,22 +34,63 @@ def host(remote):
     from clone_execution import uses_ssh
     if not uses_ssh(remote):
         return None
+    return destination(remote)[0]
+
+
+def destination(remote):
     if remote.startswith('ssh://'):
         url = urlsplit(remote)
         if url.password is not None or url.query or url.fragment or not url.path:
             raise ValueError('unsupported SSH remote')
-        # Preserve literal case; qualification never infers alias equivalence.
         value = url.netloc.rsplit('@', 1)[-1].split(':', 1)[0]
-        if url.port is not None and not 1 <= url.port <= 65535:
-            raise ValueError('unsupported SSH port')
+        user, port = url.username, url.port
     else:
-        value, _, path = remote.partition(':')
-        if not path:
-            raise ValueError('missing SSH repository')
-        value = value.rsplit('@', 1)[-1]
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value):
+        authority, _, path = remote.partition(':')
+        if not path or '://' in remote:
+            raise ValueError('unsupported SSH repository')
+        user, separator, value = authority.rpartition('@')
+        user, port = user if separator else None, None
+    if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value) or
+            user is not None and not config.valid_value('user', user) or
+            port is not None and not 1 <= port <= 65535):
         raise ValueError('unsupported SSH destination')
-    return value
+    return value, user, port
+
+
+def effective_endpoint(address, entries):
+    name, user, port = address
+    # OpenSSH receives only reserialized, admitted data. Never evaluate a live
+    # file with -G: Match exec can run even in configuration-dump mode.
+    args = ['/usr/bin/ssh', '-G', '-F', '/dev/stdin', '-o', 'CanonicalizeHostname=no']
+    if user is not None:
+        args += ['-l', user]
+    if port is not None:
+        args += ['-p', str(port)]
+    try:
+        result = subprocess.run([*args, name], input=config.payload({name: entries}), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'},
+                                cwd='/', check=True, timeout=5)
+    except subprocess.SubprocessError as exc:
+        raise ValueError('SSH endpoint unavailable') from exc
+    fields = {}
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(b' ')
+        if key in (b'hostname', b'user', b'port'):
+            fields[key] = value.decode('ascii')
+    if set(fields) != {b'hostname', b'user', b'port'}:
+        raise ValueError('incomplete SSH endpoint')
+    return [fields[b'hostname'], fields[b'user'], int(fields[b'port'])]
+
+
+def clone_requirement(plan, evidence):
+    clones = [row for row in plan if row['action'] == 'clone' and row['disposition'] == 'planned']
+    if not clones:
+        return 'false'
+    for row in clones:
+        rule = evidence['rules'].get(row['checkout_id'], {})
+        if rule.get('reason') not in (READY, PENDING) or not rule.get('loopback'):
+            return 'true'
+    return 'loopback'
 
 
 def local(home):
@@ -91,25 +134,27 @@ def qualify(name, files, home, *, pending_secure=False, approved_paths=()):
     # Keep historical Bundle comparisons on their admitted grammar. Git-only
     # qualification may observe a locally recovered everyday configuration.
     local_version = min(3, max(2, version)) if source else 3
-    profiles, excluded, structural, defaults = config.parse_config(raw, local_version)
+    expanded, graph = config.live_graph(raw, str(home))
+    profiles, excluded, structural, defaults = config.parse_config(expanded, 5, included=bool(graph), home=str(home))
     if excluded or structural or (defaults is not None and name not in source and name not in profiles):
         raise merge.Refused('unsupported_configuration')
     # Do not infer aliases from HostName or case-fold native Host matching.
     if any(alias.lower() == name.lower() and alias != name for alias in profiles.keys() | source.keys()):
         raise merge.Refused('ambiguous_alias')
     entries = source.get(name, profiles.get(name, [('hostname', name)]))
+    if config.jump_host(entries) or any(k in config.CONNECTION for k, _ in entries):
+        return dict(reason=UNSUPPORTED)
     expected = raw
     configuration_pending = False
     if name in source and name in profiles and config.profile_values(profiles[name]) != config.profile_values(entries):
         return dict(reason=CONFLICT)
     if source:
-        if version >= 4 and any(k == 'proxyjump' or k in config.CONNECTION for entries in source.values() for k, _ in entries):
-            return dict(reason=UNSUPPORTED)
         try:
-            # The shared file can change even when this Host already matches.
-            # Bind Safe Merge's full authorized result, not a speculative subset.
-            expected, _ = merge.candidate(config.payload(source), raw, version=version)
-            configuration_pending = expected != raw
+            jumps = config.annotations(files['generated/ssh/config.snapshot'])[1]
+            candidate, count = merge.candidate(config.payload(source), expanded, version=version,
+                                              jumps=jumps, included=bool(graph), home=str(home))
+            if count:
+                expected, configuration_pending = candidate, True
         except merge.Refused:
             if name in source and name not in profiles:
                 return dict(reason=CONFLICT)
@@ -117,7 +162,8 @@ def qualify(name, files, home, *, pending_secure=False, approved_paths=()):
             # configuration retains the operation-wide readiness fence.
     if len(expected) > SSH_CONFIG_LIMIT:
         raise ValueError('SSH executor configuration limit')
-    rule = dict(snapshot=snapshot(name, entries, local_version).decode(), approved_paths=list(approved_paths),
+    transport = [(k, v) for k, v in entries if k != 'proxyjump']
+    rule = dict(snapshot=snapshot(name, transport, local_version).decode(), approved_paths=list(approved_paths),
                 expected_config=hashlib.sha256(expected).hexdigest(),
                 config_evidence=merge.evidence(str(home)),
                 absent_directory=not (Path(home) / '.ssh').exists(),
@@ -142,20 +188,32 @@ def assess(files, home, plan, *, pending_secure=False, approved_paths=(), destin
     before = None
     for row in targets:
         try:
-            name = host(records[row['checkout_id']]['remote'])
+            remote = records[row['checkout_id']]['remote']
+            name = host(remote)
             if name is None:
                 continue
             if before is None:
                 before = merge.evidence(str(home))
-            if name not in cache:
+            address = destination(remote)
+            if address not in cache:
                 if len(cache) >= MAX_HOSTS:
                     raise ValueError('SSH observation limit')
                 try:
-                    cache[name] = qualify(name, files, home, pending_secure=pending_secure, approved_paths=approved_paths)
+                    rule = qualify(name, files, home, pending_secure=pending_secure, approved_paths=approved_paths)
+                    if rule['reason'] in (READY, PENDING):
+                        endpoint = effective_endpoint(address, config.snapshot(rule['snapshot'].encode())[3][name])
+                        try:
+                            loopback = ipaddress.IPv4Address(endpoint[0]).is_loopback
+                        except ipaddress.AddressValueError:
+                            loopback = False
+                        rule.update(endpoint=endpoint, loopback=loopback)
+                    cache[address] = rule
                 except (OSError, ValueError):
                     # Failed observations consume the same bounded budget.
-                    cache[name] = dict(reason=UNSUPPORTED)
-            rule = cache[name]
+                    cache[address] = dict(reason=UNSUPPORTED)
+            rule = dict(cache[address])
+            if 'endpoint' in rule:
+                rule['remote'] = remote
         except (OSError, ValueError):
             rule = dict(reason=UNSUPPORTED)
         size = len(json.dumps(rule).encode())
@@ -240,7 +298,14 @@ def _revalidate(rule, home, ssh_config):
         return False
     if ssh_config is not None:
         used = b'' if ssh_config == '/dev/null' else Path(ssh_config).read_bytes()
-        if used != raw:
+        from clone_execution import transport_config
+        if used != transport_config(raw, str(home), rule['remote']):
+            return False
+        address = destination(rule['remote'])
+        profiles, excluded, structural, defaults = config.parse_config(used, 5, home=str(home))
+        if excluded or structural or (address[0] not in profiles and defaults is not None):
+            return False
+        if effective_endpoint(address, profiles.get(address[0], [])) != rule['endpoint']:
             return False
     current = findings(rule, home)
     for old, new in zip(rule['references'], current):

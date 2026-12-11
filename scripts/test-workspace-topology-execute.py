@@ -50,6 +50,22 @@ if 'clone' in args:
         assert 'ClearAllForwardings=yes' in os.environ['GIT_SSH_COMMAND']
         assert 'ControlMaster=no' in os.environ['GIT_SSH_COMMAND']
         assert 'ControlPath=none' in os.environ['GIT_SSH_COMMAND']
+    if os.environ.get('TEST_EXPECT_FLATTENED'):
+        import shlex
+        from pathlib import Path
+        cmd = shlex.split(os.environ['GIT_SSH_COMMAND'])
+        raw = Path(cmd[cmd.index('-F') + 1]).read_bytes()
+        assert b'Host fixture-alias' in raw and b'127.0.0.1' in raw
+        assert b'include' not in raw.lower() and b'gateway' not in raw and b'proxyjump' not in raw.lower()
+    if os.environ.get('TEST_EXPECT_LOOPBACK'):
+        import shlex
+        from urllib.parse import urlsplit
+        uri = urlsplit(args[-2])
+        cmd = shlex.split(os.environ['GIT_SSH_COMMAND'])
+        out = subprocess.check_output([cmd[0], '-G', *cmd[1:], '-p', str(uri.port), '-l', uri.username,
+                                       uri.hostname], stderr=subprocess.DEVNULL).splitlines()
+        assert {b'hostname 127.0.0.1', b'user override', b'port 2223'}.issubset(out)
+        assert os.environ['GIT_CONFIG_GLOBAL'] == '/dev/null' and os.environ['GIT_CONFIG_NOSYSTEM'] == '1'
     remote = args[-2]
     args[-2] = os.environ['TEST_REMOTE']
     with open(os.environ['TEST_MUTATIONS'], 'a') as stream: stream.write('clone\\n')
@@ -163,16 +179,107 @@ os.execv(native, [native, *args])
         self.assertFalse((self.root / 'mutations').exists())
 
     def test_ssh_v4_proxy_and_live_include_do_not_admit_clone(self):
+        # Explicit ProxyJump none does not delegate. A real jump remains blocked.
         self.ssh_clone(selected=True, version=4)
-        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_configuration_unsupported')
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_restore_pending')
         self.ssh_clone(local=True)
         target = self.home / '.ssh/config'
         fragment = target.with_name('hosts.conf')
-        fragment.write_bytes(target.read_bytes())
+        fragment.write_bytes(target.read_bytes() + b' ProxyJump gateway\nHost gateway\n HostName 127.0.0.1\n')
         target.write_text('Include hosts.conf\n')
-        # The existing clone executor rejects live Include during topology inspection.
         self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'workspace_configuration_unsupported')
+        fragment.write_bytes(b'Host fixture-alias\n HostName 127.0.0.1\n Port 2222\n User localgit\n'
+                             b'Host gateway\n HostName gateway.invalid\nHost other\n ProxyJump gateway\n')
+        (self.root / 'bin/curl').write_text('#!/bin/bash\nexit 1\n')
+        plan = self.prepare()
+        self.assertTrue(plan['readiness']['ready'])
+        self.assertEqual(self.git_rows(plan)[0]['reason'], 'git_ssh_local_ready')
+        fragment.write_bytes(fragment.read_bytes().replace(b'127.0.0.1', b'external.invalid'))
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        next_plan = self.prepare()
+        self.assertIn('internet_required', [c['code'] for c in next_plan['readiness']['conditions']])
         self.assertFalse((self.root / 'mutations').exists())
+        fragment.write_bytes(fragment.read_bytes().replace(b'external.invalid', b'127.0.0.1'))
+        self.environment.update(TEST_EXPECT_SSH_CONFIG='true', TEST_EXPECT_FLATTENED='true')
+        original = fragment.read_bytes()
+        self.restore()
+        self.assertEqual(fragment.read_bytes(), original)
+        self.assertEqual(target.read_text(), 'Include hosts.conf\n')
+
+    def test_loopback_endpoint_with_profile_and_installed_lfs(self):
+        self.ssh_clone(selected=True, remote='ssh://override@fixture-alias:2223/team/repo.git')
+        snapshot = self.stage / 'generated/ssh/config.snapshot'
+        snapshot.write_bytes(snapshot.read_bytes().replace(b'example.invalid', b'127.0.0.1').replace(
+            b'    User git', b'    Port 2222\n    User git'))
+        self.archive.unlink()
+        self.pack()
+        self.environment.pop('GIT_CONFIG_GLOBAL')
+        (self.home / '.gitconfig-work').write_text('[user]\n name = Work\n email = work@example.invalid\n')
+        (self.home / '.gitconfig').write_text('[includeIf "gitdir:~/Projects/"]\n path = ~/.gitconfig-work\n'
+            '[filter "lfs"]\n process = git-lfs filter-process\n required = true\n')
+        (self.root / 'bin/curl').write_text('#!/bin/bash\nexit 1\n')
+        self.environment.update(TEST_EXPECT_SSH_CONFIG='true', TEST_EXPECT_LOOPBACK='true')
+        self.restore()
+        self.assertEqual((self.root / 'mutations').read_text().splitlines(), ['clone'])
+        request = dict(protocol_version=1, operation_id='integration-check', operation='environment_compare',
+                       parameters=dict(bundle_path=str(self.archive)))
+        before = fixture.bundle.fingerprint(self.home)
+        checked = subprocess.run(['bash', 'modules/core/application-interface/core.sh'], cwd=self.project,
+            input=json.dumps(request).encode(), env=self.environment, capture_output=True, check=True)
+        report = next(json.loads(line)['data'] for line in checked.stdout.splitlines() if json.loads(line)['type'] == 'result')
+        self.assertTrue(report['read_only'])
+        self.assertEqual([row['comparison_kind'] for row in report['comparison_records']
+                          if row['domain'] == 'git-repositories'], ['matching'])
+        self.assertEqual(before, fixture.bundle.fingerprint(self.home))
+        self.assertEqual(subprocess.check_output([self.git, '-C', str(self.home / self.paths[0]),
+            'config', 'user.email'], env=self.environment).strip(), b'work@example.invalid')
+
+    def test_profile_scope_directory_receipt_rejects_replacement(self):
+        profiles = fixture.bundle.git_contract().profiles
+        env = dict(self.environment)
+        del env['GIT_CONFIG_GLOBAL']
+        scope = 'NewProjects'
+        target = self.home / scope
+        with mock.patch.dict(os.environ, env, clear=True):
+            graph = profiles.Graph()
+            missing = graph.scope_chain(scope)
+            target.mkdir()
+            (chain, _), _ = graph.chain(scope, read_only=True)
+            token = hashlib.sha256(scope.encode()).hexdigest() + ':' + profiles.global_ignore.paths.receipt(scope, chain)
+            self.assertNotEqual(graph.scope_chain(scope), missing)
+            with mock.patch.dict(os.environ, MACSEED_GIT_SCOPE_RECEIPTS=token):
+                self.assertEqual(graph.scope_chain(scope), missing)
+                (target / 'external').mkdir()
+                with self.assertRaises(ValueError):
+                    graph.scope_chain(scope + '/external')
+                (target / '.git').mkdir()
+                with self.assertRaises(ValueError):
+                    graph.scope_chain(scope)
+                target.rename(self.home / 'retained')
+                with self.assertRaises(ValueError):
+                    graph.scope_chain(scope)
+                target.mkdir()
+                with self.assertRaises(ValueError):
+                    graph.scope_chain(scope)
+
+    def test_selected_identity_profile_with_workspace_clone(self):
+        self.ssh_clone(remote='https://example.invalid/team/repo.git')
+        self.environment.pop('GIT_CONFIG_GLOBAL')
+        self.assertFalse((self.home / 'Projects').exists())
+        profile = [0, 'Projects', '.gitconfig-work', 'Work', 'work@example.invalid']
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\nmacseed.workProfile\n'))
+        fixture.bundle.write_file(self.stage / 'generated/git.conf',
+            b'[macseed]\n workProfile = ' + fixture.bundle.git_contract().profiles.encode(profile) + b'\n')
+        self.archive.unlink()
+        self.pack()
+        self.restore()
+        origin = subprocess.check_output([self.git, '-C', str(self.home / self.paths[0]), 'config',
+            '--show-origin', 'user.email'], env=self.environment)
+        self.assertEqual(origin.rstrip(), b'file:' + os.fsencode(self.home / '.gitconfig-work') + b'\twork@example.invalid')
 
     def test_ssh_v1_selected_alias_and_uri(self):
         self.ssh_clone(selected=True, remote='ssh://git@fixture-alias/team/repo.git', version=1)
@@ -790,6 +897,21 @@ os.execv(native, [native, *args])
         self.assertFalse(events[-1]['data']['publication_started'])
         self.assertFalse((self.project / 'config/blueprint.conf').exists())
         self.assertFalse((self.root / 'mutations').exists())
+        # A loopback spelling in the URI can still select a nonlocal HostName.
+        self.ssh_clone(local=True, remote='ssh://git@127.0.0.1/team/repo.git')
+        config = self.home / '.ssh/config'
+        config.write_bytes(config.read_bytes().replace(b'fixture-alias', b'127.0.0.1'))
+        plan = self.prepare()
+        self.assertEqual(self.git_rows(plan)[0]['reason'], 'internet_required')
+        self.assertFalse(plan['readiness']['ready'])
+        self.assertTrue(any(row['code'] == 'internet_required' for row in plan['readiness']['conditions']))
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 2, events)
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(events[-1]['data']['code'], 'internet_required')
+        self.assertFalse((self.root / 'mutations').exists())
+        (self.root / 'bin/curl').write_text('#!/bin/bash\nexit 0\n')
+        self.assertEqual(self.git_rows(self.prepare())[0]['reason'], 'git_ssh_local_ready')
 
     def test_nested_checkout_and_folder_dependencies(self):
         self.paths = ['Projects/base', 'Projects/base/nested']

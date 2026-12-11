@@ -241,6 +241,29 @@ class Graph:
                 continue
         raise ValueError('unqualified path')
 
+    def scope_chain(self, scope):
+        (chain, markers), existing = self.chain(scope, read_only=True)
+        receipts = dict(item.split(':') for item in os.environ.get('MACSEED_GIT_SCOPE_RECEIPTS', '').split())
+        if not receipts:
+            return (chain, markers), existing
+        # Reconstruct only the missing suffix from Preview. Every consumed
+        # directory must still match Workspace's receipt for its full live chain.
+        parts = scope.split('/')
+        prepared = existing
+        for depth in range(1, len(parts) + 1):
+            prefix = '/'.join(parts[:depth])
+            proof = receipts.get(hashlib.sha256(prefix.encode()).hexdigest())
+            if proof is not None:
+                if depth > existing or global_ignore.paths.receipt(prefix, chain[:depth+1]) != proof:
+                    raise ValueError('workspace directory changed')
+                prepared = min(prepared, depth - 1)
+            elif prepared < depth <= existing:
+                raise ValueError('unbound workspace directory')
+        # A new management boundary has its own identity and needs fresh Preview.
+        if any(depth > prepared for depth, _, _ in markers):
+            raise ValueError('workspace management changed')
+        return (chain[:prepared+1], markers), prepared
+
     def file(self, path, limit, *, candidate=False):
         if candidate:
             parent, missing = global_ignore.paths.destination(self.fs, self.home, path)
@@ -343,7 +366,7 @@ class Graph:
         compatible(merged.values(), ordered=False)
         combined = [*current.values(), *wanted]
         for _, scope, _, _, _ in combined:
-            evidence['gitdir:' + scope] = self.chain(scope, read_only=True)
+            evidence['gitdir:' + scope] = self.scope_chain(scope)
         self.check_file_references(unrelated, {p[2] for p in combined})
         # Preserve evidence for the entire qualified graph, including inactive candidates.
         return raw, root_stamp, current, defaults, evidence, states

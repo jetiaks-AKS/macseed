@@ -658,7 +658,7 @@ preview_git_configuration() {
 
 configure_git() {
     local result index key expected_path warnings=false receipt
-    local -x MACSEED_GIT_CREATED_DIRS=""
+    local -x MACSEED_GIT_CREATED_DIRS="" MACSEED_GIT_SCOPE_RECEIPTS="${WORKSPACE_GIT_SCOPE_RECEIPTS:-}"
     inspect_git_configuration
     result=$?
     [[ $result -ne 2 ]] || return 2

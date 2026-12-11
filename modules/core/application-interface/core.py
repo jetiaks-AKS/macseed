@@ -470,8 +470,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                 git_ssh.project(topology_preview['plan'], git_ssh_evidence)
             except ObservationError:
                 raise PreviewFailed() from None
-        workspace_clone = bool(topology_preview and any(row['action'] == 'clone' and row['disposition'] == 'planned'
-                                                       for row in topology_preview['plan']))
+        workspace_clone = git_ssh.clone_requirement(topology_preview['plan'], git_ssh_evidence) if topology_preview else False
         requirements = prepared_requirements(stage, include_secure, preparation_context, blueprint=preview_blueprint,
                                             workspace_clone=workspace_clone)
         records = []
@@ -1094,8 +1093,16 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     if select.select([channel], [], [], 0)[0]:
                         raise SecureError("secure_cancelled" if not channel.recv(1, socket.MSG_PEEK)
                                           else "secure_channel_invalid")
+                workspace_environment = {}
                 topology = bundle.workspace_extension_present(restore_selection.staged_files(stage))
-                workspace_clone = topology and any(row['action'] == 'clone' for row in plan['plan'])
+                if topology:
+                    from topology_execution import create_context
+                    try:
+                        workspace_environment = create_context(path, stage, source_id, stage_id, plan,
+                            approved_paths=[row['reference'] for row in (ssh_approvals or {}).get('items', [])], destinations=destinations)
+                    except ValueError:
+                        raise ExecuteFailed('stale_plan') from None
+                workspace_clone = workspace_environment.get('MACSEED_WORKSPACE_CLONE_REQUIRED', 'false')
                 readiness(stage, include_secure, channel is not None, secure_only,
                           pkg_preparation.context(source_id, stage_id),
                           **({'blueprint': stage.parent / 'preview.blueprint', 'workspace_clone': workspace_clone} if topology else {}))
@@ -1115,7 +1122,6 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     raise ExecuteFailed("stale_plan")
                 if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
                     raise RecoveryRequired()
-                workspace_environment = {}
                 ssh_environment = {}
                 shell_environment = {}
                 if categories.get('shell-zsh'):
@@ -1155,13 +1161,6 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                            (row['item_id'] == 'missing-profiles' or row['disposition'] == 'satisfied')
                            for row in plan['plan']):
                         ssh_environment['MACSEED_SSH_EXPECTED_EVIDENCE'] = current_ssh
-                if topology:
-                    from topology_execution import create_context
-                    try:
-                        workspace_environment = create_context(path, stage, source_id, stage_id, plan,
-                            approved_paths=[row['reference'] for row in (ssh_approvals or {}).get('items', [])], destinations=destinations)
-                    except ValueError:
-                        raise ExecuteFailed('stale_plan') from None
                 checkpoint()
                 event("phase_started", {"phase": "publication"})
                 state["publication_started"] = True
@@ -1666,7 +1665,8 @@ def dispatch(version, channel=None):
                  "MACSEED_SHELL_SCRIPT_APPROVALS", "MACSEED_SHELL_EXPECTED_EVIDENCE",
                  "MACSEED_PREVIEW_INTEGRATION_PACKAGES", "MACSEED_SHELL_INTEGRATION_PACKAGES",
                  "MACSEED_SHELL_STARSHIP_APPROVALS", "MACSEED_STARSHIP_INSTALL_OBSERVATION",
-                 "MACSEED_GIT_PREVIEW_EVIDENCE", "MACSEED_GIT_EXPECTED_EVIDENCE",
+                 "MACSEED_GIT_PREVIEW_EVIDENCE", "MACSEED_GIT_EXPECTED_EVIDENCE", "MACSEED_GIT_SCOPE_RECEIPTS",
+                 "MACSEED_WORKSPACE_CONTEXT", "MACSEED_WORKSPACE_CONTEXT_DIGEST", "MACSEED_WORKSPACE_CLONE_REQUIRED",
                  "MACSEED_CAPTURE_INVENTORY", "MACSEED_ITEM_STATE_DIR", pkg_preparation.CONTEXT):
         os.environ.pop(name, None)
     try:

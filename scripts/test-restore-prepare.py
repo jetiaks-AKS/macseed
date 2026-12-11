@@ -586,15 +586,24 @@ def write_file(directory, name, *args, **kwargs):
         (source / '.config/dotfiles/aliases').write_text(alias_text)
         value = recovery.capture(str(source))
         (self.stage / 'generated/shell/zshrc.snapshot').write_bytes(recovery.encode(value))
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('[workspace-folders]\nProjects\n',
+                                                           '[workspace-folders]\nProjects/infra\n'))
+        (self.stage / 'generated/workspace/folders.conf').write_text('Projects/infra|workspace\n')
         self.archive.unlink(); self.pack(); self.allow_application_bootstrap()
         plan = self.plan_result()
         aliases = [row for row in plan['plan'] if row['item_id'].startswith('shell-alias:')]
         self.assertEqual([(row['disposition'], row['reason']) for row in aliases], [('blocked', 'shell_managed_source_prerequisite')])
         self.assertFalse((self.home / '.config').exists())
-        # Simulate independently restored checkouts and owner-provided startup relationship.
+        folder_only = dict(categories=[], items={'workspace-folders': plan['selection']['items']['workspace-folders']})
+        folder_plan = self.plan_result(selection=folder_only)
+        result, events = self.execute(folder_plan['prepared_plan_id'], selection=folder_only)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertTrue((self.home / 'Projects/infra').is_dir())
+        self.assertFalse((self.home / '.zshrc').exists())
+        # The checkout and startup file remain owner-provided prerequisites.
         shutil.copytree(source / '.config', self.home / '.config')
         (self.home / '.zshrc').write_text(root_text)
-        (self.home / 'Projects/infra').mkdir(parents=True)
         managed = self.home / '.config/dotfiles/aliases'; before = managed.read_bytes(); stamp = managed.stat().st_mtime_ns
         plan = self.plan_result()
         self.assertFalse(plan['has_executable_changes'])
@@ -5310,7 +5319,12 @@ print('PASS: FIFO, regular-file and symlink races rejected before reading')
         self.configure()
         shutil.rmtree(self.home / 'Projects')
         (self.home / '.gitconfig-work').write_text('[user]\n name = Work\n email = work@example.invalid\n')
-        for content in ('[includeIf "gitdir:~/Work/"]\npath = ~/.gitconfig-work\n',
+        profile = '[includeIf "gitdir:~/Work/"]\npath = ~/.gitconfig-work\n'
+        (self.home / '.gitconfig').write_text(profile)
+        self.assertEqual(self.git_rows(self.preview())[0]['action'], 'clone')
+        with (self.home / '.gitconfig-work').open('a') as fragment:
+            fragment.write('[core]\n hooksPath = unsafe\n')
+        for content in (profile,
                         '[core]\nhooksPath = missing-hooks\n',
                         '[include]\npath = missing-config\n',
                         '[init]\ntemplateDir = missing-template\n'):

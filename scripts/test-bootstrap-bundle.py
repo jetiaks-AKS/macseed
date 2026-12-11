@@ -2578,11 +2578,15 @@ bootstrap_workspace || exit $?
         self.assertEqual(bundle.fingerprint(self.home), before)
         self.assertFalse((self.root / 'mutations').exists())
 
-        # A system filter makes the same otherwise ordinary clone ineligible.
+        # A stock LFS installation is isolated. A custom executable filter still blocks.
         system = self.root / 'git-system.conf'
         system.write_text('[filter "lfs"]\n process = git-lfs filter-process\n')
-        blocked = subprocess.run(['./bootstrap.sh', '--dry-run'], cwd=project, capture_output=True,
-                                 env=dict(env, GIT_CONFIG_NOSYSTEM='0', GIT_CONFIG_SYSTEM=str(system)))
+        filtered = dict(env, GIT_CONFIG_NOSYSTEM='0', GIT_CONFIG_SYSTEM=str(system))
+        preview = subprocess.run(['./bootstrap.sh', '--dry-run'], cwd=project, capture_output=True, env=filtered)
+        self.assertEqual(preview.returncode, 0)
+        self.assertIn(b'Would clone repository:', preview.stdout)
+        system.write_text('[filter "lfs"]\n process = other-filter filter-process\n')
+        blocked = subprocess.run(['./bootstrap.sh', '--dry-run'], cwd=project, capture_output=True, env=filtered)
         self.assertEqual(blocked.returncode, 1)
         self.assertNotIn(b'Would clone repository:', blocked.stdout)
         self.assertEqual(bundle.fingerprint(self.home), before)

@@ -68,16 +68,24 @@ class ReliabilityTests(unittest.TestCase):
         source = self.home / 'source'
         subprocess.run(['git', 'init', '-q', '-b', 'main', str(source)], check=True)
         (source / 'data').write_text('portable\n')
-        subprocess.run(['git', '-C', str(source), 'add', 'data'], check=True)
+        (source / '.gitattributes').write_text('data filter=lfs\n')
+        subprocess.run(['git', '-C', str(source), 'add', 'data', '.gitattributes'], check=True)
         subprocess.run(['git', '-C', str(source), '-c', 'user.name=Fixture', '-c',
                         'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], check=True)
-        self.assertEqual(clone.CloneExecutor().run(str(source), str(self.destination), 'main'), (0, 'none', True))
+        config = self.home / 'custom-git-config'
+        config.write_text('[filter "lfs"]\nclean = git-lfs clean -- %f\nsmudge = git-lfs smudge -- %f\n'
+                          'process = git-lfs filter-process\nrequired = true\n')
+        sentinel = self.root / 'git-lfs'
+        sentinel.write_text('#!/bin/sh\ntouch "$HOME/filter-ran"\nexit 1\n')
+        sentinel.chmod(0o700)
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config), PATH=str(self.root) + ':' + os.environ['PATH']):
+            self.assertEqual(clone.CloneExecutor().run(str(source), str(self.destination), 'main'), (0, 'none', True))
+        self.assertFalse((self.home / 'filter-ran').exists())
         self.assertEqual((self.destination / 'data').read_text(), 'portable\n')
         before = self.snapshot()
         self.assertEqual(clone.CloneExecutor().run(str(source), str(self.destination), 'main')[0], 2)
         self.assertEqual(before, self.snapshot())
         self.assertFalse(clone.pending())
-        config = self.home / 'custom-git-config'
         config.write_text('[filter "lfs"]\nprocess = should-never-launch\n')
         with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config)):
             before = self.snapshot()
@@ -116,7 +124,7 @@ class ReliabilityTests(unittest.TestCase):
                          'ProxyCommand=none', 'PermitLocalCommand=no', 'ForwardAgent=no'):
                 self.assertIn(flag, environment['GIT_SSH_COMMAND'])
             command = shlex.split(environment['GIT_SSH_COMMAND'])
-            self.assertEqual(command[0], 'ssh')
+            self.assertEqual(command[0], '/usr/bin/ssh')
             effective = subprocess.check_output(['/usr/bin/ssh', '-G', *command[1:], 'example.test'],
                                                 env=environment, stderr=subprocess.DEVNULL).splitlines()
             for setting in (b'identityfile ~/.ssh/custom_identity', b'batchmode yes', b'clearallforwardings yes',
@@ -183,6 +191,8 @@ class ReliabilityTests(unittest.TestCase):
         marker.unlink()
         (self.home / '.gitconfig').write_text('[filter "sample"]\n required = false\n')
         env['GIT_CONFIG_GLOBAL'] = str(self.home / '.gitconfig')
+        self.assertNotEqual(invoke('https://fixture.invalid/repo'), 0)
+        (self.home / '.gitconfig').write_text('[http]\n sslCAInfo = /fixture/site-ca\n')
         self.assertNotEqual(invoke('https://fixture.invalid/repo'), 0)
         self.assertFalse(marker.exists(), 'A blocked CLI configuration must not start clone')
 

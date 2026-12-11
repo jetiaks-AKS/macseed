@@ -49,7 +49,10 @@ def create_context(source, stage, source_id, stage_id, plan, *, approved_paths=(
     path = stage.parent / 'workspace-execution.json'
     data = json.dumps(value, sort_keys=True).encode()
     bundle.write_file(path, data)
-    return {KEY_CONTEXT: str(path), KEY_DIGEST: hashlib.sha256(data).hexdigest()}
+    projected = [dict(row) for row in evidence['plan']]
+    git_ssh.project(projected, ssh)
+    return {KEY_CONTEXT: str(path), KEY_DIGEST: hashlib.sha256(data).hexdigest(),
+            'MACSEED_WORKSPACE_CLONE_REQUIRED': git_ssh.clone_requirement(projected, ssh)}
 
 
 def bind_ssh_imports(environment, authenticated, destinations):
@@ -85,7 +88,20 @@ class Consumer:
         self.home = Path.home().resolve(strict=True)
         self.files = restore_selection.staged_files(self.stage)
         self.check_inputs()
-        self.sections, _ = bundle.parse_blueprint(self.files['blueprint.conf'])
+        self.sections, categories = bundle.parse_blueprint(self.files['blueprint.conf'])
+        self.scope_prefixes = set()
+        self.created_scopes = {}
+        selected_git = self.sections['git-configuration']
+        if selected_git and categories.get('git-configuration'):
+            git = bundle.git_contract()
+            keys = [key for key in selected_git if git.form_for(key) == 'profile']
+            if keys:
+                records = git.records(self.files['generated/git.conf'])
+                self.scope_stamp = git.profiles.global_ignore.guards().base.stamp
+                self.scope_receipt = git.profiles.global_ignore.paths.receipt
+                for key in keys:
+                    scope = Path(git.profiles.decode(key, records[key])[1])
+                    self.scope_prefixes.update(str(prefix) for prefix in (scope, *scope.parents) if prefix.parts)
         self.records = contract.repository_records(self.files[contract.REPOSITORIES]) if contract.TOPOLOGY in self.files else {}
         self.members = {member['item_id']: (group, member)
                         for group in (contract.objects(self.files[contract.TOPOLOGY])['groups'] if self.records else [])
@@ -140,14 +156,23 @@ class Consumer:
         """Create only missing parents, without following any symlink component."""
         descriptor = os.open(self.home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            chain = (self.scope_stamp(os.fstat(descriptor))[:6],) if self.scope_prefixes else ()
+            prefix = Path()
             for part in contract.relative(relative).split('/'):
                 self.checkpoint()
+                created = False
+                prefix /= part
                 try:
                     child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
                 except FileNotFoundError:
                     os.mkdir(part, mode=0o755, dir_fd=descriptor)
+                    created = True
                     print('changed', flush=True)
                     child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+                if self.scope_prefixes:
+                    chain += (self.scope_stamp(os.fstat(child))[:6],)
+                    if created and str(prefix) in self.scope_prefixes:
+                        self.created_scopes[str(prefix)] = self.scope_receipt(str(prefix), chain)
                 os.close(descriptor)
                 descriptor = child
         finally:
@@ -422,6 +447,9 @@ class Consumer:
                     # failure until unchanged state/isolation is proven.
                     return 130 if code == 130 and safe else 2
             previous = verified_evidence or inspect(self.files, self.home, read)
+        if status == 0:
+            for scope, proof in self.created_scopes.items():
+                print('scope-directory', hashlib.sha256(scope.encode()).hexdigest(), proof, sep='\t')
         return status
 
     def verification(self):

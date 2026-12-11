@@ -10,10 +10,15 @@ bootstrap_workspace_topology() {
     report="$(mktemp "${MACSEED_ITEM_STATE_DIR}/workspace-operations.XXXXXX")" || return 2
     python3 -B modules/bootstrap/workspace/topology_execution.py --execute >"$report"
     status=$?
+    WORKSPACE_GIT_SCOPE_RECEIPTS=""
     while IFS=$'\t' read -r kind domain subject operation outcome reason changed; do
         if [[ "$kind" == changed ]]; then
             # shellcheck disable=SC2034
             MODULE_CHANGED=true
+            continue
+        fi
+        if [[ "$kind" == scope-directory && "$domain" =~ ^[0-9a-f]{64}$ && "$subject" =~ ^[0-9a-f]{64}$ ]]; then
+            [[ $status -ne 0 ]] || WORKSPACE_GIT_SCOPE_RECEIPTS+=" $domain:$subject"
             continue
         fi
         [[ "$kind" == operation ]] || { status=2; continue; }

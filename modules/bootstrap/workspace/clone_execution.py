@@ -18,6 +18,8 @@ from contextlib import ExitStack
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core/application-interface'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apps/adapters'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ssh'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'bundle'))
 from item_execution import ProcessTree, process_table, pipe_eof
 from observation import read
 from homebrew_lifecycle import state_directory_fd, private_file, read_state, journal, marker_fd
@@ -175,10 +177,10 @@ def uses_ssh(remote):
     return ':' in remote and '/' not in remote.partition(':')[0]
 
 
-def ssh_configuration(stack):
+def ssh_configuration(stack, remote=None):
     """Snapshot inert client settings; native SSH still owns Host matching.
 
-    Includes, Match/exec, providers and delegated transports are not admitted.
+    Admitted Includes are flattened for one literal destination.
     This is local authentication configuration, never a migration projection.
     """
     source = Path.home() / '.ssh/config'
@@ -189,6 +191,36 @@ def ssh_configuration(stack):
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise CloneAdmissionError('unsafe SSH configuration')
         raw = stream.read(SSH_CONFIG_LIMIT + 1)
+    raw = transport_config(raw, str(Path.home()), remote)
+    directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='macseed-clone-', dir='/private/tmp')))
+    path = directory / 'ssh_config'
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'wb') as stream:
+        stream.write(raw)
+    return str(path)
+
+
+def transport_config(raw, home, remote):
+    import config
+    if len(raw) > SSH_CONFIG_LIMIT:
+        raise CloneAdmissionError('oversized SSH configuration')
+    # Only an addressed transport may flatten a qualified graph. Never give
+    # OpenSSH an Include path, forwarding directive or delegated jump process.
+    if remote and (config.INCLUDE.search(raw) or
+                   re.search(rb'^[ \t]*(?:proxyjump|localforward|remoteforward|dynamicforward|controlmaster|controlpath|controlpersist)\b', raw, re.I | re.M)):
+        from git_dependencies import host
+        try:
+            expanded, graph = config.live_graph(raw, home)
+            profiles, excluded, structural, defaults = config.parse_config(expanded, 5, included=bool(graph), home=home)
+            name = host(remote)
+            entries = profiles.get(name, [])
+            if (not name or excluded or structural or (name not in profiles and defaults is not None)
+                    or any(alias.lower() == name.lower() and alias != name for alias in profiles)
+                    or config.jump_host(entries) or any(k in config.CONNECTION for k, _ in entries)):
+                raise CloneAdmissionError('unsupported SSH transport profile')
+            raw = config.payload({name: [(k, v) for k, v in entries if k != 'proxyjump']})
+        except (OSError, ValueError) as exc:
+            raise CloneAdmissionError('unsupported SSH transport profile') from exc
     if len(raw) > SSH_CONFIG_LIMIT:
         raise CloneAdmissionError('oversized SSH configuration')
     try:
@@ -208,12 +240,23 @@ def ssh_configuration(stack):
             raise CloneAdmissionError('unsupported SSH configuration')
         if key not in allowed or any((ord(c) < 32 and c != '\t') or ord(c) == 127 for c in line):
             raise CloneAdmissionError('unsupported SSH configuration')
-    directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='macseed-clone-', dir='/private/tmp')))
-    path = directory / 'ssh_config'
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, 'w') as stream:
-        stream.write(data)
-    return str(path)
+    return raw
+
+
+LFS_FILTER = {b'filter.lfs.clean': b'git-lfs clean -- %f',
+              b'filter.lfs.smudge': b'git-lfs smudge -- %f',
+              b'filter.lfs.process': b'git-lfs filter-process', b'filter.lfs.required': b'true'}
+
+
+def profile_includes(records):
+    """Match native declarations to the existing guarded, identity-only global graph."""
+    import bundle
+    profiles = bundle.git_contract().profiles
+    raw, stamp, current, _, evidence, _ = profiles.Graph().observe([])
+    expected = [(k.encode(), v.encode()) for k, v in profiles.entries(raw or b'') if k.startswith('includeif.')]
+    if not current or expected != records:
+        raise ValueError('unqualified Git include origin')
+    return profiles.digest((stamp, current, evidence))
 
 
 def command(remote, path, branch, ssh_config='/dev/null', *, observe=None):
@@ -233,16 +276,32 @@ def command(remote, path, branch, ssh_config='/dev/null', *, observe=None):
         raise ValueError('configuration unavailable')
     if observe is not None:
         observe(config.stdout)
+    includes = []
     for record in config.stdout.split(b'\0'):
-        key = record.partition(b'\n')[0].lower()
-        if key.startswith((b'filter.', b'url.', b'include', b'remote.', b'uploadpack.')):
+        spelling, _, value = record.partition(b'\n')
+        key = spelling.lower()
+        if key.startswith(b'includeif.'):
+            includes.append((spelling, value))
+            continue
+        if key in LFS_FILTER and LFS_FILTER[key] == value:
+            continue
+        # Dropping a configured HTTPS proxy, CA or client certificate could
+        # bypass site policy. Such routes need their own transport contract.
+        if (remote.startswith('https://') and key.startswith(b'http.') or
+                key.startswith((b'filter.', b'url.', b'include', b'remote.', b'uploadpack.'))):
             raise ValueError('unsupported clone configuration')
-    environment = dict(os.environ, LC_ALL='C', GIT_ATTR_NOSYSTEM='1', GIT_PAGER='cat',
+    if includes:
+        fingerprint = profile_includes(includes)
+        if observe is not None:
+            observe(fingerprint.encode())
+    # No global/system file is consulted by the clone or its checkout.
+    environment = dict(os.environ, LC_ALL='C', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
+                       GIT_CONFIG_NOSYSTEM='1', GIT_ATTR_NOSYSTEM='1', GIT_PAGER='cat',
                        GIT_EDITOR='/usr/bin/false', GIT_SEQUENCE_EDITOR='/usr/bin/false',
                        GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/usr/bin/false',
                        SSH_ASKPASS='/usr/bin/false', SSH_ASKPASS_REQUIRE='never', GIT_SSH_VARIANT='ssh',
-                       GIT_SSH_COMMAND='ssh -F ' + shlex.quote(ssh_config) + ' -o BatchMode=yes -o StrictHostKeyChecking=yes '
-                       '-o AddKeysToAgent=no '
+                       GIT_SSH_COMMAND='/usr/bin/ssh -F ' + shlex.quote(ssh_config) + ' -o BatchMode=yes -o StrictHostKeyChecking=yes '
+                       '-o CanonicalizeHostname=no -o AddKeysToAgent=no '
                        '-o UpdateHostKeys=no -o CheckHostIP=no -o ControlMaster=no -o ControlPath=none '
                        '-o ControlPersist=no -o ProxyCommand=none -o ProxyJump=none '
                        '-o PermitLocalCommand=no -o ClearAllForwardings=yes -o ForwardAgent=no')
@@ -268,7 +327,7 @@ class CloneExecutor:
         def prepare(scratch):
             if empty_destination and (Path(path).is_symlink() or not Path(path).is_dir() or any(Path(path).iterdir())):
                 raise ValueError('destination changed')
-            config = ssh_configuration(scratch) if uses_ssh(remote) else '/dev/null'
+            config = ssh_configuration(scratch, remote) if uses_ssh(remote) else '/dev/null'
             if admit is not None and not admit(config):
                 raise CloneAdmissionError('SSH dependency changed')
             return command(remote, path, branch, config)
@@ -413,7 +472,7 @@ def main():
         try:
             with ExitStack() as scratch:
                 ssh = uses_ssh(remote)
-                config = ssh_configuration(scratch) if ssh else '/dev/null'
+                config = ssh_configuration(scratch, remote) if ssh else '/dev/null'
                 arguments, environment = command(remote, destination, None, config)
                 if not ssh:
                     environment['GIT_SSH_COMMAND'] = '/usr/bin/false'
