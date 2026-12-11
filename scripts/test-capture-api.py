@@ -2458,6 +2458,13 @@ esac
         self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
         contract = bundle.git_contract()
         prefs = contract.preferences
+        # The runner image provides a current Git alongside Apple's system Git.
+        # Bind just Git into this isolated PATH; keep every other fixture tool in place.
+        candidates = (shutil.which('git'), '/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git')
+        path_git = next((git for git in dict.fromkeys(candidates) if git and os.access(git, os.X_OK)
+                         and prefs.subsection_alias_supported(git)), None)
+        self.assertIsNotNone(path_git, 'this fixture requires Git with native subsection aliases')
+        (self.root / 'bin/git').symlink_to(Path(path_git).resolve(strict=True))
         alias = prefs.alias_id('alias.Équipe Paris.command')
         config = ['[alias "Équipe Paris"]', 'command = log --graph --oneline -12',
                   '[alias]', 'unsafe = !never-run', '[credential]', 'helper =', 'helper = osxkeychain',

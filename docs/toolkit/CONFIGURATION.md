@@ -2973,8 +2973,12 @@ grammars define the full accepted spellings.
 
 Target provider evidence includes the resolved executable, installation origin,
 ownership, permissions and file identity. Supported origins are platform tools,
-registered application launchers and matching installed Homebrew formulae. A
-matching name on an arbitrary PATH is insufficient. Capture and Check do not
+registered application launchers and matching installed Homebrew formulae.
+For Xcode's Keychain helper and FileMerge launcher, Core resolves the active
+developer directory using system tools, checks the Xcode bundle identity and
+requires the expected physical tool path, protected metadata and Apple signing
+identifier. Versioned Xcode installations use the same checks. The fixed Command
+Line Tools Keychain helper and Homebrew Git retain their own installation paths. Capture and Check do not
 launch providers. In ordinary Git use the user's environment and repository
 configuration can override a global preference. Check verifies the admitted
 global declarations and qualified local dependencies. Repository-local and system

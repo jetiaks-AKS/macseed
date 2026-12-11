@@ -985,6 +985,33 @@ class BundleTests(unittest.TestCase):
             self.assertTrue(lock.is_symlink())
             lock.unlink()
             plan = engine.assess(key,rows,'',engine.read(),['credential.helper'])
+            native = 'git-credential-osxkeychain'
+            # Canonical paths from a versioned active Xcode vs another installed bundle.
+            selected = Path('/Applications/Xcode_qualified.app/Contents/Developer')
+            for tool in (native, 'opendiff'):
+                entry = selected / prefs.APPLE_DEVELOPER_TOOLS[tool]
+                self.assertEqual(prefs.developer_tool_location(tool, selected, entry), entry)
+                for other in (selected.parent / entry.name, selected / 'unrelated' / entry.name,
+                              Path('/Applications/Xcode_other.app/Contents/Developer') / prefs.APPLE_DEVELOPER_TOOLS[tool]):
+                    with self.assertRaises(prefs.ProviderUnavailable):
+                        prefs.developer_tool_location(tool, selected, other)
+                substitute = self.root / tool
+                substitute.symlink_to('/usr/bin/true')
+                with self.assertRaises(prefs.ProviderUnavailable):
+                    prefs.trusted_program(tool, str(substitute), credential=tool == native)
+            active = Path(subprocess.check_output(['/usr/bin/xcode-select', '-p']).decode().strip()).resolve()
+            if active == prefs.CLT:
+                with self.assertRaises(prefs.ProviderUnavailable):
+                    prefs.trusted_program('opendiff')
+            else:
+                self.assertEqual(prefs.trusted_program('opendiff')[:2], ('/usr/bin/opendiff', '/usr/bin/opendiff'))
+            with patch.dict(os.environ, DEVELOPER_DIR=str(self.root)):
+                for tool in (native, 'opendiff'):
+                    with self.assertRaises(prefs.ProviderUnavailable):
+                        prefs.trusted_program(tool, credential=tool == native)
+            with patch.dict(os.environ, GIT_EXEC_PATH=str(self.root)):
+                with self.assertRaises(prefs.ProviderUnavailable):
+                    prefs.trusted_program(native, credential=True)
             self.assertEqual(plan[0],'create')
             with self.assertRaises(ValueError):
                 engine.assess(key,rows,'',engine.read(),['credential.credentialstore'])

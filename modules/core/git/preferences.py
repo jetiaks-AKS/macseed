@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import platform
+import plistlib
 from pathlib import Path
 import re
 import shlex
@@ -79,10 +80,10 @@ def alias_value(value):
 
 
 @functools.lru_cache(maxsize=1)
-def subsection_alias_supported():
+def subsection_alias_supported(git='git'):
     # Probe the configured Git's alias inventory using a constant inert entry.
     # No user configuration, repository or alias invocation participates.
-    result = subprocess.run(['git', '-c', 'alias.Macseed Probe.command=status', '--list-cmds=alias'],
+    result = subprocess.run([git, '-c', 'alias.Macseed Probe.command=status', '--list-cmds=alias'],
                             cwd='/', env={'PATH': os.environ.get('PATH', os.defpath), 'HOME':'/dev/null',
                                           'GIT_CONFIG_NOSYSTEM':'1', 'GIT_CONFIG_GLOBAL':'/dev/null'},
                             capture_output=True, timeout=5)
@@ -124,19 +125,77 @@ def provider_files():
     return module
 
 
+CLT = Path('/Library/Developer/CommandLineTools')
+APPLE_DEVELOPER_TOOLS = {'git-credential-osxkeychain': 'usr/libexec/git-core/git-credential-osxkeychain',
+                         'opendiff': 'usr/bin/opendiff'}
+
+
+def developer_tool_location(name, developer, reported):
+    # Both inputs are canonical observations from system tools, independent of PATH.
+    bundle = developer.parent.parent
+    xcode = (bundle.parent == Path('/Applications') and bundle.suffix == '.app' and
+             developer == bundle / 'Contents/Developer')
+    if not xcode and not (developer == CLT and name == 'git-credential-osxkeychain'):
+        raise ProviderUnavailable('unqualified developer directory')
+    if reported != developer / APPLE_DEVELOPER_TOOLS[name]:
+        raise ProviderUnavailable('unexpected developer tool')
+    return reported
+
+
+def apple_developer_tool(name, original, real, evidence):
+    env = {'PATH': '/usr/bin:/bin', 'HOME': '/dev/null', 'LC_ALL': 'C'}
+    def locate(command):
+        raw = subprocess.check_output(command, cwd='/', env=env, stderr=subprocess.DEVNULL, timeout=5)
+        path = Path(os.fsdecode(raw.rstrip(b'\n')))
+        if not path.is_absolute():
+            raise ProviderUnavailable('developer tool unavailable')
+        return path
+
+    try:
+        # CLT also has an independent, fixed installation when Xcode is selected.
+        if real == CLT / APPLE_DEVELOPER_TOOLS[name] and name == 'git-credential-osxkeychain':
+            selected, reported = CLT, real
+        else:
+            selected = locate(['/usr/bin/xcode-select', '-p'])
+            reported = (locate(['/usr/bin/git', '--exec-path']) / name if name == 'git-credential-osxkeychain'
+                        else locate(['/usr/bin/xcrun', '--find', name]))
+        developer = selected.resolve(strict=True)
+        target = developer_tool_location(name, developer, reported.resolve(strict=True))
+        if developer != CLT:
+            info = developer.parent / 'Info.plist'
+            st = info.lstat()
+            metadata = plistlib.loads(provider_files()._bytes(info, evidence, 262144))
+            if (st.st_uid != 0 or st.st_mode & 0o022 or not isinstance(metadata, dict) or
+                    metadata.get('CFBundleIdentifier') != 'com.apple.dt.Xcode'):
+                raise ProviderUnavailable('unqualified Xcode installation')
+        shim = name == 'opendiff' and original == real == Path('/usr/bin/opendiff')
+        if os.environ.get('DEVELOPER_DIR'):
+            override = Path(os.environ['DEVELOPER_DIR']).resolve(strict=True)
+            if override != developer and (developer == CLT or override != developer.parent.parent):
+                raise ProviderUnavailable('redirected developer selection')
+        if not shim:
+            launchers = {target, selected / APPLE_DEVELOPER_TOOLS[name]}
+            if developer != CLT:
+                launchers.add(Path('/Applications/Xcode.app/Contents/Developer') / APPLE_DEVELOPER_TOOLS[name])
+            if real != target or original not in launchers or original.parent.resolve(strict=True) != target.parent:
+                raise ProviderUnavailable('unexpected developer launcher')
+        for path in (target, *target.parents):
+            st = path.lstat()
+            if st.st_uid != 0 or st.st_mode & 0o002 or st.st_mode & 0o020 and not (path == Path('/Applications') and st.st_gid == 80):
+                raise ProviderUnavailable('untrusted developer tool')
+        files = provider_files()
+        st = files._checked(target, evidence, executable=True)
+        files._verify_code(target, st, ('-R', f'=anchor apple and identifier "com.apple.{name}"'))
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ValueError) as exc:
+        raise ProviderUnavailable('developer tool unavailable') from exc
+
+
 def trusted_program(name, spelling=None, *, credential=False):
     """Bind the effective executable to the platform, a named app or a matching installed formula."""
     search = os.environ.get('PATH', os.defpath)
     if name == 'bcompare' and ((spelling and Path(spelling).name == 'bcomp') or
                                 (not spelling and shutil.which('bcomp', path=search))):
         name = 'bcomp'
-    if name == 'opendiff':
-        # The /usr/bin shim can exist without an active FileMerge installation.
-        lookup = subprocess.run(['/usr/bin/xcrun', '--find', 'opendiff'], cwd='/',
-                                env={'PATH':'/usr/bin:/bin', 'HOME':'/dev/null'},
-                                capture_output=True, timeout=5)
-        if lookup.returncode or not os.fsdecode(lookup.stdout.strip()).startswith('/Applications/Xcode.app/Contents/'):
-            raise ProviderUnavailable('provider unavailable')
     if credential:
         if os.environ.get('GIT_EXEC_PATH'):
             raise ProviderUnavailable('external Git executable path')
@@ -169,6 +228,10 @@ def trusted_program(name, spelling=None, *, credential=False):
                 data = json.loads(provider_files()._bytes(receipt, evidence, 262144))
                 brew = (isinstance(data, dict) and isinstance(data.get('source'), dict) and
                         data['source'].get('tap') == 'homebrew/core' and data.get('arch') == platform.machine())
+    developer_provider = name == 'opendiff' or (name == 'git-credential-osxkeychain' and not brew)
+    if developer_provider:
+        apple_developer_tool(name, original, real, evidence)
+        apple = True
     if not (apple or app or packaged or brew):
         raise ProviderUnavailable('unqualified provider')
     # Inspect the resolved installation and the visible launcher directory.
@@ -185,7 +248,7 @@ def trusted_program(name, spelling=None, *, credential=False):
     if brew and credential:
         for prefix in ('/opt/homebrew', '/usr/local'):
             allowed_launchers.add(prefix + '/opt/git/libexec/git-core/' + name)
-    if (str(original) not in allowed_launchers and str(original)!=rel and
+    if (not developer_provider and str(original) not in allowed_launchers and str(original)!=rel and
             not str(original).startswith(('/Applications/Xcode.app/Contents/Developer/', '/Library/Developer/CommandLineTools/'))):
         raise ProviderUnavailable('untrusted launcher')
     if real.name!=name and not (str(original)=='/usr/bin/vi' and rel=='/usr/bin/vim'):
