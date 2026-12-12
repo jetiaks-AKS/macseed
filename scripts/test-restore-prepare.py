@@ -496,6 +496,15 @@ def write_file(directory, name, *args, **kwargs):
         self.assertEqual(verified['status'], 'complete')
         self.assertEqual(verified['mismatch_count'], 0)
         self.assertTrue(any(e['type'] == 'verification_record' and e['data'].get('predicate') == 'alias_recovery' for e in events))
+        original, = self.home.glob('.macseed-shell-predecessor-*')
+        receipt = json.loads((original / 'publication.json').read_bytes())
+        self.assertRegex(receipt['owner'], r'^[0-9a-f]{32}$')
+        self.assertEqual(receipt['target'], '.zshrc')
+        self.assertEqual((original / 'swap').read_bytes(), b'# new target edit\n')
+        # Partial Shell coverage preserves the creation evidence even though the
+        # individual script bytes and alias checks succeeded.
+        self.assertEqual(verified['verdict'], 'incomplete')
+        self.assertEqual(len(list((self.home / '.local/bin').glob('.macseed-shell-predecessor-*'))), 1)
         self.assertEqual((self.home / '.local/bin/adns').read_bytes(), script.read_bytes())
         request = dict(protocol_version=1, operation_id='recovery-check', operation='environment_compare', parameters=dict(bundle_path=str(self.archive)))
         checked = subprocess.run(['bash', str(self.project / 'modules/core/application-interface/core.sh')],
@@ -1758,6 +1767,12 @@ verify_workspace_folders() {
         personal.unlink()
         result, events = self.execute(self.plan_result(selection=subset)['prepared_plan_id'], selection=subset)
         self.assertEqual(result.returncode, 0, events)
+        # The shared publisher created one fragment and exchanged the existing root.
+        # Full verification releases only the empty creation workspace.
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        predecessor, = self.home.glob('.macseed-shell-predecessor-*')
+        self.assertEqual((predecessor / 'swap').read_bytes(), original)
+        self.assertEqual(json.loads((predecessor / 'publication.json').read_bytes())['target'], '.gitconfig')
         self.assertFalse(work.exists())
         self.assertNotIn('Default', root.read_text())
         self.assertEqual(set(bundle.git_contract().records((self.project / 'config/generated/git.conf').read_bytes())), {keys[2]})
@@ -2059,6 +2074,8 @@ os.write(fd, b'{"kind":"details_complete"}\\n')
         self.assertFalse(launched.exists())
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['data']['code'], 'process_observation_unavailable')
+        self.assertFalse(events[-1]['data']['unknown_consequences'])
+        self.assertNotIn('operation_recovery', self.plan_result()['readiness'])
         self.assertTrue(events[-1]['data']['publication_occurred'])
         self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertEqual(events[-1]['data']['bootstrap_status'], 'not_started')
@@ -2404,6 +2421,56 @@ exit 0
         bundle.write_file(self.stage / "generated/brew-casks.conf", b"fixture-cask\n")
         return metadata
 
+    def test_interrupted_cask_collected_operation_recovery(self):
+        self.cask_fixture()
+        self.pack()
+        observer = self.project / 'modules/apps/adapters/cask_resources.py'
+        with observer.open('a') as stream:
+            stream.write("\ndef inventory(scope):\n    return 'd' * 64, False\n")
+        adapter = self.project / 'modules/apps/adapters/homebrew_lifecycle.py'
+        source = adapter.read_text()
+        boundary = '                receipt_stamp = journal(None, receipt, fd, receipt_name, exclusive=True)'
+        self.assertEqual(source.count(boundary), 1)
+        adapter.write_text(source.replace(boundary, boundary + '\n                os._exit(73)'))
+        before = self.plan_result()
+        result, events = self.execute(before['prepared_plan_id'])
+        self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'privileged_lifecycle_unknown'))
+        adapter.write_text(source)
+        base = self.home / 'Library/Application Support/Macseed'
+        external = base / 'ExternalProcesses/active.json'
+        retained = external.read_bytes()
+        self.assertEqual(json.loads(retained)['state'], 'collected')
+        cask = base / 'Homebrew'
+        record = json.loads((cask / 'active.json').read_bytes())
+        workspace = cask / ('cask-' + record['owner'])
+        evidence = workspace / 'retained'
+        evidence.write_bytes(b'owner evidence')
+        blocked = self.plan_result()
+        self.assertEqual(blocked['readiness']['operation_recovery'], dict(eligible=False, reason='workspace_content_retained'))
+        result, events = self.execute(blocked['prepared_plan_id'])
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(evidence.read_bytes(), b'owner evidence')
+        self.assertEqual(external.read_bytes(), retained)
+        evidence.unlink()  # The fixture owner resolves its own resource.
+        # macOS may add provenance even to a new empty directory. Its xattrs
+        # are recovery evidence and must survive the authorized handoff.
+        attrs = subprocess.check_output(['/usr/bin/xattr', '-l', str(workspace)])
+        original = workspace.stat()
+        fresh = self.plan_result()
+        self.assertTrue(fresh['readiness']['operation_recovery']['eligible'])
+        result, events = self.execute(fresh['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual(json.loads((cask / ('predecessor-' + record['owner'] + '.json')).read_bytes()), record)
+        if attrs:
+            self.assertTrue(os.path.samestat(original, workspace.stat()))
+            self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-l', str(workspace)]), attrs)
+        else:
+            self.assertFalse(workspace.exists())
+        self.assertFalse((cask / 'active.json').exists())
+        self.assertFalse(self.plan_result()['has_executable_changes'])
+        self.assertEqual(Path(self.environment['TEST_CASK_LOG']).read_text(), 'install\n')
+
     def test_cask_execution_and_convergence(self):
         self.cask_fixture(mixed=True)
         self.pack()
@@ -2425,7 +2492,7 @@ exit 0
 
     def repair_cask_fixture(self, cli=False):
         metadata = self.cask_fixture()
-        prefix = self.root / 'brew-prefix'
+        prefix = (self.root / 'brew-prefix').resolve()
         (prefix / 'bin').mkdir(parents=True)
         module = self.project / 'modules/apps/adapters/homebrew.sh'
         module.write_text(module.read_text().replace('/opt/homebrew', str(prefix)))

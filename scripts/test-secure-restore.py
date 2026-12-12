@@ -1051,6 +1051,23 @@ os.execv(native,[native,*args])
         self.assertEqual([getattr((target / 'id_external').stat(), k) for k in ('st_ino', 'st_mode', 'st_size', 'st_mtime_ns', 'st_ctime_ns')],
                          [getattr(before, k) for k in ('st_ino', 'st_mode', 'st_size', 'st_mtime_ns', 'st_ctime_ns')])
 
+        # The same selection can explicitly finish a collected operation. The
+        # comparison alone gives no authority; obtain a fresh bound plan.
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        import external_state
+        with external_state.Lifecycle(self.home) as owner:
+            receipt = dict(owner.value, contract=2, state='collected', quiescence_confirmed=True, target=owner.target)
+            external_state.journal(None, receipt, owner.directory_fd)
+        fresh, bound = self.destination_comparison(mapping)
+        self.assertNotEqual(fresh, plan)
+        self.assertEqual(bound['decision'], 'all_match')
+        status, events, challenges = self.peer(mapping=mapping, plan=fresh, comparison=bound)
+        self.assertEqual(status, 0, events)
+        self.assertTrue(any(c['kind'] == 'bundle_unlock' for c in challenges))
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual((target / 'id_external').stat().st_ctime_ns, before.st_ctime_ns)
+        self.assertEqual(preserved.read_bytes(), b'excluded conflict')
+
     def test_selective_selected_conflict_blocks_subset(self):
         self.multiple_fixture(count=3)
         targets = [self.root.resolve() / name for name in ('one', 'two', 'excluded')]
@@ -1328,6 +1345,12 @@ os.execv(native,[native,*args])
         self.assertEqual(list(target.iterdir()), [])
 
     def test_custom_destination_failed_and_interrupted_publication(self):
+        self.check_incomplete_destination("raise OSError('disposable failure')")
+
+    def test_custom_destination_interrupted_publication_retains_fence(self):
+        self.check_incomplete_destination('os.kill(os.getpid(), signal.SIGTERM)')
+
+    def check_incomplete_destination(self, failure):
         self.multiple_fixture()
         target = self.root.resolve() / 'custom'; target.mkdir(mode=0o700)
         sentinel = target / 'preserve'; sentinel.write_bytes(b'existing user file')
@@ -1336,18 +1359,23 @@ os.execv(native,[native,*args])
         original = importer.read_text()
         marker = '        target_dir_still_visible(dirfd)\n        relative = name + suffix'
         self.assertEqual(original.count(marker), 1)
-        for failure in ("raise OSError('disposable failure')", 'os.kill(os.getpid(), signal.SIGTERM)'):
-            with self.subTest(failure=failure):
-                plan, comparison = self.destination_comparison(mapping)
-                importer.write_text(original.replace(marker, "        if name == 'id_external' and suffix == '.pub':\n            " + failure + '\n' + marker))
-                status, events, _ = self.peer(mapping=mapping, plan=plan, comparison=comparison)
-                importer.write_text(original)
-                self.assertNotEqual(status, 0, events)
-                self.assertTrue(events[-1]['data']['target_mutation_may_have_started'])
-                self.assertFalse((self.home / '.ssh').exists())
-                self.assertEqual(list(target.iterdir()), [sentinel])
-                self.assertEqual(sentinel.read_bytes(), b'existing user file')
-                self.assertFalse(any(e['type'] == 'verification_record' and e['data'].get('conformity') == 'verified' for e in events))
+        plan, comparison = self.destination_comparison(mapping)
+        importer.write_text(original.replace(marker, "        if name == 'id_external' and suffix == '.pub':\n            " + failure + '\n' + marker))
+        status, events, _ = self.peer(mapping=mapping, plan=plan, comparison=comparison)
+        importer.write_text(original)
+        self.assertNotEqual(status, 0, events)
+        self.assertTrue(events[-1]['data']['target_mutation_may_have_started'])
+        self.assertFalse((self.home / '.ssh').exists())
+        self.assertEqual(list(target.iterdir()), [sentinel])
+        self.assertEqual(sentinel.read_bytes(), b'existing user file')
+        self.assertFalse(any(e['type'] == 'verification_record' and e['data'].get('conformity') == 'verified' for e in events))
+        self.assertTrue(events[-1]['data']['unknown_consequences'])
+        self.assertEqual(events[-1]['data']['recovery_reason'], 'operation_collection_missing')
+        status, events, challenges = self.peer(mapping=mapping, plan=plan, comparison=comparison)
+        self.assertEqual(status, 2, events)
+        self.assertEqual(events[-1]['data']['code'], 'privileged_lifecycle_unknown')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertFalse(challenges)
 
     def test_custom_destination_target_change_during_consent(self):
         self.fixture()

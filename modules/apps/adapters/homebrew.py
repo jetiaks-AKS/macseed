@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core/application-i
 from observation import read as bounded_read
 
 
+SUPPORTED_PREFIXES = ('/opt/homebrew', '/usr/local')
+
 ENV = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE='1', HOMEBREW_NO_SUDO='1',
            HOMEBREW_NO_ASK='1', HOMEBREW_NO_ENV_HINTS='1')
 
@@ -54,7 +56,7 @@ def probe(kind, operation='install'):
             raise ValueError('unexpected version observation')
         provenance['version'] = version.removeprefix('Homebrew ')
         prefix = read(['brew', '--prefix'])
-        if prefix not in ('/opt/homebrew', '/usr/local'):
+        if prefix not in SUPPORTED_PREFIXES:
             return result('homebrew', 'incompatible', 'metadata_incompatible',
                           'homebrew_metadata_incompatible', provenance=provenance)
         provenance['prefix'] = prefix

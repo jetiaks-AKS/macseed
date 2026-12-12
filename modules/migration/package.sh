@@ -581,7 +581,13 @@ def target_observation(records):
         value = os.lstat(path)
         return [value.st_dev, value.st_ino, value.st_mode, value.st_uid,
                 value.st_nlink, value.st_size, value.st_mtime_ns, value.st_ctime_ns]
-    rows.append(stamp(home))
+    # HOME is an ancestor. First admission may create ~/Library. Bind its
+    # actual identity and access policy; fingerprint selected directories in
+    # full below, including HOME itself when selected as a destination.
+    with Directory(home) as ancestor:
+        home_identity = ancestor.stamp(os.fstat(ancestor.fd))
+        rows.append(home_identity)
+    home_before = stamp(home)
     for directory in sorted({target_directory(row[0]) for row in records}):
         if directory != ssh:
             with Directory(directory) as opened:
@@ -608,6 +614,8 @@ def target_observation(records):
                     rows.append([before, digest(raw)])
         if before_directory != stamp(directory):
             raise Conflict('target changed')
+    if stamp(home) != home_before or Directory.stamp(os.lstat(home)) != home_identity:
+        raise Conflict('HOME changed during observation')
     return digest(json.dumps(rows, separators=(',', ':')).encode('ascii'))
 
 def open_home_dir():

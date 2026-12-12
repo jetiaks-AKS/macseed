@@ -16,6 +16,8 @@ import sys
 sys.dont_write_bytecode = True
 import uuid
 
+# This adapter is both a direct CLI and a package import from brew_items.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core/application-interface'))
 from item_execution import ItemExecutor, CANCELLED, STALLED, OBSERVATION_FAILED, ProcessTree
 
@@ -71,6 +73,12 @@ def private_file(info):
         raise PermissionError('unsafe lifecycle state')
 
 
+def bind_owner(lock, owner):
+    if os.pwrite(lock, owner.encode('ascii'), 0) != 32:
+        raise OSError('incomplete lifecycle owner')
+    os.fsync(lock)
+
+
 def read_state(directory_fd, name='active.json'):
     descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
     try:
@@ -78,7 +86,10 @@ def read_state(directory_fd, name='active.json'):
         data = os.read(descriptor, 4097)
         if len(data) > 4096:
             raise ValueError('oversized lifecycle state')
-        value = json.loads(data)
+        try:
+            value = json.loads(data)
+        except (RecursionError, UnicodeError) as exc:
+            raise ValueError('invalid lifecycle state') from exc
         if not isinstance(value, dict):
             raise ValueError('invalid lifecycle state')
         return value
@@ -112,22 +123,216 @@ def quiescent(value):
             len(value['owner']) == 32 and all(c in '0123456789abcdef' for c in value['owner']))
 
 
-def pending():
+def resource_decision(directory_fd, lock, record):
+    import cask_resources
     try:
-        descriptor = state_directory_fd(state_directory())
+        private_file(os.fstat(lock))
+        current = os.stat('lifecycle.lock', dir_fd=directory_fd, follow_symlinks=False)
+        held = os.fstat(lock)
+        if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
+            return 'foreign', 'lifecycle_lock_changed'
+        live = state_directory_fd(state_directory())
         try:
-            value = read_state(descriptor)
-            return not quiescent(value) and not (value.get('state') == 'active' and
-                                                  inherited_owner(descriptor, value) is not None)
+            if not os.path.samestat(os.fstat(live), os.fstat(directory_fd)):
+                return 'foreign', 'resource_parent_changed'
+            decision = cask_resources.assess(directory_fd, lock, record, state_directory())
+            if decision in FRESH_CASK:
+                if read_state(directory_fd) != record:
+                    return 'unknown', 'lifecycle_changed'
+                try:
+                    archived = read_state(directory_fd, 'predecessor-' + record['owner'] + '.json')
+                except FileNotFoundError:
+                    pass
+                else:
+                    if archived != record:
+                        return 'foreign', 'operation_resource_changed'
+                scope = cask_resources.open_scope(directory_fd, record['owner'])
+                try:
+                    if cask_resources.directory_id(scope) != record['scope']:
+                        return 'foreign', 'resource_directory_changed'
+                finally:
+                    os.close(scope)
+            return decision
+        finally:
+            os.close(live)
+    except PermissionError:
+        return 'foreign', 'unsafe_resource_owner'
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return 'unknown', 'resource_observation_failed'
+
+
+def orphaned_cask(directory_fd):
+    """Absence of the pointer is insufficient if private v2 evidence survives."""
+    with os.scandir(directory_fd) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 4096:
+                return True
+            name = entry.name
+            if not name.startswith(('cask-', 'terminal-', 'launch-')):
+                continue
+            owner = name.partition('-')[2].removesuffix('.json')
+            if len(owner) != 32 or any(ch not in '0123456789abcdef' for ch in owner):
+                return True
+            try:
+                archived = read_state(directory_fd, 'predecessor-' + owner + '.json')
+            except FileNotFoundError:
+                return True
+            from cask_resources import valid_record
+            if not valid_record(archived) or archived['owner'] != owner:
+                return True
+            lock = os.open('lifecycle.lock', os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory_fd)
+            try:
+                private_file(os.fstat(lock))
+                last_owner = os.pread(lock, 65, 0)
+                if (len(last_owner) != 32 or any(ch not in b'0123456789abcdef' for ch in last_owner)
+                        or last_owner == owner.encode()):
+                    return True
+            finally:
+                os.close(lock)
+    return False
+
+
+def inspect_lifecycle():
+    try:
+        try:
+            descriptor = state_directory_fd(state_directory())
+        except FileNotFoundError:
+            return 'clear', 'no_lifecycle'
+        try:
+            def current():
+                try:
+                    return read_state(descriptor)
+                except FileNotFoundError:
+                    return None
+            value = current()
+            if (value and value.get('contract') == 1 and value.get('state') == 'active'
+                    and inherited_owner(descriptor, value) is not None):
+                return 'clear', 'inherited_lifecycle'
+            try:
+                lock = os.open('lifecycle.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
+            except FileNotFoundError:
+                if value is None and not orphaned_cask(descriptor):
+                    return 'clear', 'no_lifecycle'
+                return 'unknown', 'resource_record_missing'
+            try:
+                private_file(os.fstat(lock))
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if value and value.get('contract') == 2 and os.pread(lock, 65, 0).decode('ascii') != value.get('owner'):
+                        return 'foreign', 'lifecycle_owner_changed'
+                    return 'active', 'lifecycle_lock_held'
+                if current() != value:
+                    return 'unknown', 'lifecycle_changed'
+                if value is None:
+                    return ('unknown', 'resource_record_missing') if orphaned_cask(descriptor) else ('clear', 'no_lifecycle')
+                if value.get('contract') != 2:
+                    if not quiescent(value):
+                        return 'unknown', 'historical_evidence_insufficient'
+                    if os.pread(lock, 65, 0) != value['owner'].encode():
+                        return 'foreign', 'lifecycle_owner_changed'
+                    return 'clear', 'confirmed_lifecycle'
+                return resource_decision(descriptor, lock, value)
+            finally:
+                os.close(lock)
         finally:
             os.close(descriptor)
-    except FileNotFoundError:
-        return False
     except (OSError, ValueError):
-        return True  # Invalid/inaccessible state is not proof of quiescence.
+        return 'unknown', 'lifecycle_unreadable'
 
 
-def journal(directory, value, directory_fd=None, name='active.json'):
+def resource_binding():
+    """Only a v2 predecessor extends the historical prepared-plan identity."""
+    try:
+        fd = state_directory_fd(state_directory())
+        try:
+            value = read_state(fd)
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return 'unreadable'
+    if value.get('contract') == 2:
+        from cask_resources import digest
+        return digest(value)
+    return None
+
+
+def pending():
+    status, reason = inspect_lifecycle()
+    return status != 'clear' and (status, reason) not in FRESH_CASK
+
+
+FRESH_CASK = {('completed', 'owned_resources_released'), ('incomplete', 'launch_not_started'),
+              ('incomplete', 'native_failed_resources_released')}
+
+
+def admit_previous(directory_fd, lock, *, preserve=True):
+    """Exclusive fresh admission retains the exact reconciled predecessor."""
+    try:
+        value = read_state(directory_fd)
+    except FileNotFoundError:
+        return not orphaned_cask(directory_fd)
+    if value.get('contract') != 2:
+        return quiescent(value) and os.pread(lock, 65, 0) == value['owner'].encode()
+    if resource_decision(directory_fd, lock, value) not in FRESH_CASK:
+        return False
+    if not preserve:
+        return True
+    name = 'predecessor-' + value['owner'] + '.json'
+    try:
+        return read_state(directory_fd, name) == value
+    except FileNotFoundError:
+        journal(None, value, directory_fd, name, exclusive=True)
+        return True
+
+
+def retire_collected_cask(binding, successor):
+    """Only the matching, exclusively reserved Bootstrap can consume this resource fence."""
+    from cask_resources import digest, directory_id, workspace_metadata, open_scope
+    fd = state_directory_fd(state_directory())
+    try:
+        lock = os.open('lifecycle.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            private_file(os.fstat(lock))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            value = read_state(fd)
+            if digest(value) != binding or value.get('contract') != 2 or not admit_previous(fd, lock):
+                raise ValueError('cask predecessor changed')
+            # Keep the original receipt(s) and archive. Only an observed empty
+            # workspace can be removed. rmdir also refuses a mounted directory.
+            if resource_decision(fd, lock, value) not in FRESH_CASK:
+                raise ValueError('cask resources changed')
+            scope = open_scope(fd, value['owner'])
+            try:
+                name = 'cask-' + value['owner']
+                if (directory_id(scope) != value['scope'] or
+                        not os.path.samestat(os.fstat(scope), os.stat(name, dir_fd=fd, follow_symlinks=False))):
+                    raise ValueError('cask workspace changed')
+                if workspace_metadata(scope) == b'':
+                    os.rmdir(name, dir_fd=fd)
+            finally:
+                os.close(scope)
+            bind_owner(lock, successor)
+            if read_state(fd) != value:
+                raise ValueError('cask predecessor changed')
+            os.unlink('active.json', dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            os.close(lock)
+    finally:
+        os.close(fd)
+
+
+def same_journal(directory_fd, name, stamp):
+    if stamp is None:
+        return False
+    current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    return os.path.samestat(stamp, current) and stamp.st_ctime_ns == current.st_ctime_ns
+
+
+def journal(directory, value, directory_fd=None, name='active.json', *, exclusive=False):
     """Atomic publication, confirmed by both file and directory fsync."""
     owned_directory = directory_fd is None
     if owned_directory:
@@ -146,7 +351,18 @@ def journal(directory, value, directory_fd=None, name='active.json'):
             private_file(os.stat(name, dir_fd=directory_fd, follow_symlinks=False))
         except FileNotFoundError:
             pass
-        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        if exclusive:
+            # Keep the published inode pinned through link-count changes. The
+            # creating operation alone can later dispose of this exact copy.
+            with os.fdopen(os.open(temporary, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd), 'rb') as pinned:
+                if not os.path.samestat(info, os.fstat(pinned.fileno())):
+                    raise ValueError('journal changed')
+                os.link(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+                os.unlink(temporary, dir_fd=directory_fd)
+                os.fsync(directory_fd)
+                return os.fstat(pinned.fileno())
+        else:
+            os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
         os.fsync(directory_fd)
     finally:
         try:
@@ -220,7 +436,7 @@ class WriteAhead:
             except FileNotFoundError:
                 self.value = {}
             self.descriptor = inherited_owner(self.directory_fd, self.value)
-            if self.descriptor is not None and self.value.get('state') != 'active':
+            if self.descriptor is not None and (self.value.get('contract') != 1 or self.value.get('state') != 'active'):
                 raise OSError('inherited lifecycle is uncertain')
             if self.descriptor is None:
                 self.descriptor = os.open('lifecycle.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -232,17 +448,11 @@ class WriteAhead:
                 if previous_owner and (len(previous_owner) != 32 or any(c not in b'0123456789abcdef' for c in previous_owner)):
                     raise PermissionError('foreign lifecycle lock')
                 # Re-read under the same lock used by native Cask lifecycles.
-                try:
-                    current = read_state(self.directory_fd)
-                except FileNotFoundError:
-                    current = None
-                if current is not None and not quiescent(current):
+                if not admit_previous(self.directory_fd, self.descriptor):
                     raise OSError('lifecycle already pending')
                 self.value = {'contract': 1, 'state': 'active', 'kind': self.kind,
                               'token': self.token, 'owner': uuid.uuid4().hex}
-                os.ftruncate(self.descriptor, 0)
-                os.write(self.descriptor, self.value['owner'].encode('ascii'))
-                os.fsync(self.descriptor)
+                bind_owner(self.descriptor, self.value['owner'])
                 journal(state_directory(), self.value, self.directory_fd)
                 marker = marker_fd()
                 try:
@@ -316,7 +526,7 @@ def quarantine(kind, token, cause=None):
             except FileNotFoundError:
                 current_marker = None
             if current_marker is None or (current_marker.get('tool') == 'homebrew' and current_marker.get('state') == 'active'):
-                journal(None, value, marker, name='external-tool-active.json')
+                journal(None, dict(current_marker or {}, **value), marker, name='external-tool-active.json')
         finally:
             os.close(marker)
         descriptor = state_directory_fd(state_directory(), create=True)
@@ -336,7 +546,8 @@ def quarantine(kind, token, cause=None):
                     current = read_state(descriptor)
                 except FileNotFoundError:
                     current = None
-            if inherited is not None or current is None or quiescent(current):
+            if (current is None or (current.get('contract') != 2 and (inherited is not None or
+                    (quiescent(current) and os.pread(lock, 65, 0) == current['owner'].encode())))):
                 journal(state_directory(), dict(current or {}, **value), descriptor)
         finally:
             if lock is not None:
@@ -363,16 +574,25 @@ def authorized_run(operation, token, qualification):
         return DENIED
     directory = state_directory()
     private_directory(directory)
-    descriptor = os.open(directory / 'lifecycle.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    descriptor = os.open(directory / 'lifecycle.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(descriptor, 'w') as lock:
-        if os.fstat(lock.fileno()).st_uid != os.getuid() or os.fstat(lock.fileno()).st_mode & 0o077:
+        try:
+            private_file(os.fstat(lock.fileno()))
+        except PermissionError:
             return DENIED
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return UNKNOWN
-        if pending():
+        previous_owner = os.pread(lock.fileno(), 65, 0)
+        if previous_owner and (len(previous_owner) != 32 or any(c not in b'0123456789abcdef' for c in previous_owner)):
             return UNKNOWN
+        directory_fd = state_directory_fd(directory)
+        try:
+            if not admit_previous(directory_fd, lock.fileno(), preserve=False):
+                return UNKNOWN
+        finally:
+            os.close(directory_fd)
         executor = ItemExecutor()
         signal.signal(signal.SIGTERM, executor.cancel)
         signal.signal(signal.SIGINT, executor.cancel)
@@ -395,61 +615,144 @@ def authorized_run(operation, token, qualification):
                 return 128
             if executor.cancelled:
                 return CANCELLED
-            # Journal before native mutation. If this supervisor is killed, the
-            # next Prepare cannot mistake caller termination for quiescence.
-            active = Path(os.environ['MACSEED_ITEM_STATE_DIR']) / 'external-tool-active.json'
-            active_fd = os.open(active, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(active_fd, 'w') as stream:
-                json.dump({'tool': 'homebrew', 'state': 'active'}, stream)
-            journal(directory, {'contract': 1, 'state': 'active', 'operation': operation,
-                                'token': token, 'qualification_id': qualification})
-            status, _ = executor.run(['brew', operation, '--cask', token])
-            if status == 0 and not executor.unquiescent:
-                (directory / 'active.json').unlink()
-                active.unlink()
-                return 0
-            if status == 132:
-                (directory / 'active.json').unlink()
-                active.unlink()
-                return status
-            # Even a normal nonzero pkg exit can leave installer-service work.
-            cause = {124: 'item_stalled_timeout', 127: 'progress_observation_failed',
-                     130: 'cancelled'}.get(status, 'item_install_failed')
-            active.write_text(json.dumps({'tool': 'homebrew', 'state': 'unknown_consequences', 'cause': cause}))
-            journal(directory, {'contract': 1, 'state': 'unknown_consequences',
-                                'operation': operation, 'token': token, 'qualification_id': qualification, 'cause': cause})
-            return UNKNOWN
+            directory_fd = state_directory_fd(directory)
+            marker = None
+            try:
+                def owns_lock():
+                    return os.path.samestat(os.fstat(lock.fileno()), os.stat('lifecycle.lock', dir_fd=directory_fd, follow_symlinks=False))
+                if not owns_lock() or not admit_previous(directory_fd, lock.fileno()):
+                    return UNKNOWN
+                marker = marker_fd()
+                owner = uuid.uuid4().hex
+                item = dict(tool='homebrew', state='active', owner=owner)
+                record = dict(contract=1, state='active', operation=operation, owner=owner,
+                              token=token, qualification_id=qualification)
+                item_name = 'external-tool-active.json'
+                item_stamp = journal(None, item, marker, item_name, exclusive=True)
+                bind_owner(lock.fileno(), owner)
+                journal(None, record, directory_fd)
+                stamp = os.stat('active.json', dir_fd=directory_fd, follow_symlinks=False)
+                status, _ = executor.run(['brew', operation, '--cask', token])
+                if (not owns_lock() or os.pread(lock.fileno(), 65, 0) != owner.encode()
+                        or not os.path.samestat(os.fstat(directory_fd), os.stat(directory, follow_symlinks=False))
+                        or not os.path.samestat(os.fstat(marker), os.stat(os.environ['MACSEED_ITEM_STATE_DIR'], follow_symlinks=False))
+                        or not same_journal(directory_fd, 'active.json', stamp) or read_state(directory_fd) != record
+                        or not same_journal(marker, item_name, item_stamp) or read_state(marker, item_name) != item):
+                    return UNKNOWN
+                stopped = status == 132 and executor.stopped_before_launch
+                if not executor.unquiescent and ((status == 0 and executor.collected) or stopped):
+                    os.unlink(item_name, dir_fd=marker)
+                    os.fsync(marker)
+                    os.unlink('active.json', dir_fd=directory_fd)
+                    os.fsync(directory_fd)
+                    return status
+                # A nonzero native exit can leave installer-service work.
+                cause = {124: 'item_stalled_timeout', 127: 'progress_observation_failed',
+                         130: 'cancelled'}.get(status, 'item_install_failed')
+                journal(None, dict(item, state='unknown_consequences', cause=cause), marker, item_name)
+                journal(None, dict(record, state='unknown_consequences', cause=cause), directory_fd)
+                return UNKNOWN
+            finally:
+                if marker is not None:
+                    os.close(marker)
+                os.close(directory_fd)
         finally:
             os.environ.clear()
             os.environ.update(previous)
 
 
-def unprivileged_run(operation, token):
-    """Share the native lifecycle lock with authorized operations. The existing
-    owned watchdog/cancellation still owns user processes; no secret is involved.
-    """
+def unprivileged_run(operation, token, qualification, prefix):
+    import cask_resources as resources
     if os.environ.get('HOMEBREW_NO_SUDO') != '1' or os.getuid() == 0:
         return DENIED
-    directory = state_directory()
-    private_directory(directory)
-    descriptor = os.open(directory / 'lifecycle.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, 'w') as lock:
-        if os.fstat(lock.fileno()).st_uid != os.getuid() or os.fstat(lock.fileno()).st_mode & 0o077:
-            return DENIED
+    executor = ItemExecutor()
+    signal.signal(signal.SIGTERM, executor.cancel)
+    signal.signal(signal.SIGINT, executor.cancel)
+    with WriteAhead('cask', token) as lease:
+        if not lease.owner:
+            return UNKNOWN
+        fd = lease.directory_fd
+        owner = lease.value['owner']
+        name = 'cask-' + owner
+        path = state_directory() / name
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return UNKNOWN
-        if pending():
-            return UNKNOWN
-        executor = ItemExecutor()
-        signal.signal(signal.SIGTERM, executor.cancel)
-        signal.signal(signal.SIGINT, executor.cancel)
-        status, _ = executor.run(['brew', operation, '--cask', token])
-        if executor.unquiescent:
-            journal(directory, {'contract': 1, 'state': 'unknown_consequences', 'operation': operation, 'token': token})
-            return UNKNOWN
-        return status
+            initial_slot = resources.registration(prefix, token)
+            baseline, mounted = resources.inventory(path)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return lease.finish(OBSERVATION_FAILED, True)
+        if mounted:
+            return lease.finish(OBSERVATION_FAILED, True)
+        os.mkdir(name, 0o700, dir_fd=fd)
+        scope = resources.open_scope(fd, owner)
+        try:
+            identity = resources.directory_id(scope)
+            initial_metadata = resources.workspace_metadata(scope)
+            os.fsync(scope)
+            value = dict(contract=2, kind='cask', owner=owner, token=token, operation=operation,
+                         qualification=qualification, baseline=baseline, scope=identity, state='prepared',
+                         prefix=prefix, registration=initial_slot)
+            journal(None, value, fd)
+            launch_name = 'launch-' + owner + '.json'
+            launch_stamp = None
+            def before_launch():
+                nonlocal launch_stamp
+                with os.scandir(scope) as entries:
+                    if next(entries, None) is not None or resources.directory_id(scope) != identity:
+                        raise ValueError('workspace changed before launch')
+                live_scope = os.stat(path, follow_symlinks=False)
+                if (read_state(fd) != value or not os.path.samestat(live_scope, os.fstat(scope))
+                        or resources.registration(prefix, token) != initial_slot):
+                    raise ValueError('resource admission changed')
+                value['state'] = 'active'
+                launch_stamp = journal(None, {'binding': resources.digest(value)}, fd, launch_name, exclusive=True)
+                journal(None, value, fd)
+            executor.before_launch = before_launch
+            executor.child_env = dict(os.environ, HOMEBREW_TEMP=str(path))
+            status, _ = executor.run(['brew', operation, '--cask', token])
+            receipt_name = 'terminal-' + owner + '.json'
+            if read_state(fd) != value:
+                return UNKNOWN
+            receipt = dict(binding=resources.digest(value), quiescent=True, status=status,
+                           registration=resources.registration(prefix, token))
+            receipt_stamp = None
+            if value['state'] == 'active' and executor.collected and not executor.unquiescent:
+                receipt_stamp = journal(None, receipt, fd, receipt_name, exclusive=True)
+            if resource_decision(fd, lease.descriptor, value) not in FRESH_CASK:
+                return UNKNOWN
+            # The normal owner may retire only its own marker and empty workspace.
+            # A crash leaves the v2 record and terminal receipt for fresh assessment.
+            marker = marker_fd()
+            try:
+                if read_state(marker, 'external-tool-active.json') != dict(tool='homebrew', state='active', owner=owner):
+                    return UNKNOWN
+                if not os.path.samestat(os.fstat(scope), os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    return UNKNOWN
+                # rmdir also refuses new contents. Keep v2 blocking on any
+                # failure before confirmed normal retirement.
+                if value['state'] == 'active' and not (same_journal(fd, launch_name, launch_stamp) and same_journal(fd, receipt_name, receipt_stamp)):
+                    return UNKNOWN
+                if initial_metadata is None or resources.workspace_metadata(scope) != initial_metadata:
+                    return UNKNOWN
+                os.rmdir(name, dir_fd=fd)
+                os.fsync(fd)
+                completed = dict(lease.value, state='quiescent', quiescence_confirmed=True,
+                                 outcome='success' if status == 0 else 'failure')
+                journal(None, completed, fd)
+                os.unlink('external-tool-active.json', dir_fd=marker)
+                os.fsync(marker)
+            finally:
+                os.close(marker)
+            if value['state'] == 'active':
+                if same_journal(fd, receipt_name, receipt_stamp) and read_state(fd, receipt_name) == receipt:
+                    os.unlink(receipt_name, dir_fd=fd)
+                if same_journal(fd, launch_name, launch_stamp) and read_state(fd, launch_name) == {'binding': receipt['binding']}:
+                    os.unlink(launch_name, dir_fd=fd)
+            if status == 0 and read_state(fd) == completed:
+                os.unlink('active.json', dir_fd=fd)
+            os.fsync(fd)
+            return status
+        finally:
+            os.close(scope)
 
 
 def main():
@@ -469,15 +772,19 @@ def main():
                 if executor.unquiescent:
                     return quarantine('formula', sys.argv[2], executor.reason)
                 return lease.finish(status, True)
+        if sys.argv[1:] == ['--inspect-cask-resources']:
+            state, reason = inspect_lifecycle()
+            print(json.dumps(dict(state=state, reason=reason)))
+            return 0
         if sys.argv[1:] == ['--pending']:
             return 0 if pending() else 1
         from homebrew_cask import NAME
-        operation, token, qualification, profile = sys.argv[1:]
+        operation, token, qualification, profile, *prefix = sys.argv[1:]
         if not NAME.fullmatch(token) or len(qualification) != 64 or any(c not in '0123456789abcdef' for c in qualification):
             return DENIED
-        if profile == 'unprivileged' and operation in ('install', 'reinstall'):
-            return unprivileged_run(operation, token)
-        if profile == 'authorized_native_lifecycle':
+        if profile == 'unprivileged' and len(prefix) == 1 and operation in ('install', 'reinstall'):
+            return unprivileged_run(operation, token, qualification, prefix[0])
+        if profile == 'authorized_native_lifecycle' and not prefix:
             return authorized_run(operation, token, qualification)
         return DENIED
     except (OSError, ValueError, subprocess.SubprocessError):

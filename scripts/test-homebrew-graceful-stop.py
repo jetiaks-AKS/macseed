@@ -215,6 +215,7 @@ apply_macos_components
             yield plan, self.base, 'digest', 'digest'
         def publish(stage):
             self.assertEqual(point, 'publication')
+            self.assertEqual(core.external_state.inspect(), ('operation_active', None))
             self.request()
         events = []
         if point == 'initial': self.request()
@@ -296,6 +297,8 @@ apply_macos_components
 
     def test_item_executor_actual_native_gate(self):
         self.request()
-        self.assertEqual(ItemExecutor().run(['brew', 'install', 'never'])[0], 132)
+        executor = ItemExecutor()
+        self.assertEqual(executor.run(['brew', 'install', 'never'])[0], 132)
+        self.assertTrue(executor.stopped_before_launch)
 
 if __name__ == '__main__': unittest.main(verbosity=2)

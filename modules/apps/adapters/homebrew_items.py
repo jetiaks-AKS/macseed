@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core/application-interface'))
@@ -19,6 +20,21 @@ def valid_name(name):
 
 
 class BrewItemExecutor(ItemExecutor):
+    def stop_item(self, process, tree):
+        # The ordinary Cask supervisor owns the inner native process tree.
+        # Let it collect and persist a terminal receipt before escalation. The
+        # outer owner still verifies its own tree on every exit.
+        if getattr(self, 'cask_supervisor', False) and process.poll() is None:
+            try:
+                # The exact bridge is our Popen child. Signal it first even if
+                # its launch journal is still being published. A journal read
+                # here races the transition from preparation to native launch.
+                process.terminate()
+                process.wait(timeout=25)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        super().stop_item(process, tree)
+
     def info(self, kind, name):
         previous = self.inherited_fds
         try:
@@ -92,7 +108,13 @@ class BrewItemExecutor(ItemExecutor):
                 if identity not in visited:
                     visited.add(identity); pending.extend(children)
             else:
-                status, _ = self.run(command)
+                self.cask_supervisor = kind == 'cask' and command in (
+                    ['bash', 'modules/apps/adapters/homebrew-execute.sh', 'cask', operation, name]
+                    for operation in ('install', 'reinstall'))
+                try:
+                    status, _ = self.run(command)
+                finally:
+                    self.cask_supervisor = False
                 if status and self.reason is None:
                     self.reason = 'item_install_failed'
         except (KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError):

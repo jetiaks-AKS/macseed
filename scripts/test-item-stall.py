@@ -189,7 +189,11 @@ else: sys.exit(2)
         result, events = f.execute(prepared)
         self.assertEqual(result.returncode, 2, events)
         final = events[-1]['data']
-        self.assertTrue(final['independent_work_completed'])
+        if not final['independent_work_completed']:
+            probe = subprocess.run([sys.executable, '-B', 'modules/apps/adapters/homebrew_lifecycle.py',
+                                    '--inspect-cask-resources'], cwd=f.project, env=f.environment,
+                                   check=True, capture_output=True)
+            self.fail((final.get('code'), json.loads(probe.stdout)))
         self.assertTrue(final['target_mutation_may_have_started'])
         self.assertEqual(final['verification']['status'], 'complete')
         self.assertNotEqual(final['verification']['verdict'], 'selected_requirements_verified')

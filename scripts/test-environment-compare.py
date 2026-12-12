@@ -1839,6 +1839,46 @@ class ShellSourceTests(unittest.TestCase):
         self.assertEqual(shell_aliases.stamp(self.target.stat()), stamp)
         self.assertTrue(list(self.target.parent.glob('.macseed-shell-predecessor-*')))
 
+    def test_predecessor_disposition_requires_verified_owner_target_and_empty_workspace(self):
+        item = self.home.parent / 'publication-items'
+        item.mkdir(mode=0o700)
+        owner = 'a' * 32
+        home = str(self.home)
+        original = self.target.read_bytes()
+        with patch.dict(os.environ, MACSEED_PUBLICATION_OWNER=owner, MACSEED_ITEM_STATE_DIR=str(item)):
+            self.sources.publish_content(home, '.config/aliases', original + b'# append\n', lambda *args: None)
+            old, = self.target.parent.glob('.macseed-shell-predecessor-*')
+            receipt = json.loads((old / 'publication.json').read_bytes())
+            self.assertEqual((receipt['owner'], receipt['target']), (owner, '.config/aliases'))
+            self.assertEqual((old / 'swap').read_bytes(), original)
+            token = receipt['publication']
+            self.assertEqual(self.sources.inspect_predecessor(home, '.config/aliases', token), 'original_retained')
+            self.assertEqual(self.sources.inspect_predecessor(home, '.config/other', token), 'foreign_publication')
+            self.target.write_bytes(b'changed after publication')
+            self.assertEqual(self.sources.inspect_predecessor(home, '.config/aliases', token), 'publication_target_changed')
+            for path in ('new', 'edited', 'residue', 'metadata', 'acl'):
+                self.sources.publish_content(home, path, b'# new\n', lambda *args: None)
+        receipts = {json.loads(p.read_bytes())['target']: json.loads(p.read_bytes()) for p in item.glob('shell-create-*.json')}
+        self.assertEqual(set(receipts), {'new', 'edited', 'residue', 'metadata', 'acl'})
+        directories = {target: self.home / ('.macseed-shell-predecessor-' + row['publication']) for target, row in receipts.items()}
+        historical = self.home / '.macseed-shell-predecessor-historical'
+        historical.mkdir(mode=0o700)
+        self.assertFalse(self.sources.release_empty_creations(home, item, 'b' * 32))
+        self.assertTrue(all(d.is_dir() for d in directories.values()))
+        (self.home / 'edited').write_bytes(b'changed')
+        self.assertEqual(self.sources.inspect_predecessor(home, 'new', receipts['new']['publication']), 'creation_evidence_retained')
+        (directories['residue'] / 'keep').write_bytes(b'unique')
+        subprocess.run(['/usr/bin/xattr', '-w', 'org.example.fixture', 'unique', str(directories['metadata'])], check=True)
+        subprocess.run(['/bin/chmod', '+a', 'everyone deny writesecurity', str(directories['acl'])], check=True)
+        self.assertFalse(self.sources.release_empty_creations(home, item, owner))
+        self.assertTrue(directories['acl'].is_dir())
+        self.assertFalse(directories['new'].exists())
+        self.assertTrue(directories['edited'].is_dir())
+        self.assertTrue(directories['metadata'].is_dir())
+        self.assertEqual((directories['residue'] / 'keep').read_bytes(), b'unique')
+        self.assertEqual((old / 'swap').read_bytes(), original)
+        self.assertTrue(historical.exists())
+
     def test_missing_sources_dependencies_and_selected_conflicts(self):
         self.target.unlink()
         self.assertEqual(self.states(), [('missing', 'create')] * 2)

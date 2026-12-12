@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'modules/apps/adapters'))
 import homebrew_cask as cask
 import homebrew_lifecycle as lifecycle
+import cask_resources
 import homebrew
 
 
@@ -261,11 +262,15 @@ inspect
         with patch.dict(os.environ, HOMEBREW_NO_SUDO='1'):
             def native(executor, arguments, capture=False):
                 self.assertEqual(arguments, ['brew', 'reinstall', '--cask', 'generic-example'])
+                executor.before_launch()
+                self.assertEqual(lifecycle.inspect_lifecycle(), ('active', 'lifecycle_lock_held'))
                 self.generated_files()
+                executor.collected = True
                 executor.unquiescent = False
                 return 0, b''
-            with patch.object(lifecycle.ItemExecutor, 'run', native):
-                self.assertEqual(lifecycle.unprivileged_run('reinstall', 'generic-example'), 0)
+            with patch.object(homebrew, 'SUPPORTED_PREFIXES', (str(self.prefix.resolve()),)), patch.object(lifecycle.ItemExecutor, 'run', native), \
+                    patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+                self.assertEqual(lifecycle.unprivileged_run('reinstall', 'generic-example', value['qualification_id'], str(self.prefix.resolve())), 0)
         self.assertEqual(os.environ.get('HOMEBREW_NO_SUDO'), previous_environment)
         self.assertEqual(self.classify(observation_only=True)['state'], 'satisfied')
         cask.save_contract(self.row, self.prefix)
@@ -1227,10 +1232,260 @@ inspect
         with patch.object(self.observer, 'packages', side_effect=PermissionError):
             self.assertEqual(self.classify()['state'], 'observation_error')
 
+    def interrupted_cask(self, boundary, *, partial_registration=False):
+        # Interrupt after a real durable publication. The parent test then inspects
+        # through a new process with no inherited supervisor or lock descriptor.
+        worker = r"""
+import os, signal, sys
+from unittest.mock import patch
+import homebrew_lifecycle as life
+import cask_resources as resources
+import homebrew
+boundary, prefix = sys.argv[1:]
+homebrew.SUPPORTED_PREFIXES = (prefix,)
+original = life.journal
+def publish(directory, value, directory_fd=None, name='active.json', **kwargs):
+    original(directory, value, directory_fd, name, **kwargs)
+    if (boundary == 'prepared' and value.get('state') == 'prepared' or
+        boundary == 'active' and value.get('contract') == 2 and value.get('state') == 'active' or
+        boundary == 'terminal' and name.startswith('terminal-')):
+        os._exit(73)
+with patch.object(life, 'journal', publish), patch.object(resources, 'inventory', return_value=('d'*64, False)):
+    life.unprivileged_run('install', 'fixture-cask', 'f'*64, prefix)
+"""
+        prefixes = patch.object(homebrew, 'SUPPORTED_PREFIXES', (str(self.prefix.resolve()),))
+        prefixes.start()
+        self.addCleanup(prefixes.stop)
+        binary = self.root / 'bin'
+        binary.mkdir()
+        brew = binary / 'brew'
+        body = 'printf native > "$FIXTURE_LAUNCH"\n'
+        if partial_registration:
+            body += 'mkdir -p "$FIXTURE_PREFIX/Caskroom/fixture-cask/partial" && exit 1\n'
+        brew.write_text('#!/bin/sh\n' + body)
+        brew.chmod(0o700)
+        env = dict(os.environ, PYTHONPATH=str(ROOT / 'modules/apps/adapters'),
+                   PATH=str(binary) + ':/usr/bin:/bin', HOMEBREW_NO_SUDO='1', FIXTURE_PREFIX=str(self.prefix.resolve()),
+                   FIXTURE_LAUNCH=str(self.root / 'fixture-launch'))
+        result = subprocess.run([sys.executable, '-B', '-c', worker, boundary, str(self.prefix.resolve())], env=env, timeout=30)
+        self.assertEqual(result.returncode, 73)
+        directory = lifecycle.state_directory()
+        self.assertEqual((self.root / 'fixture-launch').exists(), boundary == 'terminal')
+        record = json.loads((directory / 'active.json').read_bytes())
+        return directory, record
+
+    def test_cask_reconcile_terminal_and_fresh_admission(self):
+        directory, record = self.interrupted_cask('terminal')
+        original = (directory / 'active.json').read_bytes()
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('completed', 'owned_resources_released'))
+            self.assertFalse(lifecycle.pending())
+            self.assertEqual((directory / 'active.json').read_bytes(), original)
+            # Fresh execution gets new admission; the old operation still has its marker.
+            self.assertTrue(lifecycle.operation_unknown())
+            fresh = self.root / 'fresh'
+            fresh.mkdir(mode=0o700)
+            with patch.dict(os.environ, MACSEED_ITEM_STATE_DIR=str(fresh)), lifecycle.WriteAhead('formula', 'next') as lease:
+                self.assertNotEqual(lease.value['owner'], record['owner'])
+                self.assertEqual(lease.finish(0, True), 0)
+            self.assertEqual(json.loads((directory / ('predecessor-' + record['owner'] + '.json')).read_bytes()), record)
+            self.assertTrue((directory / ('terminal-' + record['owner'] + '.json')).is_file())
+
+    def test_cask_reconciled_predecessor_before_authorized_lifecycle(self):
+        directory, record = self.interrupted_cask('terminal')
+        fresh = self.root / 'fresh'
+        fresh.mkdir(mode=0o700)
+        owner = record['owner']
+        with patch.dict(os.environ, MACSEED_ITEM_STATE_DIR=str(fresh)), \
+                patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)), \
+                patch.object(lifecycle, 'requalify', return_value=True):
+            with patch.object(lifecycle.ItemExecutor, 'run', return_value=(1, b'')) as execute:
+                self.assertEqual(lifecycle.authorized_run('install', 'fixture-next', 'a' * 64), lifecycle.DENIED)
+                self.assertEqual(execute.call_count, 1)
+            self.assertEqual((directory / 'lifecycle.lock').read_text(), owner)
+            self.assertEqual(json.loads((directory / 'active.json').read_bytes()), record)
+            def collected(executor, command):
+                executor.collected = True
+                return 0, b''
+            with patch.object(lifecycle.ItemExecutor, 'run', collected):
+                self.assertEqual(lifecycle.authorized_run('install', 'fixture-next', 'a' * 64), 0)
+            self.assertNotEqual((directory / 'lifecycle.lock').read_text(), owner)
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('clear', 'no_lifecycle'))
+            self.assertEqual(json.loads((directory / ('predecessor-' + owner + '.json')).read_bytes()), record)
+            self.assertTrue((directory / ('terminal-' + owner + '.json')).is_file())
+
+    def test_cask_prelaunch_interruption_and_missing_launch_receipt(self):
+        directory, record = self.interrupted_cask('prepared')
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('incomplete', 'launch_not_started'))
+            self.assertFalse(lifecycle.pending())
+            lifecycle.journal(directory, dict(record, state='active'))
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('unknown', 'launch_receipt_missing'))
+            self.assertTrue(lifecycle.pending())
+
+    def test_cask_process_exit_without_terminal_receipt_blocks(self):
+        directory, record = self.interrupted_cask('active')
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('unknown', 'process_quiescence_unconfirmed'))
+            self.assertEqual(lifecycle.quarantine('cask', 'fixture-cask'), lifecycle.UNKNOWN)
+            marker = json.loads((self.item / 'external-tool-active.json').read_bytes())
+            self.assertEqual(marker['owner'], record['owner'])
+            with self.assertRaises(OSError), lifecycle.WriteAhead('formula', 'next'):
+                self.fail('process disappearance admitted mutation')
+            self.assertEqual(json.loads((directory / 'active.json').read_bytes()), record)
+
+    def test_cask_predecessor_requires_fresh_restore_and_keeps_external_fence(self):
+        spec = importlib.util.spec_from_file_location('resource_restore_fixture', ROOT / 'scripts/test-restore-prepare.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        target = module.RestorePrepareTests()
+        target.setUp()
+        self.addCleanup(target.doCleanups)
+        target.cask_fixture(mixed=True)
+        target.pack()
+        # Isolate only disk inventory in the disposable Core copy.
+        observer = target.project / 'modules/apps/adapters/cask_resources.py'
+        with observer.open('a') as stream:
+            stream.write("\ndef inventory(scope):\n    return 'd' * 64, False\n")
+        provider = target.project / 'modules/apps/adapters/homebrew.py'
+        with provider.open('a') as stream:
+            stream.write(f"\nSUPPORTED_PREFIXES += ({str(self.prefix.resolve())!r},)\n")
+        selection = dict(categories=[], items={'workspace-folders': target.plan_result()['selection']['items']['workspace-folders']})
+        before = target.plan_result(selection=selection)
+        with patch.dict(os.environ, HOME=str(target.home)):
+            directory, record = self.interrupted_cask('terminal')
+        scope = directory / ('cask-' + record['owner'])
+        keep = scope / 'user-file'
+        keep.write_bytes(b'preserve')
+        blocked = target.plan_result(selection=selection)
+        self.assertFalse(blocked['readiness']['ready'])
+        self.assertEqual(blocked['readiness']['cask_resource_reconciliation'],
+                         dict(state='incomplete', reason='workspace_content_retained'))
+        result, events = target.execute(before['prepared_plan_id'], selection=selection)
+        self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'privileged_lifecycle_unknown'))
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(keep.read_bytes(), b'preserve')
+        keep.unlink()  # Fixture owner resolves its own resource.
+        result, events = target.execute(before['prepared_plan_id'], selection=selection)
+        self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'stale_plan'))
+        self.assertFalse(events[-1]['data']['publication_started'])
+        fresh = target.plan_result(selection=selection)
+        self.assertTrue(fresh['readiness']['ready'])
+        self.assertNotEqual(before['prepared_plan_id'], fresh['prepared_plan_id'])
+        result, events = target.execute(fresh['prepared_plan_id'], selection=selection)
+        self.assertEqual(result.returncode, 0, events)
+        self.assertTrue((target.home / 'Projects').is_dir())
+        fresh = target.plan_result()
+        result, events = target.execute(fresh['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(Path(target.environment['TEST_CASK_LOG']).read_text(), 'install\n')
+        predecessor = directory / ('predecessor-' + record['owner'] + '.json')
+        self.assertEqual(json.loads(predecessor.read_bytes()), record)
+        fresh = target.plan_result()
+        import external_state
+        with external_state.Lifecycle(target.home) as external:
+            external.finish(False)
+        result, events = target.execute(fresh['prepared_plan_id'])
+        self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'privileged_lifecycle_unknown'))
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(json.loads(predecessor.read_bytes()), record)
+
+    def test_cask_partial_registration_and_changed_terminal_owner(self):
+        directory, record = self.interrupted_cask('terminal', partial_registration=True)
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('incomplete', 'partial_cask_registration'))
+            self.assertTrue(lifecycle.pending())
+            target = self.prefix / 'Caskroom/fixture-cask/partial'
+            target.rename(target.with_name('foreign'))
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('foreign', 'registration_changed_after_collection'))
+            self.assertTrue(target.with_name('foreign').is_dir())
+            receipt = directory / ('terminal-' + record['owner'] + '.json')
+            value = json.loads(receipt.read_bytes())
+            lifecycle.journal(directory, dict(value, binding='f' * 64), name=receipt.name)
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('foreign', 'terminal_receipt_mismatch'))
+            self.assertTrue(lifecycle.pending())
+
+    def test_cask_conflicting_archive_blocks_inspection_and_admission(self):
+        directory, record = self.interrupted_cask('terminal')
+        changed = dict(record, registration='e' * 64)
+        archive = 'predecessor-' + record['owner'] + '.json'
+        lifecycle.journal(directory, changed, name=archive)
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('foreign', 'operation_resource_changed'))
+            with self.assertRaises(OSError), lifecycle.WriteAhead('formula', 'next'):
+                self.fail('conflicting recovery evidence admitted')
+        self.assertEqual(json.loads((directory / archive).read_bytes()), changed)
+        self.assertEqual(json.loads((directory / 'active.json').read_bytes()), record)
+
+    def test_cask_missing_pointer_preserves_orphan_evidence(self):
+        directory, record = self.interrupted_cask('active')
+        (directory / 'active.json').rename(self.root / 'saved-record')
+        self.assertEqual(lifecycle.inspect_lifecycle(), ('unknown', 'resource_record_missing'))
+        with self.assertRaises(OSError), lifecycle.WriteAhead('formula', 'next'):
+            self.fail('missing pointer admitted another owner')
+        self.assertTrue((directory / ('launch-' + record['owner'] + '.json')).is_file())
+
+    def test_collected_cask_preserves_private_workspace_metadata(self):
+        directory, record = self.interrupted_cask('terminal')
+        scope = directory / ('cask-' + record['owner'])
+        subprocess.run(['/usr/bin/xattr', '-w', 'org.example.fixture', 'unique', str(scope)], check=True)
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            lifecycle.retire_collected_cask(cask_resources.digest(record), 'f' * 32)
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('clear', 'no_lifecycle'))
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', 'org.example.fixture', str(scope)]).strip(), b'unique')
+        self.assertEqual(json.loads((directory / ('predecessor-' + record['owner'] + '.json')).read_bytes()), record)
+
+    def test_cask_reconcile_mount_foreign_scope_and_residue(self):
+        directory, record = self.interrupted_cask('terminal')
+        scope = directory / ('cask-' + record['owner'])
+        for inventory, expected in [(('e' * 64, True), ('incomplete', 'workspace_image_attached')),
+                                    (('e' * 64, False), ('unknown', 'unattributed_disk_change'))]:
+            with patch.object(cask_resources, 'inventory', return_value=inventory):
+                self.assertEqual(lifecycle.inspect_lifecycle(), expected)
+                self.assertTrue(lifecycle.pending())
+        with patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)):
+            kept = scope / 'keep'
+            kept.write_bytes(b'owner data')
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('incomplete', 'workspace_content_retained'))
+            with self.assertRaises(OSError), lifecycle.WriteAhead('formula', 'next'):
+                self.fail('retained resource admitted mutation')
+            self.assertEqual(kept.read_bytes(), b'owner data')
+            scope.rename(self.root / 'original')
+            scope.mkdir(mode=0o700)
+            self.assertEqual(lifecycle.inspect_lifecycle(), ('foreign', 'resource_directory_changed'))
+            self.assertTrue(lifecycle.pending())
+
+    def test_cask_disk_inventory_distinguishes_exact_mount_scope(self):
+        scope = self.root / 'owned'
+        devices = ['disk0', 'disk2', 'disk2s1']
+        topology = [{'DeviceIdentifier': 'disk0'}, {'DeviceIdentifier': 'disk2',
+                     'Partitions': [{'DeviceIdentifier': 'disk2s1'}]}]
+        entity = {'dev-entry': '/dev/disk2s1', 'mount-point': str(scope / 'volume')}
+        def inventory(images):
+            def read(argv, timeout):
+                self.assertIn(argv, (['/usr/sbin/diskutil', 'list', '-plist'], ['/usr/bin/hdiutil', 'info', '-plist']))
+                data = {'AllDisks': devices, 'AllDisksAndPartitions': topology} if argv[0].endswith('diskutil') else {'images': images}
+                return subprocess.CompletedProcess(argv, 0, plistlib.dumps(data))
+            with patch.object(cask_resources, 'kernel_read', read):
+                return cask_resources.inventory(scope)
+        images = [{'image-path': '/fixture/test.dmg', 'system-entities': [entity]}]
+        fingerprint, mounted = inventory(images)
+        self.assertTrue(mounted)
+        self.assertRegex(fingerprint, r'^[0-9a-f]{64}$')
+        entity['mount-point'] = str(self.root / 'owned-elsewhere/volume')
+        other, mounted = inventory(images)
+        self.assertFalse(mounted)
+        self.assertNotEqual(other, fingerprint)
+        topology[1]['Partitions'][0]['MountPoint'] = str(scope / 'diskutil-only')
+        self.assertTrue(inventory([])[1])
+        with self.assertRaises((KeyError, ValueError)):
+            inventory([{'image-path': '/fixture/test.dmg'}])
+
     def test_native_privileged_lifecycle_success_and_unknown_quarantine(self):
         calls = []
         def run(executor, command, capture=False):
             calls.append(command)
+            executor.collected = True
             executor.unquiescent = False
             return 0, b''
         with patch.object(lifecycle.ItemExecutor, 'run', run), patch.object(lifecycle, 'requalify', return_value=True):
@@ -1248,6 +1503,59 @@ inspect
             execute.assert_not_called()
         value = homebrew.probe('cask')
         self.assertEqual(value['reason'], 'privileged_lifecycle_unknown')
+
+    def test_privileged_completion_preserves_concurrent_journal(self):
+        changed = dict(state='unknown_consequences', cause='fixture')
+        def native(executor, command):
+            if command[0] == 'brew':
+                lifecycle.journal(lifecycle.state_directory(), changed)
+            executor.collected = True
+            return 0, b''
+        with patch.object(lifecycle.ItemExecutor, 'run', native), patch.object(lifecycle, 'requalify', return_value=True):
+            self.assertEqual(lifecycle.authorized_run('install', 'generic-example', 'a' * 64), lifecycle.UNKNOWN)
+        self.assertTrue(lifecycle.pending())
+        self.assertEqual(json.loads((lifecycle.state_directory() / 'active.json').read_bytes()), changed)
+        self.assertTrue((self.item / 'external-tool-active.json').is_file())
+
+    def test_legacy_completion_requires_current_lock_owner(self):
+        with lifecycle.WriteAhead('formula', 'fixture') as owner:
+            self.assertEqual(owner.finish(1, True), 1)
+        directory = lifecycle.state_directory()
+        self.assertEqual(lifecycle.inspect_lifecycle(), ('clear', 'confirmed_lifecycle'))
+        original = (directory / 'active.json').read_bytes()
+        (directory / 'lifecycle.lock').write_bytes(b'f' * 32)
+        self.assertEqual(lifecycle.inspect_lifecycle(), ('foreign', 'lifecycle_owner_changed'))
+        with self.assertRaises(OSError), lifecycle.WriteAhead('formula', 'next'):
+            self.fail('foreign completion admitted')
+        self.assertEqual(lifecycle.quarantine('formula', 'next'), lifecycle.UNKNOWN)
+        self.assertEqual((directory / 'active.json').read_bytes(), original)
+
+    def test_native_132_requires_proven_prelaunch_stop(self):
+        def native(executor, command, capture=False):
+            if command[0] == '/usr/bin/sudo':
+                return 0, b''
+            executor.collected = True
+            return 132, b''
+        with patch.object(lifecycle.ItemExecutor, 'run', native), patch.object(lifecycle, 'requalify', return_value=True):
+            self.assertEqual(lifecycle.authorized_run('install', 'generic-example', 'a' * 64), lifecycle.UNKNOWN)
+        self.assertTrue(lifecycle.pending())
+        self.assertTrue((self.item / 'external-tool-active.json').is_file())
+
+    def test_cask_normal_collection_preserves_changed_workspace_metadata(self):
+        def native(executor, command, capture=False):
+            executor.before_launch()
+            scope = executor.child_env['HOMEBREW_TEMP']
+            subprocess.run(['/usr/bin/xattr', '-w', 'org.example.fixture', 'unique', scope], check=True)
+            executor.collected = True
+            return 0, b''
+        with patch.dict(os.environ, HOMEBREW_NO_SUDO='1'), patch.object(lifecycle.ItemExecutor, 'run', native), \
+                patch.object(cask_resources, 'inventory', return_value=('d' * 64, False)), \
+                patch.object(homebrew, 'SUPPORTED_PREFIXES', (str(self.prefix.resolve()),)):
+            self.assertEqual(lifecycle.unprivileged_run('install', 'generic-example', 'b' * 64, str(self.prefix.resolve())), lifecycle.UNKNOWN)
+            record = json.loads((lifecycle.state_directory() / 'active.json').read_bytes())
+            scope = lifecycle.state_directory() / ('cask-' + record['owner'])
+            self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', 'org.example.fixture', str(scope)]).strip(), b'unique')
+            self.assertTrue((self.item / 'external-tool-active.json').is_file())
 
     def test_authorization_denial_does_not_start_mutation(self):
         with patch.object(lifecycle.ItemExecutor, 'run', return_value=(1, b'')) as execute:

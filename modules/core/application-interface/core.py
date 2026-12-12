@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bundle"))
 import bundle
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/adapters"))
 import homebrew_pkg_preparation as pkg_preparation
+import homebrew_lifecycle
 from execution import OwnedBootstrap, ProcessObservationUnavailable, ExternalStateUnavailable
 from observation import read as bounded_read, ObservationError, PHASE_SECONDS
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,7 +30,7 @@ from time import monotonic
 from external_tool import diagnostic_valid
 from reporting import opaque, observation_reporting, observation_failures
 from homebrew_stop import Controller, StopAccepted
-from external_state import pending as external_pending
+import external_state
 import restore_selection
 from secure import launch_channel, import_secure, compare_secure, check_secure, SecureError
 import restore_destinations
@@ -43,6 +44,20 @@ MAX_REQUEST = 4096
 OPERATION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z", re.ASCII)
 PREPARED_PLAN_ID = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def retained_tool_reason():
+    # Keep historical writers authoritative for their own completion contracts,
+    # including when this Bundle selects only local folders.
+    sys.path.insert(0, str(ROOT / 'modules/vscode'))
+    sys.path.insert(0, str(ROOT / 'modules/bootstrap/workspace'))
+    import cli_execution
+    import clone_execution
+    if cli_execution.pending():
+        return 'vscode_collection_unconfirmed'
+    if clone_execution.pending():
+        return 'git_collection_unconfirmed'
+    return None
 
 
 def ssh_observation():
@@ -311,6 +326,9 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
     destination_state = restore_destinations.preparation(destinations, source_identity) if destinations else None
     with tempfile.TemporaryDirectory(prefix="mbt-bundle-", dir=os.environ.get("TMPDIR") or "/tmp") as temporary:
         private = Path(temporary).resolve()
+        operation_reason, observed_owner = external_state.inspect(include_completed_owner=True)
+        operation_binding = observed_owner if operation_reason != 'clear' else None
+        cask_binding = homebrew_lifecycle.resource_binding()
         stage = private / "stage"
         stage.mkdir(mode=0o700)
         restore_unpack(input_path, stage, os.environ["HOME"], workspace_preview=workspace_preview)
@@ -473,6 +491,31 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         workspace_clone = git_ssh.clone_requirement(topology_preview['plan'], git_ssh_evidence) if topology_preview else False
         requirements = prepared_requirements(stage, include_secure, preparation_context, blueprint=preview_blueprint,
                                             workspace_clone=workspace_clone)
+        # Per-domain readiness may emit no rows for an entirely local selection.
+        # Only bounded decision codes leave the private resource journal.
+        resource_state, resource_reason = homebrew_lifecycle.inspect_lifecycle()
+        if cask_binding is not None or resource_reason == 'resource_record_missing':
+            requirements['cask_resource_reconciliation'] = dict(state=resource_state, reason=resource_reason)
+        if (resource_state != 'clear' and (resource_state, resource_reason) not in homebrew_lifecycle.FRESH_CASK
+                and not any(row['code'] == 'privileged_lifecycle_unknown' for row in requirements['conditions'])):
+            requirements['conditions'].append(dict(domain='homebrew-casks', code='privileged_lifecycle_unknown',
+                                                   status='external_action_required', scope='operation'))
+        if operation_reason != 'clear':
+            requirements['operation_recovery'] = dict(reason=operation_reason, eligible=operation_binding is not None)
+        blocked_reason = (operation_reason if operation_reason != 'clear' and operation_binding is None else
+                          resource_reason if resource_state != 'clear' and (resource_state, resource_reason)
+                          not in homebrew_lifecycle.FRESH_CASK else None)
+        blocked_reason = blocked_reason or retained_tool_reason()
+        if operation_binding is not None or blocked_reason:
+            requirements['recovery_reason'] = blocked_reason or operation_reason
+        if blocked_reason:
+            blockers = [row for row in requirements['conditions'] if row['code'] == 'privileged_lifecycle_unknown']
+            if not blockers:
+                blockers = [dict(domain='Rebuild', code='privileged_lifecycle_unknown',
+                                 status='external_action_required', scope='operation')]
+                requirements['conditions'].extend(blockers)
+            for row in blockers:
+                row['recovery_reason'] = blocked_reason
         records = []
         domains = set(bundle.SELECTABLE_ITEMS) | set(bundle.CATEGORIES) | {"secure-ssh-identities"}
         for line in plan_file.read_text().splitlines():
@@ -731,6 +774,20 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                                         if key != 'external_tools'}
         identity = {"bundle": source_identity, "stage": stage_identity,
                     "disabled_groups": sorted(disabled_groups), "summary": identity_summary}
+        if external_state.inspect(include_completed_owner=True) != (operation_reason, observed_owner):
+            raise PreviewFailed()
+        if operation_reason == 'clear' and observed_owner is not None:
+            # Local to this recomputation. A previous successful no-op must
+            # not invalidate a client's otherwise unchanged prepared ID.
+            bundle.write_file(private / 'completed-owner', observed_owner.encode('ascii'))
+        if operation_binding is not None:
+            identity['operation_predecessor'] = operation_binding
+            bundle.write_file(private / 'operation-predecessor', operation_binding.encode())
+        if homebrew_lifecycle.resource_binding() != cask_binding:
+            raise PreviewFailed()
+        if cask_binding is not None:
+            identity['cask_predecessor'] = cask_binding
+            bundle.write_file(private / 'cask-predecessor', cask_binding.encode())
         git_evidence = private / 'git.evidence'
         if git_evidence.exists():
             fingerprint = bundle.checked_file(git_evidence, 64).decode('ascii')
@@ -976,6 +1033,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
     control = None
     control_directory = None
     bootstrap_trace_start = None
+    recovery_lease = None
+    bootstrap_handoff = False
     secure_records = {}
 
     def preserve_secure_records():
@@ -1032,6 +1091,25 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                                      if state["target_mutation_may_have_started"]
                                      else "failed_before_mutation")
         state["error_count"] = max(1, state["error_count"])
+        if recovery_lease is not None and recovery_lease.value and recovery_lease.descriptor is not None:
+            # Synchronous publication has its own recovery marker. Before a
+            # worker launch we can account for a handled, mutation-free exit.
+            confirmed = not (bootstrap_handoff or state['target_mutation_may_have_started'] or state['unknown_consequences'])
+            try:
+                recovery_lease.finish(confirmed)
+            except (OSError, ValueError):
+                confirmed = False
+            if not confirmed:
+                state['unknown_consequences'] = True
+            recovery_lease.__exit__(None, None, None)
+        if code == 'privileged_lifecycle_unknown' or state['unknown_consequences']:
+            reason, binding = external_state.inspect()
+            if reason == 'clear' or binding is not None:
+                resource, reason = homebrew_lifecycle.inspect_lifecycle()
+                if resource == 'clear':
+                    reason = retained_tool_reason()
+            if reason:
+                state['recovery_reason'] = reason
         data = dict(state, code=code)
         if selected_item_index is not None:
             data.update(category="homebrew-casks", selected_item_index=selected_item_index)
@@ -1046,7 +1124,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
             checkpoint()
             # Unknown execution consequences take precedence over a changed
             # Preview. Re-entry must retain the original durable safety reason.
-            if external_pending():
+            if external_state.pending() or homebrew_lifecycle.pending() or retained_tool_reason():
                 state['unknown_consequences'] = True
                 raise ExecuteFailed('privileged_lifecycle_unknown')
             event("phase_started", {"phase": "preparation"})
@@ -1067,7 +1145,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         raise ExecuteFailed('stale_plan')
                     if secure_comparison['decision'] == 'conflict':
                         raise ExecuteFailed('secure_target_conflict')
-                    if secure_comparison['decision'] == 'all_match' and not any(row['disposition'] == 'planned' for row in plan['plan']):
+                    if (secure_comparison['decision'] == 'all_match' and not (stage.parent / 'operation-predecessor').exists()
+                            and not any(row['disposition'] == 'planned' for row in plan['plan'])):
                         raise ExecuteFailed('no_executable_work')
                 ssh_before = ssh_plan(stage, approvals=ssh_approvals, bundle_id=source_id,
                                       destinations=destinations, pending_secure=include_secure)
@@ -1079,7 +1158,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                             not secure_comparison.get('ssh_resolution', {}).get('ready')):
                         raise ExecuteFailed('ssh_identity_unresolved')
                 checkpoint()
-                if not plan["has_executable_changes"] and any(
+                if not plan["has_executable_changes"] and not (stage.parent / 'operation-predecessor').exists() and any(
                         row.get("scope") == "item" for row in plan["readiness"]["conditions"]):
                     raise ExecuteFailed("no_executable_work")
                 if set(starship_activation_ids) != set(plan.get('starship_activation_ids', [])):
@@ -1161,12 +1240,32 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                            (row['item_id'] == 'missing-profiles' or row['disposition'] == 'satisfied')
                            for row in plan['plan']):
                         ssh_environment['MACSEED_SSH_EXPECTED_EVIDENCE'] = current_ssh
+                predecessor = stage.parent / 'cask-predecessor'
+                expected = bundle.checked_file(predecessor, 64).decode('ascii') if predecessor.exists() else None
+                if homebrew_lifecycle.pending():
+                    raise ExecuteFailed('privileged_lifecycle_unknown')
+                if homebrew_lifecycle.resource_binding() != expected:
+                    raise ExecuteFailed('stale_plan')
+                operation_file = stage.parent / 'operation-predecessor'
+                if operation_file.exists():
+                    recovery_lease = external_state.Lifecycle().reserve(bundle.checked_file(operation_file, 64).decode('ascii'))
+                elif external_state.inspect()[0] != 'clear':
+                    raise ExecuteFailed('privileged_lifecycle_unknown')
                 checkpoint()
-                event("phase_started", {"phase": "publication"})
-                state["publication_started"] = True
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK,
                                                         {signal.SIGINT, signal.SIGTERM})
                 try:
+                    if recovery_lease is None:
+                        owner_file = stage.parent / 'completed-owner'
+                        owner = bundle.checked_file(owner_file, 32).decode('ascii') if owner_file.exists() else None
+                        recovery_lease = external_state.Lifecycle(expected_completed_owner=owner)
+                    if retained_tool_reason() or homebrew_lifecycle.pending():
+                        raise ExecuteFailed('privileged_lifecycle_unknown')
+                    if homebrew_lifecycle.resource_binding() != expected:
+                        raise ExecuteFailed('stale_plan')
+                    recovery_lease.__enter__()
+                    event("phase_started", {"phase": "publication"})
+                    state["publication_started"] = True
                     bundle.publish(stage, **({'workspace_execute': True} if topology else {}))
                     state["publication_occurred"] = True
                 finally:
@@ -1237,8 +1336,10 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                                          if row["domain"] == "homebrew-casks" and
                                          row["disposition"] == "blocked" and
                                          row["reason"] in {"cask_execution_requirements_unsupported", "cask_target_conflict", "cask_rosetta_required"}]
+                        bootstrap_handoff = True
                         owned = OwnedBootstrap(ROOT, dict(environment, MACSEED_PERFORMANCE_SCOPE="bootstrap"), secure_evidence, record_event,
                                                identities, skipped_casks=skipped_casks, ssh_evidence=ssh_execution,
+                                               recovery_lease=recovery_lease,
                                                cask_plans={row['item_id']: row['qualification_id'] for row in plan['plan']
                                                            if row['domain'] == 'homebrew-casks' and row.get('qualification_id')},
                                                **({'graceful_control': control} if control is not None else {}))
@@ -1253,6 +1354,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     raise
                 state["target_mutation_may_have_started"] |= owned.mutation_may_have_started
                 state['unknown_consequences'] = getattr(owned, 'unknown_consequences', False)
+                if getattr(owned, 'predecessor_disposition', None):
+                    state['predecessor_disposition'] = owned.predecessor_disposition
                 if getattr(owned, 'external_lifecycle_cause', None):
                     state['external_lifecycle_cause'] = owned.external_lifecycle_cause
                 state["bootstrap_status"] = ({0: "success", 1: "warning"}.get(bootstrap_exit, "failure"))
@@ -1340,7 +1443,11 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
     except bundle.Unsupported:
         return failure("unsupported_bundle")
     except ProcessObservationUnavailable:
+        # OwnedBootstrap denied launch before creating a child.
+        bootstrap_handoff = False
         return failure("process_observation_unavailable")
+    except external_state.AdmissionChanged:
+        return failure('stale_plan')
     except ExternalStateUnavailable:
         state['unknown_consequences'] = True
         return failure('privileged_lifecycle_unknown')
@@ -1353,6 +1460,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
     finally:
         if control is not None:
             control.close()
+        if recovery_lease is not None:
+            recovery_lease.__exit__(None, None, None)
         if control_directory is not None:
             control_directory.cleanup()
 

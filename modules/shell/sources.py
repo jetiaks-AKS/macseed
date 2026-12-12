@@ -627,6 +627,19 @@ def attributes(fd):
     return result
 
 
+def require_empty_acl(fd):
+    lib = native(); acl = lib.acl_get_fd_np(fd, 0x100)
+    if acl:
+        try:
+            entry = C.c_void_p()
+            if lib.acl_get_entry(acl, 0, C.byref(entry)) == 0 or C.get_errno() != errno.EINVAL:
+                raise base.Invalid('unsupported_metadata')
+        finally:
+            lib.acl_free(acl)
+    elif C.get_errno() != errno.ENOENT:
+        raise base.Invalid('unsupported_metadata')
+
+
 def mutable_file(directory, name, *, limit=base.MAX_BYTES, tracked=False, created_content=None):
     before = os.stat(name, dir_fd=directory, follow_symlinks=False)
     raw = base.read_file(name, directory, limit=limit)
@@ -643,16 +656,7 @@ def mutable_file(directory, name, *, limit=base.MAX_BYTES, tracked=False, create
             swap_supported(directory, documents=True)
             document_id(directory, name, info)
         metadata = attributes(fd)
-        lib = native(); acl = lib.acl_get_fd_np(fd, 0x100)
-        if acl:
-            try:
-                entry = C.c_void_p()
-                if lib.acl_get_entry(acl, 0, C.byref(entry)) == 0 or C.get_errno() != errno.EINVAL:
-                    raise base.Invalid('unsupported_metadata')
-            finally:
-                lib.acl_free(acl)
-        elif C.get_errno() != errno.ENOENT:
-            raise base.Invalid('unsupported_metadata')
+        require_empty_acl(fd)
         if (base.stamp(info) != base.stamp(before)
                 or base.stamp(info) != base.stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))):
             raise base.Invalid('target_changed')
@@ -735,6 +739,138 @@ def inserted_content(original, insertions):
         parts.extend((original[previous:offset], addition))
         previous = offset
     return b''.join([*parts, original[previous:]])
+
+
+def publication_receipt(directory, target, token, recovery, published, previous):
+    owner = os.environ.get('MACSEED_PUBLICATION_OWNER', '')
+    return dict(version=1, publication=token, target=target,
+                owner=owner if re.fullmatch('[a-f0-9]{32}', owner) else None,
+                parent=list(base.stamp(os.fstat(directory))[:6]),
+                workspace=list(base.stamp(os.fstat(recovery))[:6]),
+                published=list(base.stamp(published)),
+                predecessor=list(base.stamp(previous)) if previous is not None else None)
+
+
+CREATION_RECEIPT = b'com.macseed.publication'
+
+
+def seal_creation(workspace, record):
+    # A private directory attribute survives interruption and lets rmdir refuse
+    # every unexpected file. Never set an attribute on the user's target.
+    metadata = attributes(workspace)
+    if set(metadata) - {b'com.apple.provenance'}:
+        return False
+    record['workspace_origin'] = hashlib.sha256(metadata.get(b'com.apple.provenance', b'')).hexdigest()
+    data = json.dumps(record).encode()
+    lib = native()
+    lib.fsetxattr.argtypes = [C.c_int, C.c_char_p, C.c_void_p, C.c_size_t, C.c_uint, C.c_int]
+    if lib.fsetxattr(workspace, CREATION_RECEIPT, data, len(data), 0, 2):
+        return False
+    os.fsync(workspace)
+    return True
+
+
+def inspect_predecessor(home, target, token):
+    """Inspect one named publication without reading Shell contents or scanning HOME."""
+    if not re.fullmatch('[a-f0-9]{32}', token):
+        return 'invalid_publication'
+    try:
+        with parent(home, target, read_only=True) as (directory, name, check):
+            for phase in ('pending', 'predecessor'):
+                prefix = '.macseed-shell-' + phase + '-' + token
+                try:
+                    workspace = os.open(prefix, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                except FileNotFoundError:
+                    continue
+                try:
+                    info = os.fstat(workspace)
+                    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                        return 'foreign_publication'
+                    if phase == 'pending':
+                        return 'publication_incomplete'
+                    try:
+                        record = json.loads(base.read_file('publication.json', workspace, private=True, limit=4096))
+                    except FileNotFoundError:
+                        raw = attributes(workspace).get(CREATION_RECEIPT)
+                        if not raw or len(raw) > 4096:
+                            return 'publication_evidence_incomplete'
+                        record = json.loads(raw)
+                    if not isinstance(record, dict) or type(record.get('version')) is not int or record['version'] != 1:
+                        return 'publication_evidence_incomplete'
+                    if not isinstance(record.get('owner'), str) or not re.fullmatch('[a-f0-9]{32}', record['owner']):
+                        return 'publication_owner_unconfirmed'
+                    if (record.get('publication') != token or record.get('target') != target
+                            or record.get('workspace') != list(base.stamp(info)[:6])
+                            or record.get('parent') != list(base.stamp(os.fstat(directory))[:6])):
+                        return 'foreign_publication'
+                    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    check()
+                    if record.get('published') != list(base.stamp(current)):
+                        return 'publication_target_changed'
+                    if record.get('predecessor', True) is None:
+                        return 'creation_evidence_retained'
+                    original = os.stat('swap', dir_fd=workspace, follow_symlinks=False)
+                    if record.get('predecessor', [])[:9] != list(base.stamp(original)[:9]):
+                        return 'publication_target_changed'
+                    return 'original_retained'
+                finally:
+                    os.close(workspace)
+        return 'publication_missing'
+    except (OSError, ValueError, TypeError, RecursionError):
+        return 'publication_evidence_incomplete'
+
+
+def release_empty_creations(home, item_directory, owner):
+    """The collecting owner can retire only its verified, empty creation workspaces."""
+    retained = False
+    fd = os.open(item_directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 4096:
+                    return False
+                if not re.fullmatch(r'shell-create-[0-9a-f]{32}\.json', entry.name):
+                    continue
+                try:
+                    record = json.loads(base.read_file(entry.name, fd, private=True, limit=4096))
+                    if not isinstance(record, dict):
+                        raise base.Invalid('publication_uncertain')
+                    token = entry.name[13:-5]
+                    if (record.get('publication') != token or record.get('owner') != owner
+                            or record.get('predecessor', True) is not None):
+                        raise base.Invalid('publication_uncertain')
+                    target = record['target']
+                    with parent(home, target) as (directory, name, check):
+                        completed = '.macseed-shell-predecessor-' + token
+                        workspace = os.open(completed, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                        try:
+                            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                            expected = publication_receipt(directory, target, token, workspace, info, None)
+                            expected['owner'] = owner
+                            metadata = attributes(workspace)
+                            sealed = metadata.pop(CREATION_RECEIPT, b'')
+                            expected['workspace_origin'] = hashlib.sha256(metadata.pop(b'com.apple.provenance', b'')).hexdigest()
+                            if metadata or not sealed or len(sealed) > 4096 or json.loads(sealed) != expected:
+                                raise base.Invalid('publication_uncertain')
+                            require_empty_acl(workspace)
+                            with os.scandir(workspace) as contents, os.scandir(directory) as siblings:
+                                in_use = next(contents, None) is not None or any(i >= 4096 or
+                                    child.name.startswith('.macseed-shell-pending-') for i, child in enumerate(siblings))
+                            if record != expected or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or in_use:
+                                raise base.Invalid('publication_uncertain')
+                            check()
+                            if (base.stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) != tuple(expected['published']) or
+                                    not os.path.samestat(os.stat(completed, dir_fd=directory, follow_symlinks=False), os.fstat(workspace))):
+                                raise base.Invalid('publication_uncertain')
+                            os.rmdir(completed, dir_fd=directory)
+                            os.fsync(directory)
+                        finally:
+                            os.close(workspace)
+                except (KeyError, OSError, TypeError, ValueError, RecursionError):
+                    retained = True
+        return not retained
+    finally:
+        os.close(fd)
 
 
 def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.MAX_BYTES, prepare=None, verify=None, tracked=False, create_only=False, insertions=None, replace_original=None):
@@ -835,7 +971,29 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
                     raise base.Invalid('publication_uncertain')
             recheck(); os.fsync(recovery); os.fsync(directory)
             recovery_check()
+            receipt = publication_receipt(directory, path, token, recovery, published, old)
+            if old is not None:
+                # The displaced inode can be the only copy of user metadata.
+                # This private receipt describes the verified exchange, never disposal authority.
+                write_file(recovery, 'publication.json', json.dumps(receipt).encode())
+                os.fsync(recovery)
+            registered = old is None and receipt['owner'] is not None and seal_creation(recovery, receipt)
             rename(directory, pending, directory, completed, 4)
+            os.fsync(directory)
+            if registered:
+                # The active Bootstrap owns this private register. Without it,
+                # leave the creation evidence in place for manual inspection.
+                item_path = os.environ.get('MACSEED_ITEM_STATE_DIR')
+                if item_path:
+                    item_fd = os.open(item_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        item_info = os.fstat(item_fd)
+                        if item_info.st_uid != os.getuid() or stat.S_IMODE(item_info.st_mode) != 0o700:
+                            raise base.Invalid('unsafe_operation_state')
+                        write_file(item_fd, 'shell-create-' + token + '.json', json.dumps(receipt).encode())
+                        os.fsync(item_fd)
+                    finally:
+                        os.close(item_fd)
         except BaseException as exc:
             failure = base.PublicationUncertain('publication_uncertain')
             failure.phase = phase
@@ -887,3 +1045,10 @@ def publish(value, home, expected=None):
             raise base.PublicationUncertain('publication_uncertain') from exc
         raise
     return changed
+
+
+if __name__ == '__main__':
+    import sys
+    if len(sys.argv) != 4 or sys.argv[1] != '--inspect-predecessor':
+        sys.exit(2)
+    print(json.dumps(dict(reason=inspect_predecessor(str(Path.home()), sys.argv[2], sys.argv[3]))))

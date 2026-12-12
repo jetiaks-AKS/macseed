@@ -672,10 +672,34 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
         state.chmod(0o600)
         f.pack()
         plan = f.plan_result()
+        self.assertFalse(plan['readiness']['ready'])
+        self.assertIn('git_collection_unconfirmed', [row.get('recovery_reason') for row in plan['readiness']['conditions']])
         result, events = f.execute(plan['prepared_plan_id'])
         self.assertEqual(result.returncode, 2, events)
         self.assertEqual(events[-1]['data']['code'], 'privileged_lifecycle_unknown')
         self.assertFalse(events[-1]['data']['publication_started'])
+
+    def test_intervening_completed_owner_invalidates_recomputed_admission(self):
+        f = self.restore()
+        f.allow_application_bootstrap()
+        f.pack()
+        plan = f.plan_result()
+        module = f.project / 'modules/core/application-interface/core.py'
+        original = module.read_text()
+        boundary = '                    recovery_lease.__enter__()'
+        self.assertEqual(original.count(boundary), 1)
+        module.write_text(original.replace(boundary,
+            '                    with external_state.Lifecycle() as competing:\n'
+            '                        competing.finish(True)\n' + boundary))
+        for _ in range(2):  # Both an initially absent journal and an established owner.
+            result, events = f.execute(plan['prepared_plan_id'])
+            self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'stale_plan'))
+            self.assertFalse(events[-1]['data']['publication_started'])
+            self.assertFalse(any(row['type'] == 'phase_started' and row['data']['phase'] == 'publication' for row in events))
+            self.assertFalse((f.project / 'config/blueprint.conf').exists())
+            self.assertFalse((f.home / 'Projects').exists())
+        module.write_text(original)
+        self.assertEqual(f.execute(f.plan_result()['prepared_plan_id'])[0].returncode, 0)
 
     def test_external_admission_write_failure_prevents_mutation(self):
         f = self.restore()
@@ -690,6 +714,8 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
         result, events = f.execute(plan['prepared_plan_id'])
         self.assertEqual(result.returncode, 2, events)
         self.assertEqual(events[-1]['data']['code'], 'privileged_lifecycle_unknown')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertFalse((f.project / 'config/blueprint.conf').exists())
         self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse((f.home / 'Projects').exists())
         # The actual durable primitive must also deny launch on fsync failure.
@@ -700,6 +726,40 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
                 OwnedBootstrap(f.project, f.environment)
             launch.assert_not_called()
 
+    def test_traversal_marker_requires_original_regular_file(self):
+        from execution import OwnedBootstrap
+        (self.root / 'fixture-empty').touch()
+        entry = self.root / 'bootstrap.sh'
+        entry.write_text('#!/usr/bin/env python3\nimport os\nfrom pathlib import Path\n'
+                         'os.write(int(os.environ["MACSEED_EXECUTION_SIGNAL_FD"]), b"mutation_may_have_started\\n")\n'
+                         'Path(os.environ["MACSEED_ITEM_STATE_DIR"], "execution-complete").symlink_to(Path("fixture-empty").resolve())\n')
+        entry.chmod(0o700)
+        owned = OwnedBootstrap(self.root, dict(os.environ))
+        self.assertEqual(owned.wait(), 0)
+        self.assertTrue(owned.unknown_consequences)
+        self.assertTrue(external_state.pending())
+        self.assertFalse(owned.independent_work_completed)
+
+    def test_replaced_operation_item_directory_preserved(self):
+        from execution import OwnedBootstrap
+        script = self.root / 'bootstrap.sh'
+        script.write_text('#!/bin/sh\nexit 0\n')
+        script.chmod(0o700)
+        temp_factory = tempfile.TemporaryDirectory
+        with patch('execution.tempfile.TemporaryDirectory', side_effect=lambda prefix, dir:
+                   temp_factory(prefix=prefix, dir=self.root)):
+            child = OwnedBootstrap(self.root, dict(os.environ))
+        original = self.root / 'original-items'
+        visible = Path(child.item_state.name)
+        visible.rename(original)
+        visible.mkdir(mode=0o700)
+        (visible / 'keep').write_bytes(b'owner data')
+        self.assertEqual(child.wait(), 0)
+        self.assertTrue(child.unknown_consequences)
+        self.assertEqual((visible / 'keep').read_bytes(), b'owner data')
+        self.assertTrue((original / 'prepared-casks.json').is_file())
+        self.assertTrue(external_state.pending())
+
     def test_external_parent_crash_after_mutation_blocks_fresh_execute(self):
         f = self.restore()
         f.allow_application_bootstrap()
@@ -709,7 +769,10 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
         source = module.read_text()
         boundary = '    def _collect(self, confirmed=False):\n'
         self.assertEqual(source.count(boundary), 1)
-        module.write_text(source.replace(boundary, boundary + '        os._exit(17)\n'))
+        item_temp = "prefix='macseed-items-', dir='/private/tmp'"
+        self.assertEqual(source.count(item_temp), 1)
+        isolated = source.replace(item_temp, f"prefix='macseed-items-', dir={str(f.private_temp)!r}")
+        module.write_text(isolated.replace(boundary, boundary + '        os._exit(17)\n'))
         request = dict(protocol_version=1, operation_id='crash', operation='restore_execute',
                        parameters=dict(path=str(f.archive), disabled_groups=[], include_secure=False,
                                        expected_prepared_plan_id=plan['prepared_plan_id']))
@@ -733,6 +796,118 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
         self.assertEqual(events[-1]['data']['code'], 'privileged_lifecycle_unknown')
         self.assertFalse(events[-1]['data']['publication_started'])
         self.assertEqual(fence.read_bytes(), retained)
+
+    def test_collected_operation_fresh_preview_rebuild_check_and_noop(self):
+        f = self.restore()
+        f.allow_application_bootstrap()
+        f.pack()
+        plan = f.plan_result()
+        module = f.project / 'modules/core/application-interface/external_state.py'
+        source = module.read_text()
+        boundary = '            journal(None, receipt, self.directory_fd)'
+        self.assertEqual(source.count(boundary), 1)
+        module.write_text(source.replace(boundary, boundary + "\n            raise OSError('fixture interruption after collection')"))
+        result, events = f.execute(plan['prepared_plan_id'])
+        self.assertEqual((result.returncode, events[-1]['data']['code']), (2, 'privileged_lifecycle_unknown'))
+        module.write_text(source)
+        fence = external_state.directory(f.home) / 'active.json'
+        retained = fence.read_bytes()
+        self.assertEqual(json.loads(retained)['state'], 'collected')
+        fresh = f.plan_result()
+        self.assertEqual(fresh['readiness']['operation_recovery'], dict(eligible=True, reason='operation_collected'))
+        self.assertTrue(fresh['readiness']['ready'])
+        self.assertNotEqual(plan['prepared_plan_id'], fresh['prepared_plan_id'])
+        self.assertFalse(fresh['has_executable_changes'])
+        check = dict(protocol_version=1, operation_id='recovery-check', operation='environment_compare',
+                     parameters=dict(bundle_path=str(f.archive)))
+        def compare():
+            proc = subprocess.run(['bash', 'modules/core/application-interface/core.sh'], cwd=f.project,
+                env=f.environment, input=json.dumps(check).encode(), capture_output=True, timeout=30)
+            rows = [json.loads(line) for line in proc.stdout.splitlines()]
+            self.assertEqual((proc.returncode, rows[-1]['type']), (0, 'completed'), rows)
+            return rows[-2]['data']
+        compare()
+        self.assertEqual(fence.read_bytes(), retained)
+        result, events = f.execute(plan['prepared_plan_id'])
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_started'])
+        with patch.dict(os.environ, HOME=str(f.home)):
+            _, binding = external_state.inspect()
+            with self.assertRaises(external_state.ExternalStateUnavailable):
+                with external_state.Lifecycle(f.home):
+                    self.fail('missing explicit predecessor binding')
+            foreign = dict(json.loads(retained), target=[[0, 0]] * 3)
+            external_state.journal(external_state.directory(f.home), foreign)
+            self.assertEqual(external_state.inspect(), ('operation_owner_changed', None))
+            with self.assertRaises(external_state.ExternalStateUnavailable):
+                external_state.Lifecycle(f.home).reserve(binding)
+            self.assertEqual(json.loads(fence.read_bytes()), foreign)
+            external_state.journal(external_state.directory(f.home), json.loads(retained))
+            reserved = external_state.Lifecycle(f.home).reserve(binding)
+            try:
+                self.assertEqual(external_state.inspect(), ('operation_active', None))
+                with self.assertRaises(external_state.ExternalStateUnavailable):
+                    external_state.Lifecycle(f.home).reserve(binding)
+            finally:
+                reserved.__exit__(None, None, None)
+        self.assertEqual(fence.read_bytes(), retained)
+        core = f.project / 'modules/core/application-interface/core.py'
+        original = core.read_text()
+        publication = '                checkpoint()\n                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK,'
+        self.assertEqual(original.count(publication), 1)
+        core.write_text(original.replace(publication, '                raise Cancelled()\n' + publication))
+        result, events = f.execute(fresh['prepared_plan_id'])
+        self.assertEqual(result.returncode, 130, events)
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertEqual(fence.read_bytes(), retained)
+        core.write_text(original)
+        result, events = f.execute(fresh['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        complete = fence.read_bytes()
+        self.assertFalse(list(fence.parent.glob('recovery-*.json')))
+        self.assertTrue(external_state.completed(json.loads(complete)))
+        compare()
+        repeat = f.plan_result()
+        self.assertNotIn('operation_recovery', repeat['readiness'])
+        self.assertFalse(repeat['has_executable_changes'])
+        self.assertEqual(fence.read_bytes(), complete)
+
+    def test_recovery_archive_requires_this_creation_and_unchanged_metadata(self):
+        for case in ('historical', 'replaced', 'metadata', 'orphan', 'conflicting'):
+            home = self.root / case
+            home.mkdir(mode=0o700)
+            with self.subTest(case=case), patch.dict(os.environ, HOME=str(home)):
+                with external_state.Lifecycle(home) as origin:
+                    receipt = dict(origin.value, contract=2, state='collected', quiescence_confirmed=True, target=origin.target)
+                    external_state.journal(None, receipt, origin.directory_fd)
+                directory = external_state.directory(home)
+                archive = directory / ('recovery-' + receipt['owner'] + '.json')
+                binding = external_state.inspect()[1]
+                if case == 'conflicting':
+                    changed = dict(receipt, owner='f' * 32)
+                    external_state.journal(directory, changed, name=archive.name, exclusive=True)
+                    self.assertEqual(external_state.inspect(), ('operation_resource_changed', None))
+                    with self.assertRaises(external_state.ExternalStateUnavailable):
+                        external_state.Lifecycle(home).reserve(binding)
+                    self.assertEqual(json.loads(archive.read_bytes()), changed)
+                    continue
+                if case in ('historical', 'orphan'):
+                    external_state.journal(directory, receipt, name=archive.name, exclusive=True)
+                if case == 'orphan':
+                    (directory / 'active.json').unlink()
+                    (directory / 'lifecycle.lock').unlink()
+                    self.assertEqual(external_state.inspect(), ('operation_record_missing', None))
+                    with self.assertRaises(external_state.ExternalStateUnavailable), external_state.Lifecycle(home):
+                        self.fail('missing evidence admitted')
+                else:
+                    with external_state.Lifecycle(home).reserve(binding) as owner:
+                        if case == 'replaced':
+                            external_state.journal(directory, receipt, name=archive.name)
+                        if case == 'metadata':
+                            subprocess.run(['/usr/bin/xattr', '-w', 'org.example.fixture', 'unique', str(archive)], check=True)
+                        self.assertFalse(owner.finish(True, verified=True))
+                self.assertEqual(json.loads(archive.read_bytes()), receipt)
 
     def test_external_completion_ownership_and_read_only_routes(self):
         from execution import OwnedBootstrap

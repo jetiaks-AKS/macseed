@@ -24,7 +24,12 @@ if [[ "$kind" == cask ]]; then
     # Remember the qualified declaration, not a possibly evolved definition read
     # after installation. This is Macseed-owned evidence, never a Homebrew receipt.
     printf '%s\n' "$HOMEBREW_ADAPTER_METADATA" > "$MACSEED_ITEM_STATE_DIR/homebrew-applied-metadata.json" || exit 128
-    exec python3 -B modules/apps/adapters/homebrew_lifecycle.py "$operation" "$item" "$current" "$profile"
+    lifecycle_args=("$operation" "$item" "$current" "$profile")
+    if [[ "$profile" == unprivileged ]]; then
+        prefix="$(jq -er '.provenance.prefix' <<< "$HOMEBREW_ADAPTER_RESULT")" || exit 128
+        lifecycle_args+=("$prefix")
+    fi
+    exec python3 -B modules/apps/adapters/homebrew_lifecycle.py "${lifecycle_args[@]}"
 elif [[ "$kind" == formula && "$operation" == install ]]; then
     if ! homebrew_adapter_probe formula; then
         printf '%s\n' "$HOMEBREW_ADAPTER_CONTEXT" > "$MACSEED_ITEM_STATE_DIR/homebrew-precondition.json"

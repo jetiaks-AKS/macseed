@@ -238,11 +238,21 @@ class ItemExecutor:
         self.reason = None
         self.unquiescent = False
         self.inherited_fds = ()
+        self.before_launch = None
+        self.child_env = None
+        self.stopped_before_launch = False
+        self.collected = False
 
     def cancel(self, *_):
         self.cancelled = True
 
+    def stop_item(self, process, tree):
+        tree.stop()
+        process.wait(timeout=1)
+
     def run(self, command, capture=False):
+        self.stopped_before_launch = False
+        self.collected = False
         if self.cancelled:
             self.reason = 'cancelled'
             return CANCELLED, b''
@@ -251,16 +261,19 @@ class ItemExecutor:
         with tempfile.TemporaryFile() as output:
             from homebrew_stop import State, StopAccepted, KEY, STOPPED
             def launch(arguments):
+                if self.before_launch is not None:
+                    self.before_launch()
                 return subprocess.Popen(arguments, stdin=subprocess.DEVNULL,
                                         stdout=output if capture else subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL, start_new_session=True,
-                                        pass_fds=self.inherited_fds)
+                                        pass_fds=self.inherited_fds, env=self.child_env)
             try:
                 if os.environ.get(KEY) and command[:2] in (['brew', 'install'], ['brew', 'reinstall']):
                     process = State(os.environ[KEY]).launch(command, launch)
                 else:
                     process = launch(command)
             except StopAccepted:
+                self.stopped_before_launch = True
                 return STOPPED, b''
             except (OSError, ValueError):
                 self.reason = 'progress_observation_failed'
@@ -272,14 +285,14 @@ class ItemExecutor:
                 timer = StallTimer(time.monotonic(), self.interval)
                 while process.poll() is None:
                     if self.cancelled:
-                        self.reason = 'cancelled'; tree.stop(); process.wait(timeout=1)
+                        self.reason = 'cancelled'; self.stop_item(process, tree)
                         return CANCELLED, b''
                     progress = probe.sample(tree.scan())
                     if process.poll() is not None:
                         break
                     from homebrew_stop import stopped
                     if timer.observe(time.monotonic(), progress) and not stopped():
-                        self.reason = 'item_stalled_timeout'; tree.stop(); process.wait(timeout=1)
+                        self.reason = 'item_stalled_timeout'; self.stop_item(process, tree)
                         return STALLED, b''
                     time.sleep(self.poll)
                 status = process.wait(timeout=1)
@@ -306,5 +319,6 @@ class ItemExecutor:
                     self.unquiescent = True
                 try:
                     process.wait(timeout=1)
+                    self.collected = tree is not None and not self.unquiescent
                 except subprocess.TimeoutExpired:
                     self.unquiescent = True

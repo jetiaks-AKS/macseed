@@ -12,11 +12,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reporting import MAX_LINE, MAX_RECORDS, item
 import signal
+import stat
 import subprocess
 import tempfile
 import time
 from item_execution import ProcessTree, process_table
-from external_state import Lifecycle, ExternalStateUnavailable
+from external_state import Lifecycle, ExternalStateUnavailable, collected_cask, read_state, traversal_marker
 
 
 class ProcessObservationUnavailable(Exception):
@@ -24,7 +25,7 @@ class ProcessObservationUnavailable(Exception):
 
 
 class OwnedBootstrap:
-    def __init__(self, root, environment, secure_evidence=None, on_record=None, identities=None, mode="--bootstrap", skipped_casks=None, cask_plans=None, graceful_control=None, ssh_evidence=None):
+    def __init__(self, root, environment, secure_evidence=None, on_record=None, identities=None, mode="--bootstrap", skipped_casks=None, cask_plans=None, graceful_control=None, ssh_evidence=None, recovery_lease=None):
         if mode not in {"--bootstrap", "--application-compare"}:
             raise ValueError("unsupported owned mode")
         # Both execution and read-only Comparison must account for child workers.
@@ -55,6 +56,7 @@ class OwnedBootstrap:
         self.reporting_invalid = False
         self.item_state = tempfile.TemporaryDirectory(prefix='macseed-items-', dir='/private/tmp')
         os.chmod(self.item_state.name, 0o700)
+        self.item_state_identity = os.lstat(self.item_state.name)
         self.graceful = graceful_control
         self.owns_graceful = graceful_control is None
         if self.graceful is not None:
@@ -94,8 +96,14 @@ class OwnedBootstrap:
                 json.dump(cask_plans or {}, stream)
             if self.mutating:
                 from external_state import KEY
-                self.external_lifecycle = Lifecycle(environment.get('HOME')).__enter__()
+                if recovery_lease is None:
+                    self.external_lifecycle = Lifecycle(environment.get('HOME')).__enter__()
+                else:
+                    if not recovery_lease.owns_active():
+                        raise ExternalStateUnavailable()
+                    self.external_lifecycle = recovery_lease
                 child_env[KEY] = str(self.external_lifecycle.descriptor)
+                child_env['MACSEED_PUBLICATION_OWNER'] = self.external_lifecycle.value['owner']
                 descriptors += (self.external_lifecycle.descriptor,)
             self.process = subprocess.Popen(
                 ["./bootstrap.sh", mode], cwd=root, env=child_env,
@@ -113,7 +121,7 @@ class OwnedBootstrap:
                 except ProcessLookupError:
                     pass
                 self.process.wait(timeout=1)
-            self.item_state.cleanup()
+            self._clean_item_state()
             if receipt is not None:
                 receipt.close()
             os.close(read_fd)
@@ -134,6 +142,21 @@ class OwnedBootstrap:
         self.last_tree_scan = time.monotonic() - .5
         self.mutation_may_have_started = False
         self.verification = None
+
+    def _owns_item_state(self):
+        try:
+            current = os.lstat(self.item_state.name)
+        except OSError:
+            return False
+        return (os.path.samestat(current, self.item_state_identity) and
+                current.st_uid == os.getuid() and current.st_mode == stat.S_IFDIR | 0o700)
+
+    def _clean_item_state(self):
+        if self._owns_item_state():
+            self.item_state.cleanup()
+        else:
+            # TemporaryDirectory would otherwise delete the replacement on GC.
+            self.item_state._finalizer.detach()
 
     def _record(self, record):
         if getattr(self, "mode", None) == "--application-compare" and isinstance(record, dict) and record.get("kind") in {
@@ -292,23 +315,43 @@ class OwnedBootstrap:
             self.details["status"] = "invalid"
 
     def _collect(self, confirmed=False):
-        self.unknown_consequences = getattr(self, 'unknown_consequences', False) or Path(self.item_state.name, 'external-tool-active.json').exists()
-        self.external_lifecycle_cause = getattr(self, 'external_lifecycle_cause', None)
-        if self.unknown_consequences:
+        owned_items = self._owns_item_state()
+        independent_unknown = getattr(self, 'unknown_consequences', False) or not owned_items
+        marker_present = False
+        cause = None
+        traversal = False
+        if owned_items:
             try:
-                cause = json.loads(Path(self.item_state.name, 'external-tool-active.json').read_text()).get('cause')
-                if cause in {'item_stalled_timeout', 'progress_observation_failed', 'cancelled', 'item_install_failed',
-                             'vscode_inventory_deadline', 'vscode_install_deadline',
-                             'vscode_process_observation_failed', 'vscode_quiescence_unconfirmed',
-                             'vscode_lifecycle_state_failed', 'vscode_process_interrupted',
-                             'git_clone_deadline', 'git_clone_no_progress', 'git_clone_observation_failed',
-                             'git_clone_quiescence_unconfirmed', 'git_clone_state_failed',
-                             'workspace_preservation_unconfirmed', 'workspace_verification_failed',
-                             'external_observation_unquiescent'}:
-                    self.external_lifecycle_cause = cause
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
-        self.independent_work_completed = getattr(self, 'independent_work_completed', False) or Path(self.item_state.name, 'execution-complete').is_file()
+                items = os.open(self.item_state.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    if not os.path.samestat(os.fstat(items), self.item_state_identity):
+                        raise ValueError('item directory changed')
+                    try:
+                        cause = read_state(items, 'external-tool-active.json').get('cause')
+                        marker_present = True
+                    except FileNotFoundError:
+                        pass
+                    try:
+                        traversal_marker(items, 'execution-complete')
+                        traversal = True
+                    except FileNotFoundError:
+                        pass
+                finally:
+                    os.close(items)
+            except (OSError, ValueError):
+                independent_unknown = True
+        self.unknown_consequences = independent_unknown or marker_present
+        self.external_lifecycle_cause = getattr(self, 'external_lifecycle_cause', None)
+        if isinstance(cause, str) and cause in {'item_stalled_timeout', 'progress_observation_failed', 'cancelled', 'item_install_failed',
+                     'vscode_inventory_deadline', 'vscode_install_deadline',
+                     'vscode_process_observation_failed', 'vscode_quiescence_unconfirmed',
+                     'vscode_lifecycle_state_failed', 'vscode_process_interrupted',
+                     'git_clone_deadline', 'git_clone_no_progress', 'git_clone_observation_failed',
+                     'git_clone_quiescence_unconfirmed', 'git_clone_state_failed',
+                     'workspace_preservation_unconfirmed', 'workspace_verification_failed',
+                     'external_observation_unquiescent'}:
+            self.external_lifecycle_cause = cause
+        self.independent_work_completed = getattr(self, 'independent_work_completed', False) or traversal
         if getattr(self, 'graceful', None):
             if getattr(self, "owns_graceful", True):
                 self.graceful.close()
@@ -350,18 +393,42 @@ class OwnedBootstrap:
                     except ValueError:
                         pass
         if self.external_lifecycle is not None:
+            cask = None
+            report_complete = not self.reporting_invalid and self.details['status'] == 'complete'
+            if (confirmed and marker_present and not independent_unknown and report_complete
+                    and not (self.graceful and self.graceful.lost)):
+                try:
+                    cask = collected_cask(self.external_lifecycle.home, self.item_state.name, self.item_state_identity)
+                except (ValueError, OSError):
+                    pass  # The independent operation fence retains full uncertainty.
             confirmed = (confirmed and not self.unknown_consequences and
                          (not self.mutation_may_have_started or self.independent_work_completed or
                           (self.process.returncode == 132 and self.graceful and self.graceful.accepted)))
             try:
-                self.external_lifecycle.finish(bool(confirmed))
+                verified = (confirmed and self.independent_work_completed and report_complete
+                        and self.process.returncode == 0 and self.verification is not None
+                        and self.verification.get('status') == 'complete'
+                        and self.verification.get('verdict') == 'selected_requirements_verified')
+                if verified and self.external_lifecycle.owns_active():
+                    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shell'))
+                    import sources
+                    try:
+                        released = sources.release_empty_creations(str(self.external_lifecycle.home or Path.home()),
+                            self.item_state.name, self.external_lifecycle.value['owner'])
+                    except (OSError, ValueError):
+                        released = False
+                    if not released:
+                        self.predecessor_disposition = 'creation_evidence_retained'
+                if not self.external_lifecycle.finish(bool(confirmed), cask=cask, verified=verified,
+                                                      traversed=self.independent_work_completed and report_complete):
+                    self.predecessor_disposition = 'operation_receipt_retained'
             except (OSError, ValueError):
                 confirmed = False  # Failed collection cannot certify completion to this caller.
             finally:
                 self.external_lifecycle.__exit__(None, None, None)
                 self.external_lifecycle = None
             self.unknown_consequences |= not confirmed
-        self.item_state.cleanup()
+        self._clean_item_state()
 
     def _control_events(self):
         if self.graceful and self.on_record:
