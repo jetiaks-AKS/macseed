@@ -192,7 +192,77 @@ project directory and recovered its selected Git identity fragment. Native Git
 resolved the intended identity in the checkout. Replacement of a receipted
 directory, an unreceipted descendant and a changed management boundary were
 rejected. The remaining real SSH transport, installed-provider, mixed Native,
-platform and security gates retain their existing owners.
+platform and security gates retain their existing owners. All nine jobs passed at
+`1a359ec` in [CI #200, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48848774586/attempts/2), closing hosted qualification for Developer Environment Integration.
+
+### Stage 3C.1 ordinary-Cask resource reconciliation
+
+Disposable macOS fixtures interrupted the owning supervisor after durable preparation,
+launch intent and terminal collection. Read-only inspection distinguished each phase.
+Core Restore rejected a stale plan and preserved a retained file before publication.
+A fresh plan could proceed after the fixture owner resolved the resource. Independent
+operation uncertainty continued to block Execute. Tests also covered partial Caskroom
+registration, foreign replacement, a missing active record, a mismatched receipt
+and changed disk topology. A denied authorization retained the predecessor. A
+subsequent admitted operation took the lock under its own ID and preserved the
+predecessor record and terminal receipt.
+
+The install and reinstall watchdog cases checked termination of a separate process
+group and successful independent work after a confirmed stop. Focused Formula,
+VS Code and Git cases exercised their own admission fences. Disk inventory parsing
+used synthetic mounted-image records and a read-only observation of the local macOS
+disk interfaces. Actual DMG interruption, privileged installer quiescence, power
+loss and mixed Native recovery remain qualification gates. The canonical runner passed 28 distinct
+individual cases across six suites for this checkpoint.
+[Core resource contract](../core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary)
+
+### Stage 3C.2 recovery lifecycle
+
+Disposable production Restore cases interrupted an ordinary Cask after its
+terminal receipt and interrupted Bootstrap finalization after process collection.
+Retained content blocked publication. A fresh bound Preview and explicit
+Rebuild succeeded after reconciliation. Independent Check preserved the
+journal and a repeat Preview found no payload changes. An earlier crash without
+collection, a changed owner, overlapping admission and unselected Git or VS Code
+uncertainty kept their fences. Cancellation before recovered publication
+preserved the predecessor. Replacing the private operation directory preserved
+both directories and kept the operation fenced.
+
+Shell and Git share the file publisher. Focused cases distinguish verified,
+empty creation workspaces from displaced originals, changed targets, unknown
+metadata and incomplete Shell coverage. Native model and presentation checks
+cover the existing Rebuild and Needs Attention route and bounded log reasons.
+The canonical runner passed 23 distinct individual cases across nine suites.
+The supervised Native Restore topology subset passed with confirmed cleanup.
+Canonical lint and whitespace checks passed.
+Real mixed Native interruption, detached services, power loss, installed and
+packaged recovery remain open. CI #200 applies to Developer Environment
+Integration. Stage 3C hosted qualification is pending.
+
+### Consolidated Stage 3C engineering audit
+
+The audit reviewed the unpublished recovery changes on `1a359ec`, including
+the private journals, process collectors, both Cask lifecycles, Shell/Git file
+publication and Native admission and log consumers. Focused corrections covered
+these material findings.
+
+| Changed contract | Cases synchronized and exercised |
+| --- | --- |
+| Ordinary Execute previously published before taking the external lock. Restore now owns a durable admission before Bundle publication and Secure Import, checks the completed owner observed during recomputation, and hands the same admission to Bootstrap. | External process reliability, Restore Prepare and Graceful Stop cover admission write failure, an intervening owner, cancellation, stale plans, Check and repeat no-op. |
+| A borrowed traversal marker or conflicting archive could appear eligible. A byte-identical historical or replaced receipt could be deleted. | External process reliability and Homebrew capabilities cover invalid traversal files, missing journals, changed owners, concurrent replacements, metadata changes and preservation of historical copies. |
+| Native exit 132 could retire privileged evidence. Normal Cask collection could remove an empty workspace carrying additional metadata. | Homebrew capability, Graceful Stop, Formula and Restore cases cover a pre-launch Stop, native failure, surviving descendants, changed resource metadata and a successful reconciled Rebuild. |
+| A deny-only ACL could pass the Shell/Git workspace disposal check. | Environment Comparison and Git Restore exercise preserved ACLs, changed targets, displaced originals, unrelated content and repeat no-op. |
+| First admission could invalidate an authenticated comparison solely by initializing Library. A recovery-only Rebuild could also reject an all-matching secure selection. | Secure Restore covers selected directory and key freshness, consent, first use, all-match recovery, interrupted publication and blocked retry. Each interruption fixture now begins with its own clean HOME. |
+
+The canonical runner passed 39 distinct individual cases across nine suites
+on this working tree, including the corrected Secure Restore fixtures. Canonical
+lint, Bash syntax and diff whitespace checks passed. Previously qualified disk
+inventory parsing, selected-domain protections and the supervised Native Restore
+topology case remain applicable within their
+recorded scopes. The audit added no Native controls or diagnostic fields.
+Real mounted-DMG interruption, unobserved detached or privileged services, power
+loss, packaged recovery and independent professional security review remain open.
+The separate Logging & Diagnostics Audit follows publication and hosted qualification.
 
 ## Reports
 

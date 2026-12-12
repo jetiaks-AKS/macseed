@@ -271,8 +271,9 @@ remains open; signing/notarization and clean-Mac proof belong to
 [Stage 17](DISTRIBUTION.md).
 
 Follow [Roadmap's current execution order](../ROADMAP.md#current-practical-execution-order)
-for the remaining qualification gates. Existing journals, Stop and fences stay
-implemented; blocked retry is not recovery. Do not expand feature breadth or
+for the remaining qualification gates. Stage 3C implements receipt-bound recovery
+through fresh Preview and explicit Rebuild. The mandatory cross-domain Logging
+& Diagnostics Audit follows Stage 3C publication and hosted qualification. Do not expand feature breadth or
 repeat accepted gates without a specific remaining evidence need.
 
 ### Checkpoint 7 — Stage 17, Early Access and Macseed 1.0
@@ -435,7 +436,8 @@ evidence and successful remote authentication. Workspace isolates standard insta
 fragments during clone. Direct SSH readiness uses the selected route, including
 qualified live Include data. Delegated jump transport remains outside execution.
 Shell dependencies continue to use selected packages and independently verified
-local prerequisites. Final Qualification owns the real transport and mixed Native gates.
+local prerequisites. CI #200, attempt 2, closed hosted integration qualification.
+Final Qualification owns the real transport and mixed Native gates.
 
 ## 7. Next action
 

@@ -231,7 +231,7 @@ These retain their established names without adding stage numbers.
 | Milestone | Status | Qualification boundary |
 |---|---|---|
 | Native UI Alignment / Visual Unification | Completed | Visually accepted 2026-11-02; [historical scope and subsequent baselines](#product-direction-native-ui-alignment-and-later-ci-baselines) |
-| Restore Cancellation Safety | Implemented — Qualification Open | Operation-wide checkpoint Graceful Stop and separate Force Stop, automated tests and controlled real-Mac checks; Stage 3C and broader installer quiescence remain open |
+| Restore Cancellation Safety | Implemented — Qualification Open | Operation-wide checkpoint Graceful Stop and separate Force Stop, automated tests and controlled real-Mac checks; real interruption and broader installer quiescence remain open |
 | Homebrew Setup | Implemented — Qualification Open | Real standard Installer handoff and installation qualification remain open separately from Cask Restore |
 | Settings Tools & Dependencies | Implemented — Qualification Open | Existing Homebrew controls moved out of General; read-only diagnostics reuse the bundled age validator; General and Operation Logs retain behavior. Native visual acceptance is pending |
 | Unified UI Scenario Catalog | Planned / Deferred | Existing Debug fixtures retained; optional Lite tooling after functional priorities |
@@ -264,15 +264,16 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    [Git completion scope](docs/PRODUCT-DIRECTION.md#git-configuration-completion)
 4. **Developer Environment Integration.** Core binds direct SSH clone readiness to the effective endpoint.
    Workspace admits qualified identity fragments and isolates installed LFS filters.
+   [Hosted CI #200, attempt 2](https://github.com/jetiaks-AKS/macseed/actions/runs/48848774586/attempts/2) passed all nine jobs at `1a359ec`, closing Developer Environment Integration hosted qualification.
    [Transport boundaries](docs/toolkit/CONFIGURATION.md#ssh-dependencies-of-planned-clones)
    and the real transport and Native E2E gates remain explicit.
-5. **Stage 3C Recovery.** Extend
-   existing durable lifecycle/admission journals and Stop/fences with operation-owned
-   reconciliation for ordinary Cask/DMG resources and uncertain process outcomes.
-   Allow fresh preparation/execution only after authoritative reconciliation under
-   the [Core contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
-   Unknown/foreign evidence stays blocked: no automatic journal clearing, unrelated
-   volume detachment, user-data deletion or whole-Mac rollback.
+5. **Stage 3C Recovery.** Stage 3C.1 implements ordinary-Cask workspace and DMG
+   resource reconciliation under the [Core contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
+   Stage 3C.2 implements receipt-bound fresh Preview/Rebuild and predecessor disposition.
+   The consolidated engineering audit and focused corrections are local. Publication,
+   hosted qualification and real interruption gates remain open. After publication
+   and hosted qualification, complete the mandatory Logging & Diagnostics Audit across every supported domain.
+   Assess diagnostic usefulness, privacy, completeness and performance.
 6. **Remaining Stage 16 functional completion.** Close outstanding implementation
    gaps in existing supported capabilities, including remaining 16I/16K work, without
    reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve

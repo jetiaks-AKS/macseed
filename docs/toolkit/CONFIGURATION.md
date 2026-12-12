@@ -1401,10 +1401,24 @@ by inspecting the displaced predecessor. Both versions remain in an owned privat
 `.macseed-shell-pending-*` directory on uncertainty; no rollback or deletion follows.
 After a successful exchange and displaced-file verification, Core renames the
 pending directory to `.macseed-shell-predecessor-*` beside the target. It retains
-the original inode and observed copy. The directory token identifies the publication
-but carries no operation receipt or release decision. [Stage 3C](../../TODO.md#cancellation-recovery-and-runtime-reliability)
-owns the outstanding lifecycle work. Pending evidence
-blocks fresh writes until separately reconciled. Multi-file work is not transactional:
+the original inode and observed copy. A private `publication.json` binds a
+verified exchange to its publication ID, relative target, parent, original and
+published inode metadata. Supervised Rebuild also records its operation owner.
+These originals can hold unique user data or metadata and stay available for
+recovery. Historical predecessors without an owner receipt remain untouched.
+
+For a new file, the workspace has no displaced original. A private directory
+attribute and the collecting operation's register bind the empty workspace to
+the published target. Only that owner, after successful execution, complete
+reporting and full selected Verification, can release it. Core rechecks target
+and workspace identities, permissions, directory attributes, absence of any
+extended ACL and pending siblings.
+A changed target, incomplete verification, additional file or foreign attribute
+preserves the workspace. There is no age-based expiry or HOME-wide cleanup.
+For read-only inspection of a single retained publication, run
+`python3 -B modules/shell/sources.py --inspect-predecessor <HOME-relative-target> <publication-id>`.
+The result contains a fixed reason code. Pending evidence blocks fresh writes
+until separately reconciled. Multi-file work is not transactional:
 a later failure retains completed changes and reports mutation/Verification honestly.
 No operation modifies real developer dotfiles during fixture validation.
 

@@ -36,7 +36,7 @@ when available, without double counting or changing execution/Result accounting.
 Other qualified requirement identities remain independent in the same hierarchy.
 Rebuild Preview retains ordinary visibility and authoritative plan gates.
 Continuing Homebrew, remaining 16I/16K,
-Stage 3C recovery and Stage 17 distribution qualification remain open. Existing
+real interruption recovery and Stage 17 distribution qualification remain open. Existing
 durable journals, Stop and safety fences remain implemented. Unified UI Scenario
 Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings have
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
@@ -56,7 +56,11 @@ outside recovery. Operator Native Capture and read-only Check are accepted. Host
 the remaining functional checkpoints. Mixed Native SSH recovery is deferred to
 comprehensive Final Qualification before Alpha / Early Access.
 Git Configuration Completion and bundled age v1.4.0 passed all nine jobs in CI #198
-on attempt 2 at `b0850d7`. Developer Environment Integration precedes Stage 3C Recovery. Obtain the product owner's decision before deferring an approved
+on attempt 2 at `b0850d7`. Developer Environment Integration passed all nine hosted
+jobs in CI #200, attempt 2, at `1a359ec`. Stage 3C.1 covers ordinary-Cask
+resources. Stage 3C.2 implements evidence-bound fresh Rebuild and predecessor
+disposition. The mandatory cross-domain Logging & Diagnostics Audit follows Stage 3C publication and hosted qualification.
+Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
 [execution order](ROADMAP.md#current-practical-execution-order), one checkpoint

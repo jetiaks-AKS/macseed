@@ -773,7 +773,7 @@ stale plans. Source relationships and unsaved dependencies never add logical
 requirements or counters; explicitly saved v4/v5 files retain their version-specific
 identities described above. Existing-file additions use the existing `set_setting`
 action, approved execution and predecessor-preserving publication. Pending publication
-evidence blocks fresh mutation; this does not implement Stage 3C reconciliation.
+evidence blocks fresh mutation; ordinary-Cask resource reconciliation is described below.
 
 ### SSH Host presentation evidence
 
@@ -861,6 +861,11 @@ that still exceeds it fails before launch, never truncates or widens selection.
 Executable decisions carry a 64-hex digest of the relevant
 owned target metadata and bytes, observed before and after strict comparison;
 conflict carries null because a safe executable target observation is unavailable.
+HOME contributes its directory identity, owner, group, permissions and flags.
+Core checks ancestor safety and ACLs during each observation. Creating the private
+lifecycle directory can change HOME timestamps between comparison and Execute.
+Selected destination directories and key files keep their full metadata and
+byte checks. This includes HOME when explicitly selected as a destination.
 No names, key counts, paths or key bytes leave the worker. Phase is `secure_compare`.
 Only `bundle_unlock` is permitted: zero SSH-key unlock or import-confirmation
 challenges. Preview verifies authenticated decryption, manifest hashes, names,
@@ -1084,7 +1089,7 @@ never cleared by failed operations, later observation or Verification.
 This closes D1's detected-uncertainty and durable re-entry gap. ProcessTree still
 cannot prove absence of children that detached before observation or of external
 service activity outside its tracked identities/session. Real native/watchdog
-qualification and ordinary-Cask recovery remain separate open gates.
+qualification remains open. Ordinary-Cask resource admission is described in Stage 3C.1 below.
 
 ### External tool adapter results
 
@@ -1319,13 +1324,15 @@ scans. The private child admits only these read commands; ordinary CLI and other
 application reads retain their existing routes. Warning/error classification and
 the existing candidate-file validation/publication remain production-owned.
 
-Before launching a mutating OwnedBootstrap, its parent takes the private
-`ExternalProcesses/lifecycle.lock` and publishes an owner-bound `active.json`
-with file and directory fsync. Failed admission prevents the subprocess launch;
-a parent crash before collection leaves `active` blocking fresh Execute. The
-child's readiness may recognize its own admission only through the inherited,
-inode-checked lock descriptor and matching owner token. Another Execute cannot
-adopt it. Bundle publication and Secure Migration retain their separate contracts.
+Restore Execute takes the exclusive private `ExternalProcesses/lifecycle.lock`
+and durably writes the new owner's `active.json` before Bundle publication or
+Secure Import. It holds that admission through Bootstrap collection. An intervening
+completed owner invalidates the current recomputation before publication. Ordinary
+no-op operations keep stable public plan IDs. Bootstrap rechecks the same lock
+and record before launching. It passes the matching descriptor and owner token
+to its supervised children. A hard crash during the handoff keeps the active
+record blocking. Bundle publication and Secure Migration keep their independent
+integrity, consent and recovery checks.
 
 Collection may finalize only the same owner's active record, after normal root
 exit, observed tree quiescence and no uncertainty marker. A mutation must also
@@ -1344,8 +1351,10 @@ handled result remains `cancelled` / `130`.
 Preview/Prepare, Comparison and secure verify-only create
 no such journal or lock. Disposable fault injection covers admission write failure,
 parent exit after mutation before collection, blocked retry, owner protection and
-normal completion/re-entry; it is not real-Mac or power-loss qualification. There
-is no recovery, journal-clear or bypass operation.
+normal completion and fresh re-entry. A secure import failure after possible
+target mutation retains operation uncertainty even if the importer preserved
+or removed its own output. Further execution requires authoritative evidence.
+The Stage 3C.2 route below handles qualified collection receipts.
 
 Limitations: ProcessTree covers observed descendants and private-session members,
 not a child that escapes before observation, arbitrary external services or concurrent
@@ -1354,23 +1363,109 @@ The 24-hour aggregate bound is not per-command lifecycle qualification for exist
 checkout, preferences or other local mutations. Blocking filesystem/kernel calls,
 including an uninterruptible fsync, are outside a Python subprocess deadline.
 Real network/large-repository budgets, SSH transport, native Stop timing and detached
-workers remain qualification work. Reconciliation requires the implementation below.
+workers remain qualification work. The ordinary-Cask resource contract follows.
 Focused CI entry:
 `scripts/test-external-process-reliability.py`; all mutations use disposable fixtures.
 
 ### Stage 3C reconciliation boundary
 
-Durable Homebrew, VS Code, Git clone and operation-wide admission journals, Stop
-checkpoints, process budgets and uncertainty fences are implemented. Their accepted
-blocking behavior does not establish recovery. Stage 3C still needs bounded
-operation-owned resource evidence, ordinary-Cask/DMG reconciliation and a supported
-authority-aware route from unknown consequences to safe fresh preparation/execution.
-Reuse those lifecycle conventions; do not replace the existing journals or fences.
-Verification, another Preview or observed process termination alone cannot clear
-uncertainty. Insufficient or foreign evidence must remain blocked, with no automatic
-journal clearing, unrelated-volume detach, user-data deletion or rollback. Implement
-this reconciliation before qualifying full SIGTERM recovery and successful re-entry
-from retained unknown state; qualification of existing Stop/fence behavior remains separate.
+Stage 3C.1 covers the resource fence of an ordinary, unprivileged Cask install or
+reinstall. Under the existing private Homebrew lock, Core creates an exclusive
+0700 workspace for `HOMEBREW_TEMP`. Its v2 journal binds the owner, operation,
+Cask token, accepted qualification, workspace device/inode and a pre-launch
+digest of disk identifiers, mount points, volume identities and image attachments.
+Core also fingerprints the admitted prefix's Caskroom slot for this token. It
+opens directory components without following links and records a digest of up to
+256 immediate entry identities and metadata. It never reads their contents. Homebrew remains responsible
+for mounting and unmounting images. Core only observes `diskutil list -plist`
+and `hdiutil info -plist`. Image paths, mount names, device lists, process
+arguments and user files are excluded from diagnostics.
+
+The owning supervisor journals launch intent before spawning Homebrew. After
+collecting the child and confirming its observed process tree is quiescent, it
+can publish a terminal receipt bound to that exact record. A read-only
+`homebrew_lifecycle.py --inspect-cask-resources` returns a state and a bounded
+reason. For a v2 predecessor, Prepare exposes these same two fields in
+`readiness.cask_resource_reconciliation` and binds the private predecessor digest
+to the prepared plan. Execute recomputes it and checks again before publication.
+Fresh Homebrew execution takes the existing exclusive
+lock and repeats the assessment before replacing a reconciled predecessor.
+
+| Observation | Resource decision |
+| --- | --- |
+| Lock held | Active. Another operation cannot adopt it. |
+| Prepared, launch never started, original empty workspace and disk inventory | Incomplete, safe for fresh preparation. |
+| Bound terminal receipt, unchanged terminal Caskroom slot, original empty workspace, baseline disk inventory | Completed on native success. A confirmed failure permits fresh qualification only if the slot also matches its pre-launch state. |
+| Partial Caskroom changes after failure or a registration change since collection | Incomplete or foreign. Keep the fence and preserve target files. |
+| Image mounted under the owned workspace, or retained workspace contents | Incomplete and blocked. Preserve the contents and attachment. |
+| Replaced workspace, lock owner or mismatched terminal receipt | Foreign or inconsistent evidence blocks admission. |
+| Missing process receipt after launch, missing active record with unarchived resource evidence, unreadable evidence, unattributed disk change or historical uncertainty | Unknown and blocked. |
+
+Fresh admission preserves an interrupted predecessor's exact record and receipts.
+A live owner can retire its own marker and empty workspace at normal collection.
+During a watchdog stop, the outer supervisor first signals its exact Cask bridge
+and allows bounded time for the inner supervisor to collect the native process
+tree. The outer supervisor still checks its own tree and escalates if necessary.
+Resource completion is separate from application installation, payload Verification
+and whole-operation completion. Cask evidence cannot release the independent
+operation-wide, privileged installer, Formula, VS Code or Git fence. Historical
+confirmed lifecycle outcomes retain their existing meaning. Historical uncertainty
+without resource evidence stays blocked. The resource gate grants no authority
+to delete user files, detach an image, clear another journal or roll back an install.
+A crash before v2 admission, during normal retirement, or before the terminal
+receipt can leave insufficient evidence; fresh mutation then remains blocked.
+
+#### Stage 3C.2 operation recovery and disposition
+
+After collecting Bootstrap and accounting for its observed descendants, the
+owning supervisor can publish a v2 collection receipt. It binds the operation
+owner to the target HOME, journal directory and lock identities. A clean domain
+traversal and complete reporting can leave this receipt if finalization is
+interrupted. If a single ordinary Cask is outstanding, the supervisor also
+requires the original private item directory, its own marker, the traversal
+boundary preceding Verification and the matching Cask resource journal. It
+records that journal's digest. A lost Stop channel, uncertain outer process tree, or contradictory evidence keeps
+the independent fence. The operation's original outcome remains unchanged.
+
+Use **Refresh Preview** to inspect and **Rebuild** to authorize a fresh attempt.
+Core adds optional `readiness.operation_recovery` with `reason` and `eligible`.
+A bounded `recovery_reason` explains blocked conditions in Needs Attention and
+View Log. For support, `external_state.py --inspect-recovery` reads the same
+operation evidence. Inspection and Check only read the durable evidence. An
+eligible receipt contributes a private digest to the plan, even when selected
+payloads already match. Execute rechecks the digest, all independent domain
+gates, selection and consent, then reserves the predecessor under its exclusive
+lock before publication. Cancelling before admission leaves the receipt intact.
+The admission step archives the predecessor and establishes the successor
+before publication. Bootstrap rechecks the successor. A conflicting archive
+blocks both inspection eligibility and execution.
+
+When a Cask receipt is linked, both process collection and current resource
+reconciliation must pass. Under the Homebrew lock, Core preserves the journal
+and launch/terminal evidence. It may retire the confirmed empty workspace when
+its flags, extended attributes and ACL contain no additional metadata. A normal
+Cask owner can release its original empty workspace with the same OS provenance
+it observed at creation. Unknown or changed metadata stays in place. A native privileged exit of 132 requires an independently recorded
+pre-launch Stop to qualify as cancellation. Native success requires collection
+and unchanged owner evidence. A subsequent verified operation may release
+only the exact temporary receipt it created. Historical copies, replacements
+and copies with changed metadata remain available for review. An interrupted
+handoff can require manual review.
+A missing collection receipt, active lock, foreign target, unqualified
+installer, partial clone or pending VS Code operation continues to block fresh
+mutation. Global Verification and independent Check report conformity separately.
+
+The [Shell publication contract](../toolkit/CONFIGURATION.md#source-aware-aliases-capability-2)
+describes target and predecessor evidence. Only a normally collected, successful
+Rebuild with complete reporting and verified selected requirements may dispose
+of its own empty creation workspaces. Original user files and historical or
+uncertain backups stay in place. Recovery evidence lives outside Operation Logs.
+The locks serialize participating operations. These checks cover changes
+observed through final revalidation. They do not provide isolation from another
+program running as the same user that rewrites private state between filesystem
+calls.
+Real installer and detached-service quiescence, interrupted mounted DMGs,
+power loss and packaged recovery remain Final Qualification gates.
 
 ### Bounded VS Code CLI execution
 
@@ -1430,8 +1525,8 @@ fresh Restore before publication even with Applications unselected. Existing V1
 result; the legacy code name does not imply that VS Code ran privileged.
 Verification and another Preview cannot clear the journal. No automatic retry,
 rollback or journal reconciliation is introduced.
-Prepare's per-domain readiness report can be empty when Applications are disabled;
-the mandatory live Execute gate still rejects that plan before publication.
+Prepare also checks the persistent domain fence when Applications are disabled.
+The live Execute gate rechecks it before publication.
 
 Independent continuation remains limited to a normally exited `network_reset`
 failure, confirmed observed quiescence, successful diagnostics and a fresh

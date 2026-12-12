@@ -216,23 +216,15 @@ Operation-wide checkpoint Graceful Stop, durable lifecycle/admission journals,
 process budgets and safety fences are implemented. Graceful Stop has controlled
 real-Mac acceptance; [Desktop](docs/DESKTOP.md#restore-cancellation-safety) records its
 scope. The [Stage 3C contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary)
-separates these foundations from missing reconciliation. Diagnostic records and
+defines eligible collection receipts and the evidence required for fresh admission. Diagnostic records and
 blocked retry do not establish recovery or installer quiescence.
 
 D1–D4/R5 implementation and automated integration are accepted. The real lifecycle,
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
-- [ ] **Stage 3C:** define how a completed Shell predecessor is linked to its operation
-  and target, who can release it, and how to verify pending operations and rollback
-  dependencies before disposition. Preserve originals, metadata and uncertain outcomes.
-- [ ] **Stage 3C:** extend the existing durable lifecycle/admission journals with
-  ordinary-Cask operation-owned resource evidence, reconciliation and safe re-entry,
-  including DMG ownership, under the [shared reconciliation contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
-  Do not delete user data or detach unrelated volumes.
-- [ ] Define, implement and qualify the user route after unknown consequences under
-  that [Stage 3C contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary): inspect retained
-  evidence, reconcile only with sufficient authority, then allow fresh preparation
-  and explicit execution when safe. No automatic journal clearing or whole-Mac rollback.
+- [ ] **After Stage 3C publication and hosted qualification:** complete the mandatory Logging & Diagnostics Audit.
+  Check diagnostic usefulness, privacy, completeness and performance across every
+  supported domain, including incomplete and uncertain recovery.
 - [ ] Qualify native installer Stop timing and detached/privileged process
   quiescence; controlled real-Mac Stop cases and the historical Firefox smoke
   test do not prove universal safety.

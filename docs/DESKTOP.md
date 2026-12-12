@@ -1247,14 +1247,15 @@ Homebrew confirmation explains its separate masked administrator prompt.
 Item-local unsupported casks/no-action conflicts remain visible while independent
 executable work can proceed; global prerequisites still block Rebuild. Unsupported
 is not promised to become executable after recheck. An all-unsupported or zero-change
-plan has no executable Rebuild. Privileged uncertainty blocks Homebrew re-entry even
+plan enables Rebuild only with a qualified operation recovery receipt and satisfied
+operation prerequisites. Privileged uncertainty blocks Homebrew re-entry even
 if payload checks succeed. No force overwrite, reset, cleanup or removal is offered.
 Unknown reasons get neutral guidance and their code in Operation Logs.
 
 ### Rebuild and Result navigation
 
-Rebuild requires a ready, current prepared plan with executable changes and unchanged
-selection. Native confirmation sends the exact ID/selection; it never silently
+Rebuild requires a ready, current prepared plan, unchanged selection and either
+executable work or a qualified recovery receipt. Native confirmation sends the exact ID/selection; it never silently
 prepares again. Core revalidates before mutation. A later network/account/tool
 failure remains possible. **Restore Plan Is Outdated** directs `stale_plan` to
 Refresh Preview; “no changes” is shown only with explicit no-mutation evidence.
@@ -1595,7 +1596,7 @@ Rebuild confirmation and separate Scripts consent retain their established behav
 Desktop binds the validated v2 Bundle inventory to the recovery capability of
 the active Core. Selection and Preview show the saved startup context and
 destination. Prepared item-local skips retain their own Result and Check outcomes.
-A fresh Preview with no executable changes leaves Rebuild unavailable.
+After recovery is complete, a fresh Preview with no executable changes leaves Rebuild unavailable.
 The [controlled mixed real-Mac workflow](qualification/SHELL-VARIABLES-PATH-2026-11-20.md#controlled-real-mac-acceptance) passed. Progress uses one flat Shell row for a mixed selection and the selected category name for a single qualified category. **Plugins & Themes** is conditional
 on useful Core support and relevant items. Empty future categories are hidden.
 Historical whole-file snapshots retain **Shell → Shell Settings → Saved Zsh file**, their
@@ -1969,7 +1970,7 @@ remains Cancelled. No result promises rollback or whole-Mac identity.
 
 Qualification is bounded by selected scope and observed evidence. Accepted Capture,
 Restore/Result, Bundle Status/handoff, shared UI and Operation Logs do not close
-remaining 16I/16K, Stage 3C recovery or packaged clean-Mac gates. Completed
+remaining 16I/16K, real interruption or packaged clean-Mac gates. Completed
 [Stage 16H identity acceptance](#secure-interactions) has its own bounded evidence.
 
 | Retained evidence | What it establishes / does not establish |
@@ -2050,10 +2051,14 @@ rollback, Resume, automatic installer kill/DMG cleanup or global quiescence.
 Graceful waiting has no guaranteed bound for an unresponsive installer. Automated
 checkpoint/launch-race fixtures and controlled real-Mac Early Cancelled / Partial
 Stopped cases passed, but do not qualify every installer timing or interruption.
-Existing durable lifecycle/admission journals and uncertainty fences remain implemented;
-[Stage 3C reconciliation](core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary),
-operation-owned DMG evidence and safe re-entry remain open. Diagnostic logs confer
-no recovery authority; manual App Store
+After an interrupted Rebuild, **View Log** retains the bounded reason and
+**Refresh Preview** asks Core to inspect the retained evidence. Needs Attention
+explains a held lock, a remaining resource, changed ownership or missing proof.
+When Core confirms eligibility, the existing **Rebuild** action and confirmation
+authorize a fresh operation, including when all selected payloads already match.
+Check and Clear Logs preserve the recovery evidence.
+[Core recovery contract](core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
+Manual App Store
 installation is outside Core's cancellation boundary. Never detach unrelated volumes
 or delete user data to recover.
 
@@ -2505,8 +2510,7 @@ IDs and completion table; they are identifiers, not a new execution order. Suppo
 destinations, independent selection and Git dependencies are implemented; joint E2E
 qualification remains open. Unified Developer UI is visually accepted. Secure Check
 is implemented with the saved-state boundary above; its current local validation
-does not establish hosted CI or real-Mac acceptance. Remaining 16I/16K cases and
-Stage 3C recovery stay open.
+does not establish hosted CI or real-Mac acceptance. Remaining 16I/16K cases and real-Mac recovery qualification stay open.
 Accepted UI/controlled Stop checks do not establish universal native lifecycle safety.
 
 The repository Core/external Python runtime is not an installed-app distribution.
