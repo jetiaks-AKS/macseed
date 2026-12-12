@@ -1680,7 +1680,7 @@ struct RestoreResultFindings {
             case "cask_execution_requirements_unsupported": message = "This application's installation requirements are not supported."
             case "item_stalled_timeout": message = "Download stalled. Check your network or VPN and try again."
             case "dependency_failed", "dependency_observation_failed": message = "A required dependency could not be completed or inspected."
-            case "privileged_lifecycle_unknown": message = "Privileged work may continue. Inspect Homebrew before another Rebuild."
+            case "privileged_lifecycle_unknown": message = "Review the interrupted operation in View Log, then refresh Preview to inspect recovery evidence."
             default: message = outcome == "failure" ? "This selected work could not be completed." : "This selected work needs attention."
             }
             issue(domain, item, reason, message, action: row["action"]?.string ?? "")

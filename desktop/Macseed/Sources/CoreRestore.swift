@@ -220,7 +220,8 @@ struct CoreRestorePreparation: Decodable {
     var secureDestinationScope: SecureDestinationScope? = nil
     var secureComparedReady: Bool { secureExecutable && secureComparison.map { [.allMatch, .importRequired].contains($0.decision) } == true }
     var hasComparedExecutableChanges: Bool {
-        includeSecure ? (secureComparison?.decision == .importRequired || plan.contains { !$0.isSecureImport && $0.disposition == "planned" }) : hasExecutableChanges
+        if readiness.operationRecovery?.eligible == true && readiness.operationRecovery?.reason == "operation_collected" { return true }
+        return includeSecure ? (secureComparison?.decision == .importRequired || plan.contains { !$0.isSecureImport && $0.disposition == "planned" }) : hasExecutableChanges
     }
     static let secureDomain = "secure-ssh-identities"
     static let secureItem = "encrypted_identity_set"
@@ -412,12 +413,17 @@ struct CoreRestorePreparation: Decodable {
         }
         enum CodingKeys: String, CodingKey { case headKind = "head_kind", installerPreparationID = "installer_preparation_id", diagnostic, domain, itemID = "item_id", action, disposition, reason, displayName = "display_name", selectionItemID = "selection_item_id", authorizationRequired = "authorization_required" }
     }
+    struct OperationRecovery: Decodable {
+        let eligible: Bool
+        let reason: String
+    }
     struct Readiness: Decodable {
         let ready: Bool
         let readyScope: String
         let conditions: [Condition]
         let reentry: String
-        enum CodingKeys: String, CodingKey { case ready, readyScope = "ready_scope", conditions, reentry }
+        var operationRecovery: OperationRecovery? = nil
+        enum CodingKeys: String, CodingKey { case operationRecovery = "operation_recovery", ready, readyScope = "ready_scope", conditions, reentry }
     }
     struct Condition: Decodable, Identifiable {
         var isSecureLaunchRequirement: Bool {
@@ -431,6 +437,7 @@ struct CoreRestorePreparation: Decodable {
         let selectedItemIndex: Int?
         let scope: String?
         var diagnostic: Diagnostic? = nil
+        var recoveryReason: String? = nil
         var isPreviewOnlyLimitation: Bool {
             domain == "Workspace" && code == "workspace_restore_not_enabled"
                 && status == "unsupported" && scope == "operation" && selectedItemIndex == nil && diagnostic == nil
@@ -440,7 +447,7 @@ struct CoreRestorePreparation: Decodable {
                 && (status == "unsupported" || (code == "cask_rosetta_required" && status == "external_action_required")) && (selectedItemIndex ?? 0) > 0
         }
         var id: String { domain + ":" + code + ":" + String(selectedItemIndex ?? 0) }
-        enum CodingKeys: String, CodingKey { case diagnostic, domain, code, status, scope, selectedItemIndex = "selected_item_index" }
+        enum CodingKeys: String, CodingKey { case recoveryReason = "recovery_reason", diagnostic, domain, code, status, scope, selectedItemIndex = "selected_item_index" }
     }
     enum CodingKeys: String, CodingKey {
         case shellSkippedItems = "shell_skipped_items"

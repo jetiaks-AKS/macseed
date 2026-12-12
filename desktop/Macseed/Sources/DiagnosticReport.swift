@@ -10,6 +10,16 @@ enum DiagnosticReportPrivacy {
         "secure_publication_started", "execution_event", "operation_record", "verification_record", "coverage_record",
         "diagnostic_record", "result", "completed", "failed", "cancelled", "secret_required", "secret_accepted"]
     static let vocabularies: [String: Set<String>] = [
+        "predecessor_disposition": ["creation_evidence_retained", "operation_receipt_retained"],
+        "recovery_reason": ["operation_active", "operation_collected", "operation_record_missing", "operation_owner_changed",
+            "operation_resource_changed", "operation_collection_missing", "operation_evidence_unreadable", "operation_evidence_incomplete",
+            "vscode_collection_unconfirmed", "git_collection_unconfirmed", "historical_evidence_insufficient", "invalid_resource_record",
+            "launch_evidence_inconsistent", "launch_not_started", "launch_receipt_missing", "lifecycle_changed", "lifecycle_lock_changed",
+            "lifecycle_lock_held", "lifecycle_owner_changed", "lifecycle_unreadable", "native_failed_resources_released",
+            "owned_resources_released", "partial_cask_registration", "process_quiescence_unconfirmed", "registration_changed_after_collection",
+            "registration_changed_before_launch", "resource_directory_changed", "resource_directory_missing", "resource_observation_failed",
+            "resource_parent_changed", "resource_record_missing", "terminal_receipt_mismatch", "unattributed_disk_change",
+            "unsafe_resource_owner", "workspace_content_retained", "workspace_image_attached"],
         "phase": ["discovery", "preparation", "validation", "publication", "bundle_creation", "bundle_validation", "bootstrap", "verification", "comparison", "secure_export", "secure_import", "secure_compare", "preview", "execute", "readiness", "capture", "scope", "observation", "apply", "post_apply", "orchestration"],
         "domain": ["orchestration", "verification", "workspace", "workspace-folders", "git-repositories", "vscode-workspaces", "git-configuration", "homebrew-packages", "homebrew-casks", "app-store", "vscode-extensions", "vscode-settings", "shell-zsh", "ssh-configuration", "ssh-identities", "secure-ssh-identities", "ssh-prerequisites", "secure-migration", "launcher", "macos-finder", "macos-dock", "macos-windows", "macos-keyboard", "macos-trackpad", "macos-screenshots"],
         "action": ["execute", "inspect", "install", "reinstall", "configure", "restore", "clone", "create_workspace", "add_worktree", "switch_branch", "checkout", "verify", "compare", "skip", "noop", "import", "validate_and_import", "export", "create", "none", "set_setting", "create_directory", "replace_with_backup", "set_preference", "restart_process"],

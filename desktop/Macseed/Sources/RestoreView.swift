@@ -566,6 +566,28 @@ struct RestorePrerequisiteView: View {
     }
     var message: String {
         if let diagnostic = condition.diagnostic { return diagnostic.explanation }
+        if condition.code == "privileged_lifecycle_unknown" {
+            switch condition.recoveryReason {
+            case "operation_active", "lifecycle_lock_held":
+                return "Another operation holds the recovery lock. Refresh Preview after it finishes."
+            case "workspace_image_attached", "unattributed_disk_change":
+                return "Disk attachments differ from the saved evidence. Inspect mounted images before refreshing Preview."
+            case "workspace_content_retained", "partial_cask_registration":
+                return "The interrupted installation left files behind. Preserve them and inspect the Cask before retrying."
+            case "operation_owner_changed", "operation_resource_changed", "resource_directory_changed",
+                 "registration_changed_after_collection", "terminal_receipt_mismatch":
+                return "The retained resources have changed owners or no longer match their record. Preserve them for review."
+            case "vscode_collection_unconfirmed":
+                return "VS Code extension work has no confirmed completion. Preserve its journal and inspect VS Code before retrying."
+            case "git_collection_unconfirmed":
+                return "Git work has no confirmed completion. Preserve the checkout and its journal for review."
+            case "operation_collection_missing", "process_quiescence_unconfirmed":
+                return "The prior process was never confirmed stopped by its owner. Preserve its journal and inspect the operation in View Log."
+            case .some:
+                return "Recovery evidence is incomplete. Preserve the journals and review the interrupted operation in View Log."
+            case nil: break
+            }
+        }
         return switch condition.code {
         case "homebrew_installation_requires_interaction": "Install Homebrew, then Refresh Preview."
         case "homebrew_unavailable": "Couldn’t read Homebrew state. Rebuild is blocked until it can be checked."

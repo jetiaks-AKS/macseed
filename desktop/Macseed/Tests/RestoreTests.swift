@@ -3241,6 +3241,29 @@ import CryptoKit
             from: JSONSerialization.data(withJSONObject: currentMatching))
         precondition(currentNoop.readiness.ready && !currentNoop.hasExecutableChanges)
         precondition(!RestorePreviewPresentation(currentNoop, catalog: catalog).needsAttention(currentNoop))
+        var recovery = currentMatching
+        var readiness = currentMatching["readiness"] as! [String: Any]
+        readiness["operation_recovery"] = ["eligible": true, "reason": "operation_collected"] as [String: Any]
+        recovery["readiness"] = readiness
+        let collected = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: recovery))
+        try collected.validate(expected: selection, catalog: catalog)
+        precondition(!collected.hasExecutableChanges && collected.hasComparedExecutableChanges)
+        readiness["ready"] = false
+        readiness["operation_recovery"] = ["eligible": false, "reason": "operation_active"] as [String: Any]
+        readiness["conditions"] = [["domain": "Rebuild", "scope": "operation", "code": "privileged_lifecycle_unknown",
+                                     "status": "external_action_required", "recovery_reason": "operation_active"]]
+        recovery["readiness"] = readiness
+        let active = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: recovery))
+        try active.validate(expected: selection, catalog: catalog)
+        precondition(!active.hasComparedExecutableChanges && !active.readiness.ready)
+        for key in ["recovery_reason", "predecessor_disposition"] {
+            let code = key == "recovery_reason" ? "operation_active" : "operation_receipt_retained"
+            precondition(OperationLogSanitizer.vocabularies[key]!.contains(code))
+            precondition(!OperationLogSanitizer.vocabularies[key]!.contains("/private/operator"))
+            precondition(DiagnosticReportPrivacy.code(code, key: key) == code)
+            precondition(DiagnosticReportPrivacy.code("/private/operator", key: key) == nil)
+        }
+        precondition(RestorePrerequisiteView(condition: active.readiness.conditions[0], label: "Rebuild").message.contains("recovery lock"))
         for (disposition, reason) in [("conflict", "workspace_origin_conflict"), ("blocked", "workspace_git_unsupported"),
                                       ("unknown", "workspace_observation_failed")] {
             var problem = matching
