@@ -53,6 +53,8 @@ if spec.get('trace_context'):
         operation_state=directory, state_exists=bool(directory and pathlib.Path(directory).is_dir()),
         final_verify=bool(directory and (pathlib.Path(directory) / 'execution-complete').is_file()),
         durable=value(durable), marker=value(marker))
+    if row['secure_verify_only']:
+        row['admission'] = value(durable.parents[1] / 'ExternalProcesses/active.json')
     with (root / 'contexts.jsonl').open('a') as stream:
         stream.write(json.dumps(row) + '\n')
 if mode == 'supervised_inventory_hang':
@@ -874,6 +876,8 @@ class ExecutionBoundaryTests(unittest.TestCase):
 
     def test_secure_failure_verification_preserves_lifecycle(self):
         self.seed_quiescent()
+        support = self.fixture.home / 'Library/Application Support'
+        (support / 'user-settings').write_bytes(b'preserve user settings')
         # Mock the external importer protocol, retaining real Core SecureError,
         # OwnedBootstrap, receipt validation and the entire verification dispatch.
         (self.root / 'bin/age').write_text('#!/bin/bash\n[[ "$*" == --version ]]\n')
@@ -913,13 +917,45 @@ sys.exit(1)
         self.assertEqual(result.returncode, 2, events)
         terminal = events[-1]['data']
         self.assertEqual(terminal['code'], 'secure_target_conflict', events)
+        self.assertTrue(terminal['publication_occurred'])
+        self.assertFalse(terminal['target_mutation_may_have_started'])
+        self.assertFalse(terminal['unknown_consequences'])
         self.assertEqual(terminal['verification']['status'], 'complete')
         self.assertTrue(any(row['domain'] == 'secure-ssh-identities'
             for row in terminal['verification']['details']['operation_records']))
-        self.assert_home_unchanged(before)
+
+        # Execute admits one owner before Secure Import. Only its new directory,
+        # lock, terminal journal and the direct parent's mtime may differ.
+        directory = support / 'Macseed/ExternalProcesses'
+        lock, journal = directory / 'lifecycle.lock', directory / 'active.json'
+        owner = lock.read_bytes()
+        self.assertRegex(owner, rb'^[0-9a-f]{32}\Z')
+        active = dict(contract=1, tool='external_process', owner=owner.decode(), state='active')
+        receipt = journal.read_bytes()
+        self.assertEqual(json.loads(receipt), dict(active, state='quiescent', quiescence_confirmed=True))
+        expected = before.copy()
+        parent = str(directory.parent.relative_to(self.fixture.home))
+        mode, uid, _, content = before[parent]
+        expected[parent] = (mode, uid, directory.parent.lstat().st_mtime_ns, content)
+        for path, mode, content in ((directory, 0o700, None), (lock, 0o600, owner), (journal, 0o600, receipt)):
+            key = str(path.relative_to(self.fixture.home))
+            self.assertNotIn(key, before)
+            info = path.lstat()
+            if path == directory:
+                self.assertTrue(stat.S_ISDIR(info.st_mode))
+            else:
+                self.assertTrue(stat.S_ISREG(info.st_mode))
+                self.assertEqual(info.st_nlink, 1)
+            expected[key] = (mode, os.getuid(), info.st_mtime_ns, content)
+        self.assert_home_unchanged(expected)
         rows = self.contexts()[first:]
         self.assert_native_observations(rows)
         self.assertTrue(any(row['secure_verify_only'] for row in rows), rows)
+        for row in rows:
+            self.assertEqual(row['durable'], json.loads(before[parent + '/VSCode/active.json'][3]))
+            self.assertIsNone(row['marker'])
+            if row['secure_verify_only']:
+                self.assertEqual(row['admission'], active)
         self.assertFalse((self.root / 'attempts').exists())
 
     def test_execute_keeps_context_through_final_verification(self):

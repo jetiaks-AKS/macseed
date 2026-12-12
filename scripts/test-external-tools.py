@@ -166,11 +166,15 @@ exit 0
         prepared = fixture.plan_result()
         self.assertTrue(prepared['readiness']['ready'], prepared)
         executor = fixture.project / 'modules/apps/adapters/homebrew_items.py'
-        # State changes after shell qualification, during dependency resolution.
-        executor.write_text(executor.read_text().replace(
-            '            else:\n                status, _ = self.run(command)',
-            "            else:\n                Path(os.environ['TEST_LAUNCH_JOB']).touch()\n                status, _ = self.run(command)"))
+        # Introduce the job after dependency resolution, just before the bridge rechecks readiness.
+        source = executor.read_text()
+        boundary = '                    status, _ = self.run(command)\n'
+        self.assertEqual(source.count(boundary), 1)
+        self.assertFalse(marker.exists())
+        executor.write_text(source.replace(boundary,
+            "                    Path(os.environ['TEST_LAUNCH_JOB']).touch()\n" + boundary))
         result, events = fixture.execute(prepared['prepared_plan_id'])
+        self.assertTrue(marker.is_file(), events)
         self.assertEqual(result.returncode, 2, events)
         self.assertFalse(Path(fixture.environment['TEST_CASK_LOG']).exists())
         records = events[-1]['data']['verification']['details']['operation_records']

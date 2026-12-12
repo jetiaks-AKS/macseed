@@ -1197,30 +1197,38 @@ os.execv(native,[native,*args])
         self.assertFalse((self.home / '.ssh').exists())
 
     def test_selective_password_cancel_and_interrupted_subset(self):
+        self.check_incomplete_subset("raise OSError('disposable failure')", check_password=True)
+
+    def test_selective_sigterm_interrupted_subset_retains_fence(self):
+        self.check_incomplete_subset('os.kill(os.getpid(), signal.SIGTERM)')
+
+    def check_incomplete_subset(self, failure, *, check_password=False):
+        # Each publication fault needs its own HOME, project and destinations.
         self.multiple_fixture(count=3)
         targets = [self.root.resolve() / name for name in ('one', 'two', 'excluded')]
         for target in targets: target.mkdir(mode=0o700)
         preserved = targets[2] / 'id_third'; preserved.write_bytes(b'untouched excluded identity')
         mapping, _ = self.selective_mapping({'id_disposable', 'id_external'}, targets)
-        plan, comparison = self.destination_comparison(mapping)
-        for answer in ('wrong passphrase', 'cancel'):
-            status, events, _ = self.peer(lambda *_: answer, operation='secure_restore_compare', mapping=mapping, plan=plan)
-            self.assertNotEqual(status, 0)
-            self.assertEqual(list(targets[0].iterdir()), []); self.assertEqual(list(targets[1].iterdir()), [])
-        importer = self.project / 'modules/migration/package.sh'
-        original = importer.read_text()
-        marker = "        target_dir_still_visible(dirfd)\n        relative = name + suffix"
-        self.assertEqual(original.count(marker), 1)
-        for failure in ("raise OSError('disposable failure')", 'os.kill(os.getpid(), signal.SIGTERM)'):
-            with self.subTest(failure=failure):
-                plan, comparison = self.destination_comparison(mapping)
-                importer.write_text(original.replace(marker, "        if name == 'id_external' and suffix == '.pub':\n            " + failure + '\n' + marker))
-                status, events, _ = self.peer(mapping=mapping, plan=plan, comparison=comparison)
-                importer.write_text(original)
-                self.assertNotEqual(status, 0); self.assertTrue(events[-1]['data']['target_mutation_may_have_started'])
-                self.assertEqual(list(targets[0].iterdir()), []); self.assertEqual(list(targets[1].iterdir()), [])
-                self.assertEqual(preserved.read_bytes(), b'untouched excluded identity')
-                self.assertFalse(any(e['type'] == 'verification_record' and e['data'].get('conformity') == 'verified' for e in events))
+
+        def assert_preserved():
+            self.assertEqual(list(targets[0].iterdir()), [])
+            self.assertEqual(list(targets[1].iterdir()), [])
+            self.assertEqual(list(targets[2].iterdir()), [preserved])
+            self.assertEqual(preserved.read_bytes(), b'untouched excluded identity')
+
+        if check_password:
+            plan, _ = self.destination_comparison(mapping)
+            for answer, code in (('wrong passphrase', 'secure_unlock_rejected'), ('cancel', 'secure_cancelled')):
+                status, events, challenges = self.peer(lambda *_: answer, operation='secure_restore_compare',
+                                                       mapping=mapping, plan=plan)
+                self.assertNotEqual(status, 0, events)
+                self.assertEqual(events[-1]['data']['code'], code)
+                self.assertTrue(challenges and all(c['kind'] == 'bundle_unlock' for c in challenges))
+                self.assertFalse(events[-1]['data']['publication_occurred'])
+                self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
+                self.assertEqual(list(self.home.iterdir()), [])
+                assert_preserved()
+        self.check_incomplete_publication(mapping, failure, assert_preserved)
 
     def test_custom_destinations_mixed_and_repeated_preview(self):
         pairs = self.multiple_fixture()
@@ -1355,27 +1363,63 @@ os.execv(native,[native,*args])
         target = self.root.resolve() / 'custom'; target.mkdir(mode=0o700)
         sentinel = target / 'preserve'; sentinel.write_bytes(b'existing user file')
         mapping, _ = self.inventory_mapping([None, target])
+
+        def assert_preserved():
+            self.assertEqual(list(target.iterdir()), [sentinel])
+            self.assertEqual(sentinel.read_bytes(), b'existing user file')
+
+        self.check_incomplete_publication(mapping, failure, assert_preserved)
+
+    def check_incomplete_publication(self, mapping, failure, assert_preserved):
         importer = self.project / 'modules/migration/package.sh'
         original = importer.read_text()
         marker = '        target_dir_still_visible(dirfd)\n        relative = name + suffix'
         self.assertEqual(original.count(marker), 1)
         plan, comparison = self.destination_comparison(mapping)
+        self.assertEqual(comparison['decision'], 'import_required')
+        self.assertEqual(list(self.home.iterdir()), [])
         importer.write_text(original.replace(marker, "        if name == 'id_external' and suffix == '.pub':\n            " + failure + '\n' + marker))
-        status, events, _ = self.peer(mapping=mapping, plan=plan, comparison=comparison)
-        importer.write_text(original)
+        try:
+            status, events, challenges = self.peer(mapping=mapping, plan=plan, comparison=comparison)
+        finally:
+            importer.write_text(original)
         self.assertNotEqual(status, 0, events)
+        self.assertEqual([c['kind'] for c in challenges], ['bundle_unlock', 'import_confirmation'])
         self.assertTrue(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse((self.home / '.ssh').exists())
-        self.assertEqual(list(target.iterdir()), [sentinel])
-        self.assertEqual(sentinel.read_bytes(), b'existing user file')
+        assert_preserved()
         self.assertFalse(any(e['type'] == 'verification_record' and e['data'].get('conformity') == 'verified' for e in events))
         self.assertTrue(events[-1]['data']['unknown_consequences'])
         self.assertEqual(events[-1]['data']['recovery_reason'], 'operation_collection_missing')
+        directory = self.home / 'Library/Application Support/Macseed/ExternalProcesses'
+        journal, lock = directory / 'active.json', directory / 'lifecycle.lock'
+        retained = journal.read_bytes()
+        owner = lock.read_bytes()
+        self.assertRegex(owner, rb'^[0-9a-f]{32}\Z')
+        self.assertEqual(json.loads(retained), dict(contract=1, tool='external_process', owner=owner.decode(),
+                                                   state='unknown_consequences', cause='external_execution_unconfirmed'))
+        # Fresh inspection may report the fence, but cannot consume it or request credentials.
+        status, events = self.destination_prepare(mapping)
+        self.assertEqual(status, 0, events)
+        blocked = events[1]['data']
+        self.assertFalse(blocked['readiness']['ready'])
+        self.assertEqual(blocked['readiness']['operation_recovery'], dict(eligible=False, reason='operation_collection_missing'))
+        status, events, challenges = self.peer(operation='secure_restore_compare', mapping=mapping,
+                                               plan=blocked['prepared_plan_id'])
+        self.assertEqual((status, events[-1]['data']['code']), (2, 'secure_comparison_unavailable'))
+        self.assertFalse(challenges)
+        self.assertFalse(events[-1]['data']['publication_occurred'])
+        self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
+        self.assertEqual((journal.read_bytes(), lock.read_bytes()), (retained, owner))
         status, events, challenges = self.peer(mapping=mapping, plan=plan, comparison=comparison)
         self.assertEqual(status, 2, events)
         self.assertEqual(events[-1]['data']['code'], 'privileged_lifecycle_unknown')
         self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse(challenges)
+        self.assertEqual((journal.read_bytes(), lock.read_bytes()), (retained, owner))
+        self.assertFalse((self.home / '.ssh').exists())
+        assert_preserved()
 
     def test_custom_destination_target_change_during_consent(self):
         self.fixture()

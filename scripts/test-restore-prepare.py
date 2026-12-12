@@ -3168,7 +3168,8 @@ FIXTURE
         metadata = self.cask_fixture()
         metadata['casks'][0]['installed'] = '1.0'
         module = self.project / 'modules/apps/adapters/homebrew.sh'
-        prefix = self.root / 'brew-prefix'
+        # Registration opens every prefix component without following symlinks.
+        prefix = (self.root / 'brew-prefix').resolve()
         (prefix / 'bin').mkdir(parents=True)
         module.write_text(module.read_text().replace('/opt/homebrew', str(prefix)))
         probe = self.project / 'modules/apps/adapters/homebrew.py'
@@ -3233,6 +3234,7 @@ FIXTURE
         result, events = self.execute(prepared['prepared_plan_id'])
         self.assertEqual(result.returncode, 2, events)
         self.assertGreater(events[-1]['data']['verification']['mismatch_count'], 0)
+        self.assertTrue(Path(self.environment['TEST_CASK_LOG']).is_file(), events)
         self.assertEqual(Path(self.environment['TEST_CASK_LOG']).read_text(), 'install\n')
         # Mock Homebrew owns artifact creation; Macseed only delegates and verifies.
         import shlex
