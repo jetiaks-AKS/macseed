@@ -25,7 +25,7 @@ class ProcessObservationUnavailable(Exception):
 
 
 class OwnedBootstrap:
-    def __init__(self, root, environment, secure_evidence=None, on_record=None, identities=None, mode="--bootstrap", skipped_casks=None, cask_plans=None, graceful_control=None, ssh_evidence=None, recovery_lease=None):
+    def __init__(self, root, environment, secure_evidence=None, on_record=None, identities=None, mode="--bootstrap", skipped_casks=None, cask_plans=None, graceful_control=None, ssh_evidence=None, recovery_lease=None, admission=()):
         if mode not in {"--bootstrap", "--application-compare"}:
             raise ValueError("unsupported owned mode")
         # Both execution and read-only Comparison must account for child workers.
@@ -74,6 +74,11 @@ class OwnedBootstrap:
         receipt = None
         self.external_lifecycle = None
         descriptors = (write_fd, verification_write, report_write)
+        for key in ('MACSEED_CONFIG_FD', 'MACSEED_TARGET_FD'):
+            child_env.pop(key, None)
+        if admission:
+            child_env['MACSEED_CONFIG_FD'], child_env['MACSEED_TARGET_FD'] = map(str, admission)
+            descriptors += admission
         if secure_evidence is not None:
             raw, attempt, status = secure_evidence
             receipt = tempfile.TemporaryFile(dir='/private/tmp')

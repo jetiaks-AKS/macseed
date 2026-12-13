@@ -563,23 +563,39 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertTrue(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse((self.home / '.ssh').exists(), 'only current import files removed')
 
-    def test_stage_ciphertext_symlink_rejected(self):
+    def check_ciphertext_symlink(self, boundary, expected_code, secure_status):
         self.fixture()
         alternate = self.root / 'other-disposable.age'
         shutil.copy2(self.stage / 'secure.age', alternate)
         self.environment['TEST_ALTERNATE_CIPHER'] = str(alternate.resolve())
-        path = self.project / 'modules/bundle/bundle.py'
-        with path.open('a') as source:
-            source.write("\n_original_publish = publish\n"
-                         "def publish(stage):\n"
-                         "    _original_publish(stage)\n"
-                         "    (stage / 'secure.age').unlink()\n"
-                         "    (stage / 'secure.age').symlink_to(os.environ['TEST_ALTERNATE_CIPHER'])\n")
-        _, events, challenges = self.peer()
-        self.assertEqual(events[-1]['data']['code'], 'secure_payload_invalid', events)
+        path = self.project / 'modules/core/application-interface/core.py'
+        source = path.read_text()
+        self.assertEqual(source.count(boundary), 1)
+        indent = boundary[:len(boundary) - len(boundary.lstrip())]
+        fault = (indent + "(stage / 'secure.age').unlink()\n" +
+                 indent + "(stage / 'secure.age').symlink_to(os.environ['TEST_ALTERNATE_CIPHER'])\n" +
+                 indent + "(ROOT / 'cipher-redirect').write_text(os.readlink(stage / 'secure.age'))\n")
+        path.write_text(source.replace(boundary, fault + boundary, 1))
+        status, events, challenges = self.peer()
+        self.assertEqual((self.project / 'cipher-redirect').read_text(), str(alternate.resolve()))
+        self.assertEqual(status, 2, events)
+        self.assertEqual(events[-1]['type'], 'failed')
+        self.assertEqual(events[-1]['data']['code'], expected_code, events)
+        self.assertTrue(events[-1]['data']['publication_occurred'])
+        self.assertEqual(events[-1]['data']['secure_restore_status'], secure_status)
         self.assertFalse(challenges, 'symlink cannot redirect the staged input')
         self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse((self.home / '.ssh').exists())
+
+    def test_post_publication_ciphertext_symlink_rejected_before_import(self):
+        # The post-publication stage fingerprint now rejects this before Secure Import.
+        self.check_ciphertext_symlink('                event("phase_completed", {"phase": "publication"})',
+                                      'publication_failed', 'selected_pending')
+
+    def test_stage_ciphertext_symlink_rejected(self):
+        # Exercise the importer's own guard after the stage fingerprint has passed.
+        self.check_ciphertext_symlink('                    secure_evidence = import_secure(ROOT, stage / "secure.age", channel,',
+                                      'secure_payload_invalid', 'failed')
 
     def write_mapping(self, mapping, operation_id):
         control = self.private_temp / 'secure-restore-destinations.json'

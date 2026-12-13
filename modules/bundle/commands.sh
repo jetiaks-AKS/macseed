@@ -169,12 +169,33 @@ bundle_restore_prerequisites() {
     return 0
 }
 
+# Restore and Workflow both confirm a specific Preview. Recheck user files
+# after the prompt and carry the same observation to the eventual writer.
+bundle_settings_evidence() {
+    local receipt="$1" generated="$2" evidence
+    if [[ ! -e "$receipt" && ! -L "$receipt" ]]; then
+        printf '%s' unavailable
+        return 0
+    fi
+    [[ -f "$receipt" && ! -L "$receipt" ]] || return 2
+    evidence="$(cat "$receipt")" || return 2
+    [[ "$evidence" =~ ^[1-5]:[0-9a-f]{64}$ ]] || return 2
+    inspect_vscode_settings_target "$generated/vscode/settings.json" \
+        "$HOME/Library/Application Support/Code/User/settings.json" "$evidence"
+    [[ $? -le 1 ]] || return 2
+    printf '%s' "$evidence"
+}
+
 bundle_restore() (
     umask 077
-    local input="$1" stage result secure_selected
+    local input="$1" stage result secure_selected stage_id private evidence
+    export MACSEED_CONFIG_FD MACSEED_TARGET_FD
+    unset SSH_SNAPSHOT_FILE ZSH_SNAPSHOT_FILE
     [[ -n "$input" ]] || { error "Restore requires a Bundle path"; return 2; }
-    stage="$(bundle_stage)" || return 2
-    trap 'rm -rf "$stage"' EXIT
+    private="$(bundle_stage)" || return 2
+    trap 'rm -rf "$private"' EXIT
+    stage="$private/stage"
+    mkdir -m 700 "$stage" || return 2
     python3 -B "$BUNDLE_HELPER" unpack "$input" "$stage" "$HOME" || return 2
     python3 -B "$BUNDLE_HELPER" recover || return 2
     bundle_choose_categories "$stage"
@@ -182,7 +203,9 @@ bundle_restore() (
     if [[ $result -eq 3 ]]; then info "Restore cancelled."; return 0; fi
     [[ $result -eq 0 ]] || return "$result"
     secure_selected="$BUNDLE_SECURE_SELECTED"
-    BUNDLE_RESTORE_PREVIEW=true BLUEPRINT_FILE="$stage/blueprint.conf" BLUEPRINT_GENERATED_DIR="$stage/generated" \
+    stage_id="$(python3 -B "$BUNDLE_HELPER" stage-id "$stage")" || return 2
+    MACSEED_VSCODE_PREVIEW_EVIDENCE="$private/settings.evidence" \
+        BUNDLE_RESTORE_PREVIEW=true BLUEPRINT_FILE="$stage/blueprint.conf" BLUEPRINT_GENERATED_DIR="$stage/generated" \
         ./bootstrap.sh --dry-run
     result=$?
     [[ $result -le 1 ]] || return "$result"
@@ -190,12 +213,17 @@ bundle_restore() (
         info "Restore cancelled before publication."
         return 0
     }
-    python3 -B "$BUNDLE_HELPER" publish "$stage" || return 2
+    evidence="$(bundle_settings_evidence "$private/settings.evidence" "$stage/generated")" || {
+        error "VS Code Settings changed or became unavailable. Preview again."
+        return 2
+    }
+    python3 -B "$BUNDLE_HELPER" publish "$stage" "$stage_id" || return 2
+    [[ "$(python3 -B "$BUNDLE_HELPER" stage-id "$stage")" == "$stage_id" ]] || return 2
     local secure_file=""
     [[ "$secure_selected" != true ]] || secure_file="$stage/secure.age"
-    env -u BLUEPRINT_FILE -u BLUEPRINT_GENERATED_DIR -u SSH_SNAPSHOT_FILE \
-        -u ZSH_SNAPSHOT_FILE BUNDLE_RESTORE_ACTIVE=true \
-        BUNDLE_RESTORE_SECURE_FILE="$secure_file" ./bootstrap.sh --bootstrap
+    env -u SSH_SNAPSHOT_FILE -u ZSH_SNAPSHOT_FILE BUNDLE_RESTORE_ACTIVE=true \
+        BLUEPRINT_FILE="$stage/blueprint.conf" BLUEPRINT_GENERATED_DIR="$stage/generated" \
+        MACSEED_VSCODE_EXPECTED_EVIDENCE="$evidence" BUNDLE_RESTORE_SECURE_FILE="$secure_file" ./bootstrap.sh --bootstrap
     result=$?
     if [[ $result -gt 1 ]]; then
         error "Restore Bootstrap did not complete; review applied changes before retrying."

@@ -166,7 +166,7 @@ def scan(root, stage, event):
                 event('capture_category', {key: row[key] for key in ('domain', 'status', 'reason')})
         emitted = len(lines)
     status = run(root, ['./bootstrap.sh', '--discover'], environment, progress=progress)
-    if status > 1 or not inventory.is_file() or inventory.stat().st_size > MAX_INVENTORY:
+    if status not in (0, 1) or not inventory.is_file() or inventory.stat().st_size > MAX_INVENTORY:
         raise CaptureError('capture_discovery_failed')
     rows = [json.loads(line) for line in inventory.read_text().splitlines()]
     expected = set(bundle.SELECTABLE_ITEMS) | set(bundle.CATEGORIES)
@@ -540,7 +540,7 @@ def capture(root, operation, parameters, channel, event):
             # The selected Blueprint/input validators and portability checks remain production-owned.
             preview = stage / '.capture-preview.conf'
             bundle.write_file(preview, bundle.capture_preview(stage, os.environ['HOME']))
-            if run(root, ['./bootstrap.sh', '--dry-run'], dict(environment, BLUEPRINT_FILE=str(preview))) > 1:
+            if run(root, ['./bootstrap.sh', '--dry-run'], dict(environment, BLUEPRINT_FILE=str(preview))) not in (0, 1):
                 raise CaptureError('capture_validation_failed')
             event('phase_completed', {'phase': 'validation'})
             if identities:
@@ -578,6 +578,9 @@ def capture(root, operation, parameters, channel, event):
                 result = {'publication_occurred': True, 'destination': str(target),
                           'bundle': bundle.inspect_bundle(target, os.environ['HOME']),
                           'prepared_capture_id': result['prepared_capture_id']}
+            except bundle.PublicationCleanupFailed:
+                published = True
+                raise CaptureError('publication_cleanup_failed') from None
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             event('phase_completed', {'phase': 'bundle_creation'})

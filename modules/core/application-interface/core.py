@@ -3,7 +3,7 @@
 
 import json
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
 import re
@@ -304,7 +304,7 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
 
 @timed("bundle.fingerprint")
 def restore_fingerprint(path):
-    return bundle.fingerprint(path)
+    return bundle.archive_read(path)
 
 
 @timed("bundle.unpack")
@@ -418,7 +418,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         elif ssh_approvals is not None:
             raise SecureError('ssh_approval_invalid')
         duplicates = bundle.deduplicate_applications(stage)
-        stage_identity = restore_fingerprint(stage)
+        stage_identity = bundle.fingerprint(stage)
         preparation_context = pkg_preparation.context(source_identity, stage_identity)
         if installer_preparations:
             from homebrew_cask import prepare_packages, Unsafe, PreparationFailure
@@ -453,6 +453,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                            BLUEPRINT_GENERATED_DIR=str(stage / "generated"),
                            BUNDLE_RESTORE_PREVIEW="true", MACSEED_PERFORMANCE_SCOPE="preview", PREVIEW_SUMMARY_FILE=str(summary_file),
                            MACSEED_APPLICATION_EXECUTION="true", PREVIEW_PLAN_FILE=str(plan_file), MACSEED_ITEM_STATE_DIR=str(private))
+        environment['MACSEED_VSCODE_PREVIEW_EVIDENCE'] = str(private / 'settings.evidence')
         environment['MACSEED_GIT_PREVIEW_EVIDENCE'] = str(private / 'git.evidence')
         environment['MACSEED_PREVIEW_INTEGRATION_PACKAGES'] = ' '.join(sorted(packages))
         try:
@@ -462,7 +463,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             raise PreviewFailed() from None
         if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
             raise RecoveryRequired()
-        if preview_status not in (0, 1, 2) or restore_fingerprint(stage) != stage_identity:
+        if preview_status not in (0, 1, 2) or bundle.fingerprint(stage) != stage_identity:
             raise PreviewFailed()
         if restore_fingerprint(input_path) != source_identity:
             raise bundle.Invalid("Bundle changed during preparation")
@@ -788,6 +789,12 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         if cask_binding is not None:
             identity['cask_predecessor'] = cask_binding
             bundle.write_file(private / 'cask-predecessor', cask_binding.encode())
+        settings_evidence = private / 'settings.evidence'
+        if settings_evidence.exists():
+            token = bundle.checked_file(settings_evidence, 66).decode('ascii')
+            if not re.fullmatch('[1-5]:[a-f0-9]{64}', token):
+                raise PreviewFailed()
+            identity['settings_observation'] = token
         git_evidence = private / 'git.evidence'
         if git_evidence.exists():
             fingerprint = bundle.checked_file(git_evidence, 64).decode('ascii')
@@ -943,6 +950,8 @@ def prepared_requirements(stage, include_secure, preparation_context="", *, blue
             continue
         probe = bounded_read([sys.executable, '-B', str(ROOT / 'modules/apps/adapters/homebrew.py'),
                               'probe', kind], 120, cwd=ROOT, env=environment)
+        if probe.returncode not in (0, 2):
+            raise PreviewFailed()
         observed = json.loads(probe.stdout)
         observed['domain'] = domain
         external_tools.append(observed)
@@ -996,7 +1005,7 @@ def readiness(stage, include_secure, secure_ready=False, secure_only=False, prep
     elif len(fields) != 1 or status in cask_conditions:
         raise ExecuteFailed("readiness_failed")
     allowed = READINESS_CODES
-    if status not in allowed or (process.returncode == 0) != (status == "ready"):
+    if process.returncode not in (0, 2) or status not in allowed or (process.returncode == 0) != (status == "ready"):
         raise ExecuteFailed("readiness_failed")
     if status != "ready":
         raise ExecuteFailed(status, item_index)
@@ -1033,6 +1042,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
     control = None
     control_directory = None
     bootstrap_trace_start = None
+    admission = ExitStack()
+    admitted = ()
     recovery_lease = None
     bootstrap_handoff = False
     secure_records = {}
@@ -1189,7 +1200,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     raise ExecuteFailed('readiness_failed')
                 if plan["error_count"]:
                     raise ExecuteFailed("preview_observation_failed")
-                current_stage = restore_fingerprint(stage)
+                current_stage = bundle.fingerprint(stage)
                 # Preserve the original short-circuit: a changed stage already rejects.
                 current_source = restore_fingerprint(Path(path)) if current_stage == stage_id else None
                 if current_stage != stage_id or current_source != source_id:
@@ -1240,6 +1251,11 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                            (row['item_id'] == 'missing-profiles' or row['disposition'] == 'satisfied')
                            for row in plan['plan']):
                         ssh_environment['MACSEED_SSH_EXPECTED_EVIDENCE'] = current_ssh
+                config_fd = admission.enter_context(bundle.directory_lock(bundle.CONFIG))
+                target_fd = admission.enter_context(bundle.directory_lock(Path.home()))
+                admitted = (config_fd, target_fd)
+                if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
+                    raise RecoveryRequired()
                 predecessor = stage.parent / 'cask-predecessor'
                 expected = bundle.checked_file(predecessor, 64).decode('ascii') if predecessor.exists() else None
                 if homebrew_lifecycle.pending():
@@ -1266,12 +1282,18 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     recovery_lease.__enter__()
                     event("phase_started", {"phase": "publication"})
                     state["publication_started"] = True
-                    bundle.publish(stage, **({'workspace_execute': True} if topology else {}))
+                    bundle.publish(stage, lock=config_fd, expected=stage_id, **({'workspace_execute': True} if topology else {}))
                     state["publication_occurred"] = True
+                except bundle.PublicationCleanupFailed:
+                    # Record the commit before unmasking a pending cancellation.
+                    state["publication_occurred"] = True
+                    raise
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                 event("phase_completed", {"phase": "publication"})
                 checkpoint()
+                if bundle.fingerprint(stage) != stage_id:
+                    raise ExecuteFailed('stale_plan')
                 secure_evidence = None
                 authenticated = []
                 if include_secure:
@@ -1308,9 +1330,16 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                                    MACSEED_APPLICATION_ALLOW_ITEM_SKIPS="true")
                 environment.pop("MACSEED_SECURE_EVIDENCE_FD", None)
                 environment.pop("MACSEED_APPLICATION_SECURE_VERIFY_ONLY", None)
-                for name in ("BLUEPRINT_FILE", "BLUEPRINT_GENERATED_DIR",
-                             "SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE"):
+                if bundle.fingerprint(stage) != stage_id:
+                    raise ExecuteFailed('stale_plan')
+                environment.update(BLUEPRINT_FILE=str(stage / 'blueprint.conf'),
+                                   BLUEPRINT_GENERATED_DIR=str(stage / 'generated'))
+                for name in ("SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE"):
                     environment.pop(name, None)
+                if categories.get('vscode-settings'):
+                    evidence = stage.parent / 'settings.evidence'
+                    environment['MACSEED_VSCODE_EXPECTED_EVIDENCE'] = (
+                        bundle.checked_file(evidence, 66).decode('ascii') if evidence.exists() else 'unavailable')
                 if categories.get('git-configuration') and sections['git-configuration']:
                     git_evidence = stage.parent / 'git.evidence'
                     # Missing evidence (e.g. unavailable Git at Preview) cannot authorize a later write.
@@ -1339,7 +1368,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         bootstrap_handoff = True
                         owned = OwnedBootstrap(ROOT, dict(environment, MACSEED_PERFORMANCE_SCOPE="bootstrap"), secure_evidence, record_event,
                                                identities, skipped_casks=skipped_casks, ssh_evidence=ssh_execution,
-                                               recovery_lease=recovery_lease,
+                                               recovery_lease=recovery_lease, admission=admitted,
                                                cask_plans={row['item_id']: row['qualification_id'] for row in plan['plan']
                                                            if row['domain'] == 'homebrew-casks' and row.get('qualification_id')},
                                                **({'graceful_control': control} if control is not None else {}))
@@ -1409,7 +1438,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 environment.pop(name, None)
             try:
                 with restore_signals():
-                    observer = OwnedBootstrap(ROOT, environment, receipt, record_event,
+                    observer = OwnedBootstrap(ROOT, environment, receipt, record_event, admission=admitted,
                                               **({"graceful_control": control} if control is not None else {}))
                     try:
                         observer.wait()
@@ -1440,13 +1469,15 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         return failure("preview_failed")
     except Cancelled:
         return restore_cancelled_result(state, owned, failure)
+    except bundle.PublicationCleanupFailed:
+        return failure("publication_cleanup_failed")
     except bundle.Unsupported:
         return failure("unsupported_bundle")
     except ProcessObservationUnavailable:
         # OwnedBootstrap denied launch before creating a child.
         bootstrap_handoff = False
         return failure("process_observation_unavailable")
-    except external_state.AdmissionChanged:
+    except (external_state.AdmissionChanged, bundle.AdmissionBusy):
         return failure('stale_plan')
     except ExternalStateUnavailable:
         state['unknown_consequences'] = True
@@ -1462,6 +1493,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
             control.close()
         if recovery_lease is not None:
             recovery_lease.__exit__(None, None, None)
+        admission.close()
         if control_directory is not None:
             control_directory.cleanup()
 
@@ -1483,7 +1515,7 @@ def secure_check(operation_id, path, expected_bundle_id, channel, *, inventory=F
             source = Path(path)
             if not stat.S_ISREG(source.lstat().st_mode):
                 raise bundle.Invalid('unsafe Bundle input')
-            source_id = bundle.fingerprint(source)
+            source_id = bundle.archive_read(source)
             if source_id != expected_bundle_id or (destinations is not None and destinations['bundle_id'] != source_id):
                 raise SecureError('reference_changed')
             inspected = bundle.inspect_bundle(source, os.environ['HOME'])
@@ -1492,7 +1524,7 @@ def secure_check(operation_id, path, expected_bundle_id, channel, *, inventory=F
             stage = Path(temporary) / 'stage'
             stage.mkdir(mode=0o700)
             bundle.unpack(source, stage, os.environ['HOME'], workspace_preview=True)
-            if bundle.fingerprint(source) != source_id:
+            if bundle.archive_read(source) != source_id:
                 raise SecureError('reference_changed')
             if inventory:
                 items = compare_secure(ROOT, stage / 'secure.age', channel, operation_id, event, inventory=True)
@@ -1500,7 +1532,7 @@ def secure_check(operation_id, path, expected_bundle_id, channel, *, inventory=F
                 identity_evidence = []
                 compared = check_secure(ROOT, stage / 'secure.age', channel, operation_id, event,
                                         destinations=destinations, identity_evidence=identity_evidence)
-            if bundle.fingerprint(source) != source_id:
+            if bundle.archive_read(source) != source_id:
                 raise SecureError('reference_changed')
             if inventory:
                 restore_destinations.publish_inventory(operation_id, source_id, items)
@@ -1555,7 +1587,8 @@ def environment_compare(operation_id, parameters):
         emit(sequence, kind, operation_id, data)
 
     try:
-        with restore_signals(), tempfile.TemporaryDirectory(prefix="macseed-compare-") as temporary:
+        with restore_signals(), ExitStack() as locks, tempfile.TemporaryDirectory(prefix="macseed-compare-") as temporary:
+            admitted = ()
             source_identity = None
             workspace_files = None
             staged_identity = None
@@ -1563,13 +1596,13 @@ def environment_compare(operation_id, parameters):
                 source = Path(parameters["bundle_path"])
                 if not stat.S_ISREG(source.lstat().st_mode):
                     raise bundle.Invalid("unsafe Bundle input")
-                source_identity = bundle.fingerprint(source)
+                source_identity = bundle.archive_read(source)
                 event("execution_event", {"phase": "bundle_validation", "read_only": True})
                 bundle.inspect_bundle(source, os.environ["HOME"])
                 stage = Path(temporary) / "stage"
                 stage.mkdir(mode=0o700)
                 bundle.unpack(source, stage, os.environ["HOME"], workspace_preview=True)
-                if bundle.fingerprint(source) != source_identity:
+                if bundle.archive_read(source) != source_identity:
                     raise ExecuteFailed("reference_changed")
                 state['secure_check'] = dict(version=1, bundle_id=source_identity,
                     status='available' if (stage / 'secure.age').is_file() else 'absent')
@@ -1584,6 +1617,15 @@ def environment_compare(operation_id, parameters):
                 generated = stage / "generated"
                 blueprint = str(stage / "blueprint.conf")
             else:
+                # A local reference may be the very pair being published. Keep
+                # shared reads separate from independent, private Bundle checks.
+                try:
+                    admitted = tuple(locks.enter_context(bundle.directory_lock(path, shared=True))
+                                     for path in (bundle.CONFIG, Path.home()))
+                except bundle.AdmissionBusy:
+                    raise ExecuteFailed("reference_unavailable") from None
+                if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
+                    raise ExecuteFailed("reference_unavailable")
                 generated = Path(parameters["generated_dir"])
                 blueprint = parameters["blueprint_path"]
             if not generated.is_dir() or not os.access(generated, os.R_OK | os.X_OK):
@@ -1617,13 +1659,13 @@ def environment_compare(operation_id, parameters):
                 if kind == "lifecycle":
                     event("execution_event", dict(record, read_only=True))
 
-            owned = OwnedBootstrap(ROOT, environment, on_record=progress, mode="--application-compare")
+            owned = OwnedBootstrap(ROOT, environment, on_record=progress, mode="--application-compare", admission=admitted)
             try:
                 status = owned.wait()
             except BaseException:
                 owned.cancel()
                 raise
-            if source is not None and bundle.fingerprint(source) != source_identity:
+            if source is not None and bundle.archive_read(source) != source_identity:
                 raise ExecuteFailed("reference_changed")
             if staged_identity is not None and bundle.fingerprint(stage) != staged_identity:
                 raise ExecuteFailed("reference_changed")
@@ -1774,6 +1816,8 @@ def dispatch(version, channel=None):
                  "MACSEED_SHELL_SCRIPT_APPROVALS", "MACSEED_SHELL_EXPECTED_EVIDENCE",
                  "MACSEED_PREVIEW_INTEGRATION_PACKAGES", "MACSEED_SHELL_INTEGRATION_PACKAGES",
                  "MACSEED_SHELL_STARSHIP_APPROVALS", "MACSEED_STARSHIP_INSTALL_OBSERVATION",
+                 "MACSEED_CONFIG_FD", "MACSEED_TARGET_FD", "SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE",
+                 "MACSEED_VSCODE_PREVIEW_EVIDENCE", "MACSEED_VSCODE_EXPECTED_EVIDENCE",
                  "MACSEED_GIT_PREVIEW_EVIDENCE", "MACSEED_GIT_EXPECTED_EVIDENCE", "MACSEED_GIT_SCOPE_RECEIPTS",
                  "MACSEED_WORKSPACE_CONTEXT", "MACSEED_WORKSPACE_CONTEXT_DIGEST", "MACSEED_WORKSPACE_CLONE_REQUIRED",
                  "MACSEED_CAPTURE_INVENTORY", "MACSEED_ITEM_STATE_DIR", pkg_preparation.CONTEXT):
@@ -2071,11 +2115,11 @@ def dispatch(version, channel=None):
                 mode = input_path.lstat().st_mode
                 if not stat.S_ISREG(mode):
                     raise bundle.Invalid("unsafe Bundle input")
-                source_identity = bundle.fingerprint(input_path)
+                source_identity = bundle.archive_read(input_path)
                 result = bundle.inspect_bundle(input_path, os.environ["HOME"])
                 if result.get('restore_supported') is not False:
                     result["restore_selection"], _ = restore_selection.inventory(bundle.validate_archive(input_path))
-                if bundle.fingerprint(input_path) != source_identity:
+                if bundle.archive_read(input_path) != source_identity:
                     raise bundle.Invalid("Bundle changed during inspection")
         except SecureError as exc:
             emit(2, "failed", operation_id, {"code": exc.code})

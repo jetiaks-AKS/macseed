@@ -3780,6 +3780,67 @@ if __name__ == '__main__':'''))
         result, events = self.execute(prepared['prepared_capture_id'])
         self.assertEqual(events[-1]['data']['code'], 'invalid_destination')
 
+    def test_signalled_validation_never_publishes(self):
+        self.fixture()
+        plan = self.prepare(self.selection)
+        script = self.project / 'bootstrap.sh'
+        text = script.read_text()
+        self.assertTrue(text.startswith('#!/bin/bash\n'))
+        marker = self.root / 'validator'
+        self.environment['VALIDATOR_MARKER'] = str(marker)
+        script.write_text(text.replace('#!/bin/bash\n', '#!/bin/bash\n'
+            'if [[ "$1" == --dry-run ]]; then echo hit > "$VALIDATOR_MARKER"; kill -KILL "$$"; fi\n', 1))
+        result, events = self.execute(plan['prepared_capture_id'])
+        self.assertEqual(marker.read_text(), 'hit\n')
+        self.assertEqual(result.returncode, 2, events)
+        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False))
+        self.assertFalse(any(e['type'] in ('completed', 'secure_packaging', 'secure_challenge_waiting') for e in events))
+        self.assertFalse((self.root / 'captured.mbt').exists())
+
+    def test_signalled_validator_cannot_start_selected_secure_export(self):
+        prepared = self.secure_fixture()
+        entry = self.project / 'bootstrap.sh'
+        text = entry.read_text()
+        self.assertTrue(text.startswith('#!/bin/bash\n'))
+        entry.write_text(text.replace('#!/bin/bash\n',
+            '#!/bin/bash\nif [[ "$1" == --dry-run ]]; then kill -KILL "$$"; fi\n', 1))
+        request = {'protocol_version': 1, 'operation_id': 'capture-secure', 'operation': 'capture_execute',
+                   'parameters': {'selection': self.selection, 'destination': str(self.root / 'captured.mbt'),
+                                  'expected_prepared_capture_id': prepared['prepared_capture_id']}}
+        parent, endpoint = socket.socketpair()
+        with parent, endpoint:
+            result = subprocess.run(['bash', 'modules/core/application-interface/core.sh',
+                                     '--secure-fd', str(endpoint.fileno())],
+                                    env=self.environment, cwd=self.project, pass_fds=(endpoint.fileno(),),
+                                    input=json.dumps(request).encode(), capture_output=True, timeout=CORE_OPERATION_SECONDS)
+            endpoint.close()
+            self.assertEqual(parent.recv(1), b'')
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False))
+        self.assertFalse((self.root / 'captured.mbt').exists())
+
+    def test_committed_capture_cleanup_failure_retains_publication(self):
+        self.fixture()
+        plan = self.prepare(self.selection)
+        adapter = self.project / 'modules/bundle/bundle.py'
+        with adapter.open('a') as stream:
+            stream.write("""
+_unlink = os.unlink
+def fail_committed_cleanup(path, **kwargs):
+    if Path(path).name.startswith('.bundle-') and Path(path).stat().st_nlink == 2:
+        _unlink(path, **kwargs)
+        raise PermissionError('fixture cleanup')
+    return _unlink(path, **kwargs)
+os.unlink = fail_committed_cleanup
+""")
+        result, events = self.execute(plan['prepared_capture_id'])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('blueprint.conf', bundle.validate_archive(self.root / 'captured.mbt'))
+        self.assertEqual(events[-1]['type'], 'failed')
+        self.assertTrue(events[-1]['data']['publication_occurred'])
+        self.assertEqual(events[-1]['data']['code'], 'publication_cleanup_failed')
+
     def test_invalid_published_bundle_does_not_emit_success(self):
         self.fixture()
         prepared = self.prepare(self.selection)

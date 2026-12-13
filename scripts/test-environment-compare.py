@@ -3164,6 +3164,23 @@ ProcessTree.stop = _fixture_denied_stop
         finally:
             self.assertEqual(marker.read_text(), '130', 'Source fault must execute after cancellation')
 
+    def test_local_reference_refuses_concurrent_publication(self):
+        import fcntl
+        config = self.project / 'config'
+        shutil.copytree(self.generated, config / 'generated')
+        shutil.copyfile(self.blueprint, config / 'blueprint.conf')
+        inputs = dict(generated_dir=str(config / 'generated'), blueprint_path=str(config / 'blueprint.conf'))
+        fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result, events = self.invoke(**inputs)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(events[-1]['data']['code'], 'reference_unavailable')
+            self.assertFalse(any(row['type'] == 'result' for row in events))
+        finally:
+            os.close(fd)
+        self.assertTrue(self.comparison(**inputs)['read_only'])
+
     def test_matching_and_projections(self):
         data = self.comparison()
         self.assertTrue(data['read_only'])

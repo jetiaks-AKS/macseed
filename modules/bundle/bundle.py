@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Fixed Bootstrap Bundle v1 format and local publication. No code is loaded from a bundle."""
+from contextlib import contextmanager
+import fcntl
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -74,6 +77,10 @@ COMPLETE_INVENTORIES = {
 
 class Invalid(Exception):
     pass
+
+
+class PublicationCleanupFailed(Invalid):
+    """The commit point passed. Cleanup cannot undo publication."""
 
 
 class Unsupported(Invalid):
@@ -583,26 +590,42 @@ def write_file(path, data):
         out.write(data)
 
 
+def archive_read(path, *, contents=False, owned=False):
+    """Observe one regular file. Never follow a replacement or read past the bound."""
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    initial = path.lstat()
+    if (not stat.S_ISREG(initial.st_mode) or initial.st_size > MAX_ARCHIVE
+            or (owned and initial.st_uid != os.getuid())):
+        raise Invalid("unsafe or oversized Bundle")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if stamp(os.fstat(fd)) != stamp(initial):
+            raise Invalid("Bundle changed before reading")
+        value = io.BytesIO() if contents else hashlib.sha256()
+        remaining = initial.st_size
+        while remaining:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                raise Invalid("truncated Bundle")
+            remaining -= len(chunk)
+            if contents:
+                value.write(chunk)
+            else:
+                value.update(chunk)
+        if (os.read(fd, 1) or stamp(os.fstat(fd)) != stamp(initial)
+                or stamp(path.lstat()) != stamp(initial)):
+            raise Invalid("Bundle changed during reading")
+        return value.getvalue() if contents else value.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def check_replacement(path, expected):
-    # No-follow observation; user consent cannot authorize a changed destination.
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_size > MAX_ARCHIVE:
-            raise Invalid("unsafe replacement destination")
-        value = hashlib.sha256()
-        observed_size = 0
-        for chunk in iter(lambda: stream.read(65536), b""):
-            observed_size += len(chunk)
-            if observed_size > MAX_ARCHIVE:
-                raise Invalid("oversized replacement destination")
-            value.update(chunk)
-        after = os.fstat(stream.fileno())
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns) or value.hexdigest() != expected:
-            raise Invalid("replacement destination changed")
-        current = path.lstat()
-        if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino):
-            raise Invalid("replacement destination changed")
+    if archive_read(path, owned=True) != expected:
+        raise Invalid("replacement destination changed")
 
 
 def external_tools_provenance(value):
@@ -740,7 +763,9 @@ def pack(stage, output, home, replacement_sha256=None, *, apply_precedence=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.parent.is_symlink():
         raise Invalid("unsafe Bundle destination parent")
+    committed = False
     fd, temporary = tempfile.mkstemp(prefix=".bundle-", dir=output.parent)
+    created = os.fstat(fd)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as stream:
@@ -749,31 +774,39 @@ def pack(stage, output, home, replacement_sha256=None, *, apply_precedence=True)
                     header = tarfile.TarInfo(name)
                     header.size = len(data)
                     header.mode = 0o600
-                    import io
                     tar.addfile(header, io.BytesIO(data))
             stream.flush()
             os.fsync(stream.fileno())
         if os.path.getsize(temporary) > MAX_ARCHIVE:
             raise Invalid("Bundle is too large")
         validate_archive(Path(temporary))
+        if not os.path.samestat(created, os.lstat(temporary)):
+            raise Invalid("Bundle staging file changed")
         if replacement_sha256 is not None:
             # The old file stays intact through creation/fsync/archive validation.
             check_replacement(output, replacement_sha256)
             os.replace(temporary, output)
+            temporary = None
         else:
             try:
                 os.link(temporary, output)
             except FileExistsError as exc:
                 raise Invalid("Bundle destination appeared") from exc
+            committed = True
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        if temporary is not None:
+            try:
+                if not os.path.samestat(created, os.lstat(temporary)):
+                    raise Invalid("Bundle staging file changed")
+                os.unlink(temporary)
+            except Exception as exc:
+                if committed:
+                    raise PublicationCleanupFailed("Bundle published; temporary cleanup failed") from exc
+                raise
 
 
 def validate_archive(path, with_provenance=False):
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARCHIVE:
-        raise Invalid("unsafe or oversized Bundle")
-    raw = path.read_bytes()
+    raw = archive_read(path, contents=True)
     offset = 0
     raw_members = []
     script_count, script_bytes, ordinary_count = 0, 0, 0
@@ -819,7 +852,7 @@ def validate_archive(path, with_provenance=False):
     else:
         raise Invalid("truncated archive")
     files = {}
-    with tarfile.open(path, mode="r:") as tar:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
         members = tar.getmembers()
         if raw_members != [(m.name, m.size) for m in members]:
             raise Invalid("too many Bundle entries")
@@ -1051,7 +1084,7 @@ def summary(stage, secure_selected, disabled):
 
 def fingerprint(path):
     if path.is_file() and not path.is_symlink():
-        return digest(path.read_bytes())
+        return archive_read(path)
     if not path.is_dir() or path.is_symlink():
         raise Invalid("unsafe publication path")
     value = hashlib.sha256()
@@ -1067,8 +1100,55 @@ def fingerprint(path):
     return value.hexdigest()
 
 
-def recover():
-    if not RECOVERY.exists():
+class AdmissionBusy(Invalid):
+    pass
+
+
+@contextmanager
+def directory_lock(path, inherited=None, *, shared=False):
+    """The open description is shared with Bootstrap until its last user exits."""
+    descriptor = None
+    try:
+        try:
+            descriptor = (os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                          if inherited is None else int(inherited))
+            if (descriptor < 3 or not stat.S_ISDIR(os.fstat(descriptor).st_mode)
+                    or not os.path.samestat(os.fstat(descriptor), path.lstat())):
+                raise ValueError()
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+            if not os.path.samestat(os.fstat(descriptor), path.lstat()):
+                raise ValueError()
+        except (OSError, ValueError, OverflowError) as exc:
+            raise AdmissionBusy("configuration or target unavailable for exclusive use") from exc
+        yield descriptor
+    finally:
+        if inherited is None and descriptor is not None:
+            os.close(descriptor)
+
+
+def admit(mode, config, home):
+    with directory_lock(CONFIG, config), directory_lock(Path.home(), home):
+        if mode != '--restore' and (RECOVERY.exists() or RECOVERY.is_symlink()):
+            raise Invalid("local configuration requires publication recovery")
+        if mode in ('--restore', '--bootstrap', '--workflow', '--check'):
+            sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+            import core
+            inherited = mode == '--bootstrap' and os.environ.get('MACSEED_APPLICATION_EXECUTION') == 'true'
+            if inherited and os.environ.get('MACSEED_APPLICATION_SECURE_VERIFY_ONLY') == 'true':
+                return  # run_mode dispatches only Verification under the same directory locks.
+            if (core.external_state.inspect(allow_inherited=inherited)[0] != 'clear'
+                    or core.homebrew_lifecycle.pending() or core.retained_tool_reason()):
+                raise Invalid("previous operation requires recovery")
+
+
+def recover(*, lock=None):
+    with directory_lock(CONFIG, lock):
+        _recover()
+
+
+def _recover():
+    if not RECOVERY.exists() and not RECOVERY.is_symlink():
         return
     if RECOVERY.is_symlink() or not RECOVERY.is_dir():
         raise Invalid("unsafe publication recovery path")
@@ -1200,7 +1280,14 @@ def recover():
         raise Invalid("publication recovery failed; manual recovery required") from exc
 
 
-def publish(stage, *, workspace_execute=False):
+def publish(stage, *, workspace_execute=False, lock=None, expected=None):
+    with directory_lock(CONFIG, lock):
+        if expected is not None and fingerprint(stage) != expected:
+            raise Invalid("staged configuration changed")
+        _publish(stage, workspace_execute)
+
+
+def _publish(stage, workspace_execute):
     shell = stage / 'generated/shell/zshrc.snapshot'
     if shell.exists() or shell.is_symlink():
         typed_shell_load(shell)
@@ -1209,7 +1296,7 @@ def publish(stage, *, workspace_execute=False):
         validate_workspace(staged_payload(stage, checked_file(stage / 'blueprint.conf')), home=os.environ['HOME'])
     else:
         require_runtime_workspace(files)
-    recover()
+    _recover()
     source_generated = stage / "generated"
     source_blueprint = stage / "blueprint.conf"
     if not source_generated.is_dir() or not source_blueprint.is_file():
@@ -1249,6 +1336,13 @@ def publish(stage, *, workspace_execute=False):
         if (fingerprint(new_generated) != json.loads(record)["generated"]["new"] or
             fingerprint(new_blueprint) != json.loads(record)["blueprint"]["new"]):
             raise Invalid("prepared publication state changed")
+        previous = json.loads(record)
+        for key, path in (("generated", current_generated), ("blueprint", current_blueprint)):
+            old = previous[key]
+            if (path.is_symlink() or path.exists() != old["present"] or
+                    (old["present"] and (path.stat().st_dev != old["dev"] or
+                     path.stat().st_ino != old["ino"] or fingerprint(path) != old["old"]))):
+                raise Invalid("local configuration changed during preparation")
         os.replace(RECOVERY / "preparing", marker)
         if current_generated.exists():
             os.rename(current_generated, RECOVERY / "generated.old")
@@ -1259,7 +1353,7 @@ def publish(stage, *, workspace_execute=False):
     except BaseException as exc:
         if claimed:
             if (RECOVERY / "incomplete").is_file() or (RECOVERY / "preparing").is_file():
-                recover()
+                _recover()
             elif RECOVERY.is_dir() and not any(RECOVERY.iterdir()):
                 RECOVERY.rmdir()
         if isinstance(exc, (OSError, Invalid)):
@@ -1268,9 +1362,13 @@ def publish(stage, *, workspace_execute=False):
     try:
         os.rename(marker, RECOVERY / "complete")
     except OSError as exc:
-        recover()
+        _recover()
         raise Invalid("publication failed; previous local state restored") from exc
-    shutil.rmtree(RECOVERY)
+    try:
+        # The complete marker is authoritative even when retiring the old pair fails.
+        _recover()
+    except Exception as exc:
+        raise PublicationCleanupFailed("Configuration published; cleanup failed") from exc
 
 
 def main():
@@ -1295,10 +1393,15 @@ def main():
         deduplicate_applications(Path(args[0]))
     elif command == "summary" and len(args) >= 2 and args[1] in ("true", "false") and set(args[2:]) <= set(GROUPS):
         summary(Path(args[0]), args[1] == "true", args[2:])
-    elif command == "publish" and len(args) == 1:
-        publish(Path(args[0]))
+    elif command == "admit" and len(args) == 3:
+        admit(*args)
+    elif command == "stage-id" and len(args) == 1:
+        print(fingerprint(Path(args[0])))
+    elif command == "publish" and len(args) in (1, 2):
+        publish(Path(args[0]), lock=os.environ.get('MACSEED_CONFIG_FD'),
+                expected=args[1] if len(args) == 2 else None)
     elif command == "recover" and not args:
-        recover()
+        recover(lock=os.environ.get('MACSEED_CONFIG_FD'))
     else:
         raise Invalid("invalid Bundle helper command")
 

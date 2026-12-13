@@ -1,7 +1,6 @@
 #!/bin/bash
 
-VSCODE_SETTINGS_FIRST_MISSING_DIR=""
-VSCODE_SETTINGS_INSPECTION_ERROR=""
+VSCODE_SETTINGS_HELPER="${BASH_SOURCE[0]%/*}/settings.py"
 
 # Comparison: 0 equal, 1 absent/different, 2 observation error.
 inspect_vscode_settings() {
@@ -22,54 +21,16 @@ inspect_vscode_settings() {
 
 }
 
-# Inspect the destination path and settings contents without mutation.
+# Require the descriptor-based qualification and byte comparison to agree.
 inspect_vscode_settings_target() {
-
-    local source_file="$1"
-    local target_dir="$2"
-    local target_file="$3"
-    local parent_dir="$target_dir"
-
-    VSCODE_SETTINGS_FIRST_MISSING_DIR=""
-    VSCODE_SETTINGS_INSPECTION_ERROR=""
-
-    while [[ ! -e "$parent_dir" && ! -L "$parent_dir" ]]; do
-        VSCODE_SETTINGS_FIRST_MISSING_DIR="$parent_dir"
-        parent_dir="$(dirname "$parent_dir")"
-    done
-
-    if [[ ! -d "$parent_dir" || ! -x "$parent_dir" ]]; then
-        VSCODE_SETTINGS_INSPECTION_ERROR=directory
-        return 2
-    fi
-
+    local source_file="$1" target_file="$2" expected="${3:-}" result
+    VSCODE_SETTINGS_OBSERVATION="$(python3 -B "$VSCODE_SETTINGS_HELPER" inspect "$source_file" "$expected")"
+    result=$?
+    [[ $result -le 1 && "$VSCODE_SETTINGS_OBSERVATION" =~ ^[1-5]:[0-9a-f]{64}$ ]] || return 2
     inspect_vscode_settings "$source_file" "$target_file"
-    local result=$?
-    [[ $result -ne 2 ]] || VSCODE_SETTINGS_INSPECTION_ERROR=settings
+    [[ $? -eq $result ]] || return 2
     return "$result"
 }
-
-# Publish a complete copy; failed staging leaves the destination unchanged.
-copy_vscode_settings() {
-
-    local source_file="$1"
-    local target_file="$2"
-    local temporary_file
-
-    temporary_file="$(mktemp "${target_file}.tmp.XXXXXX")" || return 2
-    if ! cp -p "$source_file" "$temporary_file" ||
-       ! mv -f "$temporary_file" "$target_file"; then
-        rm -f "$temporary_file"
-        return 2
-    fi
-    MODULE_CHANGED=true
-    return 0
-
-}
-
-# ==========================================
-# Apply VS Code Settings
-# ==========================================
 
 validate_vscode_settings_source() {
 
@@ -96,7 +57,7 @@ apply_vscode_settings() {
     local target_dir="$HOME/Library/Application Support/Code/User"
     local target_file="$target_dir/settings.json"
     local inspection_result
-    local first_missing_dir=""
+    local publication result
 
     validate_vscode_settings_source "$source_file"
     local source_result=$?
@@ -110,51 +71,23 @@ apply_vscode_settings() {
         return 2
     fi
 
-    inspect_vscode_settings_target "$source_file" "$target_dir" "$target_file"
+    inspect_vscode_settings_target "$source_file" "$target_file" "${MACSEED_VSCODE_EXPECTED_EVIDENCE:-}"
     inspection_result=$?
-    first_missing_dir="$VSCODE_SETTINGS_FIRST_MISSING_DIR"
     if [[ $inspection_result -eq 0 ]]; then
         success "VS Code Settings already configured"
         return 0
     fi
     if [[ $inspection_result -ne 1 ]]; then
-        if [[ "$VSCODE_SETTINGS_INSPECTION_ERROR" == directory ]]; then
-            error "Failed to inspect VS Code settings directory"
-        else
-            error "Failed to inspect VS Code Settings"
-        fi
+        error "Failed to inspect VS Code Settings"
         return 2
     fi
 
-    # Atomic publication must not replace links or directories with regular files.
-    if [[ -L "$target_file" || -L "$target_file.bootstrap.bak" ||
-          ( -e "$target_file.bootstrap.bak" && ! -f "$target_file.bootstrap.bak" ) ]]; then
-        error "Unsupported VS Code settings destination or backup type"
-        return 2
-    fi
-
-    if [[ ! -d "$target_dir" ]]; then
-        if ! mkdir -p "$target_dir"; then
-            # mkdir -p can create an ancestor before failing on a later component.
-            [[ -z "$first_missing_dir" || ! -d "$first_missing_dir" ]] || MODULE_CHANGED=true
-            error "Failed to create VS Code settings directory"
-            return 2
-        fi
-        # Shared lifecycle flag is read by the calling module wrapper.
-        # shellcheck disable=SC2034
-        MODULE_CHANGED=true
-    fi
-
-    if [[ -f "$target_file" ]]; then
-        action "Creating backup of current VS Code Settings..."
-        if ! copy_vscode_settings "$target_file" "$target_file.bootstrap.bak"; then
-            error "Failed to back up current VS Code Settings"
-            return 2
-        fi
-    fi
-
-    if ! copy_vscode_settings "$source_file" "$target_file"; then
-        error "Failed to apply VS Code Settings"
+    publication="$(python3 -B "$VSCODE_SETTINGS_HELPER" apply "$source_file" "$VSCODE_SETTINGS_OBSERVATION")"
+    result=$?
+    # shellcheck disable=SC2034
+    if [[ "$publication" == changed* ]]; then MODULE_CHANGED=true; fi
+    if [[ $result -ne 0 || "$publication" != changed* ]]; then
+        error "VS Code Settings publication failed. Review settings, backup and retained recovery files."
         return 2
     fi
 
@@ -190,8 +123,11 @@ preview_vscode_settings() {
 
     [[ $source_result -eq 0 ]] || return 2
 
-    inspect_vscode_settings_target "$source_file" "$target_dir" "$target_file"
+    inspect_vscode_settings_target "$source_file" "$target_file"
     inspection_result=$?
+    if [[ $inspection_result -le 1 && -n "${MACSEED_VSCODE_PREVIEW_EVIDENCE:-}" ]]; then
+        (umask 077; set -C; printf '%s' "$VSCODE_SETTINGS_OBSERVATION" > "$MACSEED_VSCODE_PREVIEW_EVIDENCE") || return 2
+    fi
     case $inspection_result in
         0) preview_record vscode-settings settings.json none satisfied ;;
         1) preview_record vscode-settings settings.json replace_with_backup planned ;;
@@ -229,7 +165,7 @@ verify_vscode_settings() {
         *) verification_input_error vscode-settings; return 0 ;;
     esac
     verification_coverage vscode-settings settings.json resolved unknown
-    inspect_vscode_settings_target "$source_file" "$target_dir" "$target_dir/settings.json"
+    inspect_vscode_settings "$source_file" "$target_dir/settings.json"
     result=$?
     local kind=unknown
     if [[ $result -eq 1 ]]; then

@@ -147,6 +147,35 @@ sudo(){ echo preflight >> "$AUDIT_EVENTS"; return 0; }
                             answers,
                             cwd=self.project, env=self.env)
 
+    def test_settings_edit_during_cli_confirmation_refuses_publication(self):
+        self.prepare()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', b'// saved\n{}')
+        self.archive = self.root / 'settings.mbt'
+        bundle.pack(self.stage, self.archive, '/Users/source')
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'old')
+        self.env['TEST_SETTINGS'] = str(target)
+        commands = self.project / 'modules/bundle/commands.sh'
+        text = commands.read_text()
+        anchor = '    bundle_prompt "Apply this selection with Bootstrap? [y/N]"'
+        self.assertEqual(text.count(anchor), 1)
+        commands.write_text(text.replace(anchor, '    printf edit > "$TEST_SETTINGS"\n' + anchor))
+        result = self.restore()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('VS Code Settings changed', result.stdout + result.stderr)
+        self.assertEqual(target.read_bytes(), b'edit')
+        self.assertFalse(Path(str(target) + '.bootstrap.bak').exists())
+        self.assertFalse((self.project / 'config/blueprint.conf').exists())
+        self.assertFalse((self.home / '.gitconfig').exists())
+        commands.write_text(text)
+        result = self.restore()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(target.read_bytes(), b'// saved\n{}')
+        self.assertEqual(Path(str(target) + '.bootstrap.bak').read_bytes(), b'edit')
+
     def test_clean_home_settings_only_and_optional_launcher(self):
         self.prepare()
         result = self.restore()

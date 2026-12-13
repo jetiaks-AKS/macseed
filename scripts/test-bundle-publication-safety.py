@@ -88,6 +88,49 @@ except KeyboardInterrupt:
         return subprocess.run([sys.executable, "-c", script, str(MODULE), str(config),
                                str(self.stage), point], capture_output=True, timeout=5)
 
+    def test_archive_input_rejected_before_bulk_read(self):
+        archive = self.root / 'oversized.mbt'
+        archive.write_bytes(b'x' * 33)
+        with patch.object(bundle, 'MAX_ARCHIVE', 32), patch.object(Path, 'read_bytes', side_effect=AssertionError('bulk read')):
+            with self.assertRaises(bundle.Invalid):
+                bundle.fingerprint(archive)
+            with self.assertRaises(bundle.Invalid):
+                bundle.validate_archive(archive)
+            with patch.object(os, 'open', side_effect=AssertionError('opened rejected input')):
+                pipe = self.root / 'pipe'
+                os.mkfifo(pipe)
+                for path in (archive, self.root, pipe):
+                    with self.assertRaises(bundle.Invalid):
+                        bundle.archive_read(path)
+
+    def test_archive_read_rejects_growth_replacement_and_links(self):
+        archive = self.root / 'file.mbt'
+        alias = self.root / 'alias.mbt'
+        alias.symlink_to(archive)
+        read = os.read
+        data = b'a' * 65537
+        for change in ('grow', 'replace'):
+            archive.write_bytes(data)
+            with self.assertRaises(bundle.Invalid):
+                bundle.archive_read(alias)
+            calls = []
+            def race(fd, size):
+                calls.append(size)
+                chunk = read(fd, size)
+                if len(calls) == 1:
+                    if change == 'grow':
+                        with archive.open('ab') as stream:
+                            stream.write(b'x')
+                    else:
+                        other = self.root / 'other'
+                        other.write_bytes(data)
+                        other.replace(archive)
+                return chunk
+            with patch.object(os, 'read', race), patch.object(bundle, 'MAX_ARCHIVE', len(data)):
+                with self.assertRaises(bundle.Invalid):
+                    bundle.archive_read(archive, contents=change == 'replace')
+            self.assertTrue(calls and max(calls) <= 65536)
+
     def test_preparation_and_each_publication_step_recover_then_retry(self):
         points = ("after-copy", "after-preparation", "after-old-generated",
                   "after-old-blueprint", "after-new-generated", "after-new-blueprint")

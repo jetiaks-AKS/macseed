@@ -948,6 +948,246 @@ def write_file(directory, name, *args, **kwargs):
         self.assertEqual(second["plan"][0]["disposition"], "satisfied")
         self.assertNotEqual(first["prepared_plan_id"], second["prepared_plan_id"])
 
+    def test_shared_admission_cli_excludes_execute_and_other_checkout(self):
+        self.allow_application_bootstrap()
+        self.pack()
+        plan = self.plan_result()
+        config = self.project / 'config'
+        marker = self.project / 'cli-ready'
+        commands = self.project / 'modules/bundle/commands.sh'
+        text = commands.read_text()
+        point = '    bundle_choose_categories "$stage"'
+        self.assertEqual(text.count(point), 1)
+        commands.write_text(text.replace(point, '    touch cli-ready\n' + point))
+        with subprocess.Popen(['./bootstrap.sh', '--restore', str(self.archive)], cwd=self.project,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=self.environment) as cli:
+            try:
+                for _ in range(100):
+                    if marker.exists() or cli.poll() is not None:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(marker.exists())
+                for directory in (config, self.home):
+                    with self.assertRaises(bundle.AdmissionBusy), bundle.directory_lock(directory):
+                        self.fail('CLI released admission while awaiting selection')
+                result, events = self.execute(plan['prepared_plan_id'], timeout=20)
+                self.assertEqual(result.returncode, 2, events)
+                self.assertFalse(events[-1]['data']['publication_started'])
+                self.assertFalse((config / 'generated').exists())
+                self.assertFalse((self.home / 'Projects').exists())
+            finally:
+                cli.communicate(input=b'q\n', timeout=10)
+        self.assertEqual(cli.returncode, 0)
+        self.assertEqual(self.execute(plan['prepared_plan_id'])[0].returncode, 0)
+
+    def test_bootstrap_pinned_to_private_selection_after_publication(self):
+        self.allow_application_bootstrap()
+        self.pack()
+        plan = self.plan_result()
+        entry = self.project / 'bootstrap.sh'
+        text = entry.read_text()
+        anchor = '    run_mode "$MODE" "$MODE_NAME"'
+        self.assertEqual(text.count(anchor), 1)
+        entry.write_text(text.replace(anchor, """
+    if [[ "$MODE" == --bootstrap ]]; then
+        [[ "$BLUEPRINT_FILE" == /* && "$BLUEPRINT_GENERATED_DIR" == /* ]] || exit 99
+        sed 's/Projects/Other/g' config/blueprint.conf > config/rebound
+        mv config/rebound config/blueprint.conf
+        printf 'Other|workspace\\n' > config/generated/workspace/folders.conf
+    fi
+""" + anchor))
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertTrue((self.home / 'Projects').is_dir())
+        self.assertFalse((self.home / 'Other').exists())
+        self.assertIn('Other', (self.project / 'config/blueprint.conf').read_text())
+
+    def test_settings_publication_retains_last_gap_edit_and_blocks_retry(self):
+        path = self.home / 'Library/Application Support/Code/User/settings.json'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'old settings\n')
+        source = self.project / 'config/generated/vscode/settings.json'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'// preserved comment\n{"trailing": true,}')
+        fixture = ROOT / 'scripts/fixtures/vscode-settings-publication.py'
+        command = r"""
+source modules/vscode/settings.sh
+python3() { command python3 -B "$INJECT" "$MODE" "$CALLS" "$@"; }
+error() { :; }
+success() { exit 99; }
+MODULE_CHANGED=false
+apply_vscode_settings
+echo "$? $MODULE_CHANGED"
+"""
+        def run(mode):
+            result = subprocess.run(['bash', '-c', command], cwd=self.project, capture_output=True,
+                env=dict(self.environment, INJECT=str(fixture), MODE=mode, CALLS=str(self.root / 'calls')))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        self.assertEqual(run('concurrent-save'), b'2 true\n')
+        self.assertEqual(path.read_bytes(), source.read_bytes())
+        self.assertEqual(Path(str(path) + '.bootstrap.bak').read_bytes(), b'old settings\n')
+        displaced, = path.parent.glob('.macseed-shell-pending-*/swap')
+        self.assertEqual(displaced.read_bytes(), b'user edit')
+        self.assertEqual(run('normal'), b'2 false\n')
+        self.assertEqual(displaced.read_bytes(), b'user edit')
+
+    def test_settings_opaque_replacement_backup_metadata_symlink_and_stale_plan(self):
+        self.allow_application_bootstrap()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+        raw = b'// verbatim\n{"editor.fontSize": 12,}\n'
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', raw)
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'old')
+        target.chmod(0o600)
+        os.chflags(self.home / 'Library', stat.UF_HIDDEN)
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.macseed.fixture', 'tag', str(target)], check=True)
+        backup = Path(str(target) + '.bootstrap.bak')
+        backup.write_bytes(b'earlier')
+        backup.chmod(0o600)
+        self.pack()
+        first = self.plan_result()
+        target.write_bytes(b'edit')
+        result, events = self.execute(first['prepared_plan_id'])
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        self.assertFalse(events[-1]['data']['publication_occurred'])
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'edit', b'earlier'))
+        second = self.plan_result()
+        result, events = self.execute(second['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (raw, b'edit'))
+        self.assertEqual((self.home / 'Library').stat().st_flags, stat.UF_HIDDEN)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', 'com.macseed.fixture', str(target)]).strip(), b'tag')
+        displaced = [p.read_bytes() for p in target.parent.glob('.macseed-shell-predecessor-*/swap')]
+        self.assertCountEqual(displaced, [b'earlier', b'edit'])
+        link_target = self.home / 'verbatim'
+        target.rename(link_target)
+        target.symlink_to(link_target)
+        before = target.lstat()
+        third = self.plan_result()
+        self.assertEqual(next(row['disposition'] for row in third['plan']
+                              if row['domain'] == 'vscode-settings'), 'satisfied')
+        self.assertEqual(self.execute(third['prepared_plan_id'])[0].returncode, 0)
+        self.assertTrue(os.path.samestat(before, target.lstat()))
+        self.assertEqual(backup.read_bytes(), b'edit')
+
+    def test_settings_parent_backup_and_metadata_fences(self):
+        source = self.stage / 'generated/vscode/settings.json'
+        bundle.write_file(source, b'new')
+        path = self.home / 'Library/Application Support/Code/User/settings.json'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'old')
+        path.chmod(0o600)
+        backup = Path(str(path) + '.bootstrap.bak')
+        helper = [sys.executable, '-B', 'modules/vscode/settings.py']
+        def invoke(*args):
+            return subprocess.run(helper + list(args), env=self.environment, cwd=self.project,
+                                  capture_output=True, timeout=5)
+        def rejected():
+            self.assertEqual(invoke('inspect', source).returncode, 2)
+            self.assertEqual(path.read_bytes(), b'old')
+        os.chflags(path.parent, stat.UF_HIDDEN)
+        rejected()
+        os.chflags(path.parent, 0)
+        os.chflags(self.home / 'Library', stat.UF_HIDDEN | stat.UF_NODUMP)
+        rejected()
+        os.chflags(self.home / 'Library', 0)
+        initial = invoke('inspect', source)
+        self.assertEqual(initial.returncode, 1)
+        backup.write_bytes(b'private')
+        backup.chmod(0o644)
+        rejected()
+        backup.unlink()
+        os.link(path, backup)
+        rejected()
+        backup.unlink()
+        old = path.parent.rename(path.parent.with_name('old'))
+        path.parent.symlink_to(old)
+        rejected()
+        path.parent.unlink()
+        path.parent.mkdir()
+        (old / path.name).rename(path)
+        # Reusing the exact same file under a different directory is stale.
+        result = invoke('apply', source, initial.stdout.decode().strip())
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(path.read_bytes(), b'old')
+        self.assertFalse(backup.exists())
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_committed_restore_cleanup_failure_retains_publication(self):
+        self.allow_application_bootstrap()
+        self.pack()
+        plan = self.plan_result()
+        adapter = self.project / 'modules/bundle/bundle.py'
+        with adapter.open('a') as stream:
+            stream.write("""
+_rmtree = shutil.rmtree
+def fail_committed_cleanup(path, *args, **kwargs):
+    if Path(path) == RECOVERY and (RECOVERY / 'complete').is_file():
+        raise PermissionError('fixture cleanup')
+    return _rmtree(path, *args, **kwargs)
+shutil.rmtree = fail_committed_cleanup
+""")
+        result, events = self.execute(plan['prepared_plan_id'])
+        config = self.project / 'config'
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue((config / '.bundle-publication/complete').is_file())
+        self.assertEqual((config / 'generated/workspace/folders.conf').read_bytes(), b'Projects|workspace\n')
+        self.assertFalse((self.home / 'Projects').exists())
+        self.assertEqual(events[-1]['type'], 'failed')
+        terminal = events[-1]['data']
+        self.assertTrue(terminal['publication_occurred'])
+        self.assertTrue(terminal['publication_started'])
+        self.assertFalse(terminal['target_mutation_may_have_started'])
+        self.assertEqual(terminal['code'], 'publication_cleanup_failed')
+
+    def test_settings_unsafe_backup_blocks_preview_before_publication(self):
+        self.allow_application_bootstrap()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', b'// new\n{}')
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'old')
+        backup = target.with_name('settings.json.bootstrap.bak')
+        backup.symlink_to(target)
+        self.pack()
+        plan = self.plan_result()
+        row = next(r for r in plan['plan'] if r['domain'] == 'vscode-settings')
+        self.assertEqual((row['disposition'], row['reason']), ('blocked', 'target_conflict'))
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 2, events)
+        self.assertFalse(events[-1]['data']['publication_occurred'])
+        self.assertEqual(target.read_bytes(), b'old')
+        self.assertTrue(backup.is_symlink())
+        self.assertFalse((self.home / 'Projects').exists())
+
+    def test_cli_recovery_cannot_take_active_application_publication(self):
+        self.allow_application_bootstrap()
+        self.pack()
+        plan = self.plan_result()
+        adapter = self.project / 'modules/bundle/bundle.py'
+        with adapter.open('a') as stream:
+            stream.write("""
+_copytree = shutil.copytree
+def overlap(source, destination, *args, **kwargs):
+    result = _copytree(source, destination, *args, **kwargs)
+    if Path(destination) == RECOVERY / 'generated.new':
+        attempt = subprocess.run([sys.executable, '-B', __file__, 'recover'], capture_output=True, timeout=5)
+        (ROOT / 'contender').write_text(str(attempt.returncode))
+    return result
+shutil.copytree = overlap
+""")
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual((self.project / 'contender').read_text(), '2')
+        self.assertEqual(result.returncode, 0, events)
+        self.assertTrue((self.home / 'Projects').is_dir())
+
     def test_settings_without_unrelated_application_preflight(self):
         self.allow_application_bootstrap()
         self.environment['PATH'] = str(self.root / 'bin') + ':/usr/bin:/bin:/usr/sbin:/sbin'
@@ -2089,8 +2329,8 @@ os.write(fd, b'{"kind":"details_complete"}\\n')
             plan = self.plan_result()
             mutation = ('Path(path).write_bytes(b"fixture archive changed")' if component == 'bundle'
                         else '(stage / "fixture-extra").write_bytes(b"fixture stage changed")')
-            boundary = '                current_stage = restore_fingerprint(stage)'
-            self.assertIn(boundary, original)
+            boundary = '                current_stage = bundle.fingerprint(stage)'
+            self.assertEqual(original.count(boundary), 1)
             copied.write_text(original.replace(boundary,
                 '                ' + mutation + '\n' + boundary, 1))
             result, events = self.execute(plan['prepared_plan_id'])

@@ -786,7 +786,7 @@ workflow_confirm() {
     done
 }
 
-run_workflow() {
+run_workflow() (
     local refresh=false result workflow_result=0
     local WORKFLOW_ACTIVE=true
 
@@ -818,7 +818,10 @@ run_workflow() {
     fi
     [[ $result -eq 0 ]] || return "$result"
 
-    run_mode --dry-run Preview
+    local private evidence
+    private="$(bundle_stage)" || return 2
+    trap 'rm -rf "$private"' EXIT
+    MACSEED_VSCODE_PREVIEW_EVIDENCE="$private/settings.evidence" run_mode --dry-run Preview
     result=$?
     # Internal Preview signals: no plans, with success (3) or warnings (4).
     if [[ $result -eq 3 || $result -eq 4 ]]; then
@@ -831,7 +834,11 @@ run_workflow() {
     [[ $result -eq 0 ]] || workflow_result=1
 
     if workflow_confirm "Apply these changes with Bootstrap? [y/N]" no; then
-        run_mode --bootstrap Bootstrap
+        evidence="$(bundle_settings_evidence "$private/settings.evidence" "$BLUEPRINT_GENERATED_DIR")" || {
+            error "VS Code Settings changed or became unavailable. Preview again."
+            return 2
+        }
+        MACSEED_VSCODE_EXPECTED_EVIDENCE="$evidence" run_mode --bootstrap Bootstrap
         result=$?
         [[ $result -le 1 ]] || return "$result"
         [[ $result -eq 0 ]] || workflow_result=1
@@ -840,7 +847,7 @@ run_workflow() {
         info "Workflow finished without applying changes."
     fi
     return "$workflow_result"
-}
+)
 
 comparison_operation() {
     comparison_run || return 2
@@ -1155,6 +1162,20 @@ close_logger
 exit "$result"
 
 )
+
+# Hold both directory descriptions across nested Restore/Workflow phases.
+# The helper locks and checks the actual descriptors, including inherited ones.
+case "$MODE" in
+    --restore|--bootstrap|--workflow|--discover|--blueprint|--check|--dry-run|--compare)
+        if [[ -z "${MACSEED_CONFIG_FD:-}" && -z "${MACSEED_TARGET_FD:-}" ]]; then
+            exec 15<config 16<"$HOME" || exit 2
+            MACSEED_CONFIG_FD=15
+            MACSEED_TARGET_FD=16
+        fi
+        python3 -B "$BUNDLE_HELPER" admit "$MODE" "${MACSEED_CONFIG_FD:-}" "${MACSEED_TARGET_FD:-}" || exit 2
+        export -n MACSEED_CONFIG_FD MACSEED_TARGET_FD
+        ;;
+esac
 
 if [[ "$MODE" == "--application-compare" ]]; then
     # Internal read-only adapter: no logger, preflight, CLI workflow or Apply.

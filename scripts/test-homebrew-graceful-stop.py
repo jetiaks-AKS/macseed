@@ -213,7 +213,9 @@ apply_macos_components
         def prepared(*args, **kwargs):
             if point == 'preparation': self.request()
             yield plan, self.base, 'digest', 'digest'
-        def publish(stage):
+        def publish(stage, *, lock, expected):
+            self.assertEqual(expected, 'digest')
+            self.assertTrue(os.path.samestat(os.fstat(lock), core.bundle.CONFIG.stat()))
             self.assertEqual(point, 'publication')
             self.assertEqual(core.external_state.inspect(), ('operation_active', None))
             self.request()
@@ -223,6 +225,7 @@ apply_macos_components
              patch.object(core, 'Controller', return_value=self.control), \
              patch.object(core, 'prepared_restore', prepared), patch.object(core, 'readiness'), \
              patch.object(core.bundle, 'parse_blueprint', return_value=({}, {})), \
+             patch.object(core.bundle, 'archive_read', return_value='digest'), \
              patch.object(core.bundle, 'fingerprint', return_value='digest'), \
              patch.object(core.bundle, 'RECOVERY', self.base / 'no-recovery'), \
              patch.object(core.bundle, 'publish', side_effect=publish) as publication, \

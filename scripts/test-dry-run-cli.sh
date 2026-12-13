@@ -15,7 +15,10 @@ TEST_FAILURES=0
 
 trap 'rm -rf "$TEST_ROOT"' EXIT INT TERM
 
-mkdir -p "$FIXTURE_ROOT" "$MOCK_BIN"
+export HOME="$TEST_ROOT/home"
+mkdir -p "$FIXTURE_ROOT" "$MOCK_BIN" "$HOME"
+# Keep the real admission and lifecycle readers beside the isolated shell spies.
+cp -R "$PROJECT_ROOT/modules" "$FIXTURE_ROOT/" || exit 2
 cp "$PROJECT_ROOT/bootstrap.sh" "$FIXTURE_ROOT/bootstrap.sh"
 
 while IFS= read -r source_file; do
@@ -23,6 +26,7 @@ while IFS= read -r source_file; do
     printf '%s\n' '#!/bin/bash' > "$FIXTURE_ROOT/$source_file"
 done < <(awk '/^source / { print $2 }' "$PROJECT_ROOT/bootstrap.sh")
 
+cp "$PROJECT_ROOT/modules/bundle/commands.sh" "$FIXTURE_ROOT/modules/bundle/commands.sh"
 cp "$PROJECT_ROOT/modules/core/performance_trace.sh" \
     "$FIXTURE_ROOT/modules/core/performance_trace.sh"
 cp "$PROJECT_ROOT/modules/core/common/common.sh" \

@@ -112,7 +112,7 @@ class Consumer:
     def check_inputs(self):
         value = self.context
         if (hashlib.sha256(bundle.checked_file(self.context_path)).hexdigest() != os.environ[KEY_DIGEST] or
-                bundle.fingerprint(Path(value['source'])) != value['source_id'] or
+                bundle.archive_read(Path(value['source'])) != value['source_id'] or
                 bundle.fingerprint(self.stage) != value['stage_id'] or
                 bundle.fingerprint(self.stage / 'generated') != bundle.fingerprint(bundle.CONFIG / 'generated') or
                 bundle.checked_file(self.stage / 'blueprint.conf') != bundle.checked_file(bundle.CONFIG / 'blueprint.conf')):

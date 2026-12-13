@@ -1481,8 +1481,11 @@ class BundleTests(unittest.TestCase):
             '  --dry-run) [[ "$BLUEPRINT_FILE" == /* && -f "$BLUEPRINT_FILE" && '
             '"$BLUEPRINT_GENERATED_DIR" == /* ]] || exit 2; '
             'echo preview >> calls ;;\n'
-            '  --bootstrap) [[ -z "${BLUEPRINT_FILE:-}" && -f config/blueprint.conf && '
+            '  --bootstrap) [[ "$BLUEPRINT_FILE" == /* && "$BLUEPRINT_GENERATED_DIR" == /* && '
+            '-f config/blueprint.conf && '
             '-f config/generated/workspace/repositories.conf ]] || exit 2; '
+            'cmp "$BLUEPRINT_FILE" config/blueprint.conf && '
+            'diff -r "$BLUEPRINT_GENERATED_DIR" config/generated || exit 2; '
             'echo bootstrap >> calls ;;\n'
             '  *) exit 2 ;;\n'
             'esac\n')
@@ -1593,8 +1596,11 @@ class BundleTests(unittest.TestCase):
             'case "$1" in\n'
             '  --dry-run) [[ -f "$BLUEPRINT_FILE" && -d "$BLUEPRINT_GENERATED_DIR" ]] || exit 2; '
             'echo preview >> calls ;;\n'
-            '  --bootstrap) [[ -z "${BLUEPRINT_FILE:-}" && -f config/blueprint.conf && '
+            '  --bootstrap) [[ "$BLUEPRINT_FILE" == /* && "$BLUEPRINT_GENERATED_DIR" == /* && '
+            '-f config/blueprint.conf && '
             '-f config/generated/workspace/repositories.conf ]] || exit 2; '
+            'cmp "$BLUEPRINT_FILE" config/blueprint.conf && '
+            'diff -r "$BLUEPRINT_GENERATED_DIR" config/generated || exit 2; '
             'echo bootstrap >> calls; [[ -z "${BUNDLE_TEST_BOOTSTRAP_FAIL:-}" ]] || exit 2; '
             'source modules/bundle/commands.sh; source modules/verification/ssh-identities.sh; '
             'GV_RUN_ID=bundle-fixture; '
@@ -2278,9 +2284,11 @@ class TopologyTests(unittest.TestCase):
             bundle.unpack(self.archive, target, '/Users/target')
         self.assertEqual(bundle.inspect_bundle(self.archive, '/Users/target')['selected_item_counts']['git-repositories'], 3)
         self.assertEqual(bundle.fingerprint(target), before)
-        with patch.object(bundle, 'recover') as recover, self.assertRaises(bundle.Unsupported):
+        with patch.object(bundle, 'CONFIG', target), patch.object(bundle, 'recover') as recover, \
+                patch.object(bundle, '_recover') as locked_recover, self.assertRaises(bundle.Unsupported):
             bundle.publish(self.stage)
         recover.assert_not_called()
+        locked_recover.assert_not_called()
         before_stage = bundle.fingerprint(self.stage)
         with self.assertRaises(bundle.Unsupported):
             bundle.narrow(self.stage, ['Workspace'])

@@ -21,14 +21,8 @@ warning() { echo "WARNING: $*"; }
 error() { echo "ERROR: $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
-mkdir() {
-    echo mkdir >> "$CALLS"
-    [[ "$MODE" != mkdir-fail ]] || return 1
-    if [[ "$MODE" == mkdir-partial ]]; then
-        command mkdir "$HOME/Library"
-        return 1
-    fi
-    command mkdir "$@"
+python3() {
+    command python3 -B "$PROJECT_ROOT/scripts/fixtures/vscode-settings-publication.py" "$MODE" "$CALLS" "$@"
 }
 cat() {
     [[ "$MODE" != source-read-error || "$1" != "$SOURCE" ]] || return 1
@@ -36,27 +30,11 @@ cat() {
 }
 cmp() {
     if [[ "$MODE" == cmp-error ]]; then return 2; fi
-    if [[ "$COPIED" == true ]]; then
+    if [[ -e "$CALLS.copied" ]]; then
         [[ "$MODE" != verify-error ]] || return 2
         [[ "$MODE" != verify-mismatch ]] || return 1
     fi
     command cmp "$@"
-}
-cp() {
-    echo cp >> "$CALLS"
-    if [[ "$2" == "$TARGET" ]]; then
-        [[ "$MODE" != backup-fail ]] || { printf partial > "$3"; return 1; }
-    else
-        [[ "$MODE" != copy-fail ]] || { printf partial > "$3"; return 1; }
-    fi
-    command cp "$@"
-}
-mv() {
-    echo mv >> "$CALLS"
-    [[ "$MODE" != publish-fail ]] || return 1
-    command mv "$@" || return $?
-    [[ "$3" != "$TARGET" ]] || COPIED=true
-    return 0
 }
 reset_case() {
     command rm -rf "$HOME/Library" "$SOURCE"
@@ -64,7 +42,7 @@ reset_case() {
     printf '// preserved comment\n{"editor.fontSize":14,}\n' > "$SOURCE"
     MODE=normal
     MODULE_CHANGED=false
-    COPIED=false
+    command rm -f "$CALLS.copied"
     : > "$CALLS"
 }
 run_case() {
@@ -127,7 +105,7 @@ for scenario in new different mkdir-fail mkdir-partial backup-fail copy-fail cop
             expect 0 true "$scenario settings copied and verified"
             command cmp -s "$SOURCE" "$TARGET" || fail 'copy lost source bytes'
             MODULE_CHANGED=false
-            COPIED=false
+            command rm -f "$CALLS.copied"
             : > "$CALLS"
             run_case
             expect 0 false "$scenario idempotent rerun"

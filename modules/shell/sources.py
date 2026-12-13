@@ -51,7 +51,7 @@ def reference(word, home):
 
 
 @contextmanager
-def parent(home, path, *, read_only=False):
+def parent(home, path, *, read_only=False, allow_hidden_library=False):
     if not portable(path) or history_path(path) or completion_cache(path):
         raise base.Invalid('unsafe_source_path')
     with base.home_directory(home) as (root, home_check):
@@ -61,7 +61,10 @@ def parent(home, path, *, read_only=False):
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 opened.append(child)
                 info = os.fstat(child)
-                if info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_flags:
+                # Finder can hide the user Library. Keep this flag in the pinned
+                # stamp and never clear it or accept it on a deeper component.
+                allowed = stat.UF_HIDDEN if allow_hidden_library and fd == root and part == 'Library' else 0
+                if info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_flags & ~allowed:
                     raise base.Invalid('unsafe_source_directory')
                 base.acl_safe(child)
                 links.append((fd, part, child, base.stamp(info)[:6]))
@@ -775,7 +778,7 @@ def inspect_predecessor(home, target, token):
     if not re.fullmatch('[a-f0-9]{32}', token):
         return 'invalid_publication'
     try:
-        with parent(home, target, read_only=True) as (directory, name, check):
+        with parent(home, target, read_only=True, allow_hidden_library=True) as (directory, name, check):
             for phase in ('pending', 'predecessor'):
                 prefix = '.macseed-shell-' + phase + '-' + token
                 try:
@@ -840,7 +843,7 @@ def release_empty_creations(home, item_directory, owner):
                             or record.get('predecessor', True) is not None):
                         raise base.Invalid('publication_uncertain')
                     target = record['target']
-                    with parent(home, target) as (directory, name, check):
+                    with parent(home, target, allow_hidden_library=True) as (directory, name, check):
                         completed = '.macseed-shell-predecessor-' + token
                         workspace = os.open(completed, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
                         try:
@@ -873,11 +876,16 @@ def release_empty_creations(home, item_directory, owner):
         os.close(fd)
 
 
-def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.MAX_BYTES, prepare=None, verify=None, tracked=False, create_only=False, insertions=None, replace_original=None):
+def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.MAX_BYTES,
+                    prepare=None, verify=None, tracked=False, create_only=False,
+                    insertions=None, replace_original=None, opaque=False):
     # Callers qualify the candidate; this publisher preserves metadata and races.
-    with parent(home, path) as (directory, name, recheck):
+    # Opaque replacements authorize only the exact observed bytes, including
+    # comments which could otherwise look like Shell source-management markers.
+    authorized = replace_original if opaque else None
+    with parent(home, path, allow_hidden_library=opaque) as (directory, name, recheck):
         try:
-            original, old, metadata = publication_source(directory, name, limit=limit, tracked=tracked)
+            original, old, metadata = publication_source(directory, name, limit=limit, tracked=tracked, created_content=authorized)
         except FileNotFoundError:
             original, old, metadata = b'', None, None
         if create_only and old is not None:
@@ -923,7 +931,7 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
                 raise base.Invalid('document_identity_unavailable')
             os.fsync(recovery); os.fsync(directory); recheck()
             if old is not None:
-                latest, observed, current_metadata = mutable_file(directory, name, limit=limit, tracked=tracked)
+                latest, observed, current_metadata = mutable_file(directory, name, limit=limit, tracked=tracked, created_content=authorized)
                 if (latest != original or base.stamp(observed) != base.stamp(old) or current_metadata != metadata
                         or (document is not None and document_id(directory, name, observed) != document)):
                     raise base.Invalid('target_changed')
@@ -948,7 +956,7 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
             # In a no-clobber Script creation the exact staged bytes may carry
             # source-manager comments. Directory ownership and inode checks still apply.
             actual, published, published_metadata = mutable_file(directory, name, limit=limit, tracked=tracked,
-                created_content=candidate if create_only else None)
+                created_content=candidate if create_only or opaque else None)
             if (actual != candidate or base.stamp(published)[:6] != base.stamp(staged)[:6]
                     or (old is not None and published_metadata != staged_metadata)):
                 raise base.Invalid('publication_uncertain')
@@ -964,7 +972,7 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
                 finally:
                     os.close(descriptor)
             if old is not None:
-                displaced, previous, previous_metadata = mutable_file(recovery, 'swap', limit=limit, tracked=tracked)
+                displaced, previous, previous_metadata = mutable_file(recovery, 'swap', limit=limit, tracked=tracked, created_content=authorized)
                 if (displaced != original or base.stamp(previous)[:8] != base.stamp(old)[:8]
                         or previous.st_mtime_ns != old.st_mtime_ns or previous_metadata != metadata
                         or (document is not None and document_id(recovery, 'swap', previous) != staged_document)):
