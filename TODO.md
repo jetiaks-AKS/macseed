@@ -29,6 +29,14 @@ retains the lookup-order collision and required safeguards.
   signed parser manifest anchor to authenticated Core release metadata in Stage 17.
 - [ ] Qualify Native behavior on supported platforms and retain selection,
   conflict, approval and repeat/no-op coverage for B4, B5, B6A and historical Bundles.
+- [ ] **Mandatory Stage 16 performance investigation.** The mixed Shell and SSH Keys
+  fixture with 512 functions exceeded the 180-second Native Preview deadline.
+  Measure Restore Prepare and Secure Compare separately, preserve read-only
+  behavior and reproduce against the same deadline. The [Corrective B request
+  qualification](docs/qualification/README.md#corrective-b-native-and-recovery)
+  covers admission through the first unlock with one function, 511 variables,
+  128 authorized Scripts and 32 selected SSH Keys. That run stopped before
+  import and leaves 512-function Preview performance unqualified.
 
 Existing references retain the
 [provider qualification limits](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
@@ -223,10 +231,8 @@ D1–D4/R5 implementation and automated integration are accepted. The real lifec
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
 - [ ] Qualify [Corrective A Core safety](docs/qualification/README.md#corrective-a-core-safety) in hosted CI separately from Stage 3C.
-- [ ] Complete Corrective B within the pre-Alpha functional freeze.
-- [ ] Address the independent review's Recovery follow-ups and preserve the
-  real-Mac qualification requirements below.
-- [ ] Complete the mandatory Logging & Diagnostics Audit.
+- [ ] Qualify [Corrective B Native and Recovery](docs/qualification/README.md#corrective-b-native-and-recovery) in hosted CI.
+- [ ] Complete the mandatory comprehensive Logging & Diagnostics Audit next.
   Check diagnostic usefulness, privacy, completeness and performance across every
   supported domain, including incomplete and uncertain recovery.
 - [ ] Qualify native installer Stop timing and detached/privileged process

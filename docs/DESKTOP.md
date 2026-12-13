@@ -1874,7 +1874,14 @@ is incomplete. Proven empty scope is a no-op, not Verified.
 
 No-change Preview shows **Already Matches** for observed satisfied rows and
 “No changes planned”; unknown or pending secure work prevents an all-matching claim.
-Zero-change plans do not enable Rebuild; Preview is not final Verify. Clean Result
+Zero-change plans require an eligible recovery receipt and automatic selection to
+enable Rebuild. Assisted App Store alone stays manual even with a receipt.
+When recovery blocks Secure Compare, Native retains the validated Preview and
+its specific Needs Attention reason. It skips comparison, requests no secrets
+and keeps Rebuild unavailable. Once the blocker clears, refresh Preview.
+Native checks the [bounded request](core/APPLICATION-INTERFACE.md#authenticated-secure-preview-comparison)
+with the proposed consent identifiers before opening confirmation. Confirmation
+and all separate approval checks still apply. Clean Result
 uses **Rebuild Completed** for the selected supported scope, with evidence-based
 category details. Process completion never substitutes for conformity; a stalled
 download needs fresh inspection after network/VPN recovery, not a hidden retry.
@@ -1897,6 +1904,16 @@ Latest category operation, Verification and Coverage records remain in memory
 for the current Restore even when the transport event window advances. This
 projection is separate from persistent diagnostic logs and is not a Resume journal.
 
+Process completion, the Verification verdict, record completeness and individual
+results are separate. Overall success requires the current plan, successful
+execution, consistent counts and complete positive Verification evidence.
+Selected predicates must agree with their records. The additional SSH importer
+receipt does not increase that total. Missing, invalid or truncated evidence
+cannot establish overall success. Independently verified requirements remain
+visible even when another step fails. A confirmed failure before process launch
+shows neutral **Not Run**. A launched operation without a valid terminal outcome
+retains the interruption warning.
+
 Result finalizes categories independently from complete, plan-bound Verification
 of their selected requirements. Missing operation receipts alone are not failures;
 Verification confirms final state, not which client performed a mutation. Auxiliary
@@ -1904,8 +1921,8 @@ macOS process restarts are execution steps, not final-state requirements: comple
 `stored_preference` evidence must cover every selected setting, without requiring
 restart receipts. The Screenshots location preference and its destination directory
 have distinct requirement identities. Result checks the directory against its
-`directory` verification record. Other auxiliary actions require execution evidence or a clean
-authoritative outcome. Insufficient final evidence is **Unverified**; **Awaiting
+`directory` verification record. Other auxiliary actions require execution evidence.
+Insufficient final evidence is **Unverified**. **Awaiting
 Verification** is reserved for running work.
 A structured `stale_plan` with `failed_before_mutation`, explicit no target mutation,
 and `verification.status=not_run` shows neutral **Not Run** for categories with no

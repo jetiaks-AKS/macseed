@@ -285,6 +285,41 @@ checks passed. The cases use fixture homes and injected failures. Hosted
 qualification of Corrective A, representative real-Mac recovery and independent
 security qualification remain open.
 
+### Corrective B Native and Recovery
+
+Local work started at `976418f` with Corrective A hosted qualification still
+pending in CI #204. CI #202 covers Stage 3C only.
+
+| Finding | Focused evidence |
+| --- | --- |
+| P1-05 mixed requests | Reproduced overflow in the repeated Shell selection. Checked both copies against the same bounded manifest, rejected changed scope and tested the pre-confirmation size check and a confirmed failure before process launch. |
+| P1-06 blocked Preview | A missing operation collection receipt previously became a generic Secure Compare error. The validated Preview retains the specific reason, makes no secret request and keeps Rebuild disabled. |
+| P1-07 Result | Exercised missing, inconsistent, truncated and invalid evidence, independent Launcher failure and verified requirements, and distinct predicate and item counts. |
+| P2-01 Homebrew | Native exits 124 through 132 cannot impersonate supervisor decisions. Collected Formula and Cask metadata failures with exit 129 leave installation blocked without creating a false recovery journal. Separate cases cover stalls, Stop, cancellation and authorization denial. |
+| P2-02 Secure-only | Exercised successful final Verification and a deliberately shortened deadline in a disposable copy. The timeout preserves imported key bytes and leaves an unknown-consequences fence when collection is unconfirmed. |
+| P2-04 Assisted App Store | A collected predecessor previously allowed manual-only Execute. Preview retains the receipt. Execute refuses publication and mutation. Selecting automatic work preserves the existing recovery path. |
+
+The canonical runner passed 28 distinct focused Core and test-inventory cases
+across nine suites. The supervised Native runner passed 14 individual scenarios
+in RestoreTests and PresentationTests. Both secure passphrase and request-budget
+fixtures compare the full target HOME at Preview. Cancelled or rejected Execute
+permits only the checked admission directories, owner lock, corresponding
+quiescent receipt and direct parent metadata changes. Post-import Stop and
+injected failure preserve verified keys and block re-entry without collection.
+
+The maximum mixed request used 512 declarations (one function and 511 variables),
+128 authorized Scripts and 32 selected SSH Keys. Execute used 1,012 of 4,096
+wire bytes and 121,773 of 262,144 private manifest bytes in this fixture.
+It reached the first Bundle unlock and was cancelled before import. This checks
+request admission only. A separate 512-function fixture exceeded the existing
+180-second Preview test deadline. That timing remains unqualified.
+
+Canonical lint, Bash syntax and whitespace checks passed. These are disposable
+local fixtures. Hosted qualification, representative
+real-Mac recovery, independent security review and packaged clean-Mac gates
+remain open. Functional scope stays frozen until Alpha / Early Access. The
+mandatory comprehensive Logging & Diagnostics Audit is next.
+
 ## Reports
 
 - [Mixed Native SSH Configuration procedure](SSH-CONFIGURATION-NATIVE-PROCEDURE.md) covers the v3–v5 recovery deferred to Final Qualification and records the accepted operator Capture and read-only Check.

@@ -347,6 +347,13 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Rebuild supports large mixed Shell and SSH Keys selections within the existing
+  request limits. Secure Preview preserves recovery blockers without asking for
+  secrets. Result distinguishes failure to start, incomplete Verification and
+  individually confirmed changes.
+* Homebrew failures retain their native meaning. Secure-only Rebuild observes
+  the final Verification deadline. Recovery keeps App Store-only work manual.
+
 * CLI and Desktop coordinate configuration publication and recovery. Rebuild
   preserves concurrent VS Code settings edits for review. Capture and Rebuild
   report committed files even if cleanup fails. Capture stops on interrupted

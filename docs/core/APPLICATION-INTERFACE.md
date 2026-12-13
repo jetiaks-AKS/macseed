@@ -715,9 +715,12 @@ fit, Native writes an operation-private `shell-scripts-request.json` under Core'
 existing TMPDIR, removes those fields from the wire request and supplies
 `script_manifest: "<SHA-256 of exact manifest bytes>"`. The manifest is bounded to
 256 KiB, mode 0600, owned, regular and single-link in an owned 0700 operation
-directory. It has `{version: 5, operation_id, parameters}`; only `scripts`,
-`shell_script_paths`, `shell_script_ids`, `shell_script_selection` and `shell_items`
-are permitted. `shell_items` supplies the otherwise absent `selection.items.shell-zsh`
+directory. It has `{version: 5, operation_id, parameters}`. Allowed fields are
+`scripts`, `shell_script_paths`, `shell_script_ids`, `shell_script_selection`,
+`shell_items` and, only for Secure Restore Execute, `comparison_shell_items`.
+The latter carries the exact second copy from `secure_comparison.selection`.
+Both ordered lists and both remaining selections must agree before expansion.
+`shell_items` supplies the otherwise absent `selection.items.shell-zsh`
 subset. The legacy bound is 384 alias/file identities. Restore Prepare, Execute
 and Secure Restore Compare can carry a typed Shell subset of up to 512 declarations
 (including at most 256 aliases) plus 128 Scripts. Larger-than-legacy subsets require
@@ -857,8 +860,10 @@ selected item domains. Native Prepare and Compare share the same compact request
 Prepare's canonical expansion is still validated against the exact inspected scope.
 The receipt retains that compact representation for Execute, which accepts either
 its validated request selection or the matching canonical plan selection. Partial
-whitelists stay explicit. The global 4096-byte request limit is unchanged; a scope
-that still exceeds it fails before launch, never truncates or widens selection.
+whitelists stay explicit. Native checks the complete proposed Execute encoding,
+including the consent identifiers, before presenting confirmation. The global
+4096-byte request limit remains in force. Oversized selections fail before launch
+without truncation, substitution or implied consent.
 
 Executable decisions carry a 64-hex digest of the relevant
 owned target metadata and bytes, observed before and after strict comparison;
@@ -1445,7 +1450,10 @@ A bounded `recovery_reason` explains blocked conditions in Needs Attention and
 View Log. For support, `external_state.py --inspect-recovery` reads the same
 operation evidence. Inspection and Check only read the durable evidence. An
 eligible receipt contributes a private digest to the plan, even when selected
-payloads already match. Execute rechecks the digest, all independent domain
+automatic payloads already match. Assisted App Store selection alone remains
+read-only. A collected predecessor stays in place, eligibility is false and
+Execute rejects `no_executable_work` before publication. With automatic work
+selected, Execute rechecks the digest, all independent domain
 gates, selection and consent, then reserves the predecessor under its exclusive
 lock before publication. Cancelling before admission leaves the receipt intact.
 The admission step archives the predecessor and establishes the successor
@@ -1592,6 +1600,13 @@ Cask dependencies are recursively qualified before planning native installation;
 accepted skips also seed the Homebrew dependency gate. Broken registered dependencies
 are not silently treated as repairable by a parent install. Selection and prepared-plan binding remain intact.
 
+Native Homebrew exit numbers alone cannot indicate a timeout, user Stop,
+authorization decision or observation failure. The bridge requires the matching
+supervisor decision. A collected `brew info` failure prevents installation.
+Its exit code cannot declare unknown lifecycle consequences. Other nonzero
+native exits remain failures, subject to the same independent collection and
+resource checks.
+
 A stalled item records `failure` / `item_stalled_timeout`. Core terminates its
 owned process tree, including descendants in Homebrew-created process groups,
 within a private session using TERM followed by KILL. Other selected independent
@@ -1601,6 +1616,11 @@ failed/unverified-item ledger, cleared only by local Verify; failed dependencies
 Unknown dependency metadata blocks that item with `dependency_observation_failed`.
 Existing prerequisite gates and execution order remain authoritative. This
 watchdog does not cover unowned VS Code app processes, MAS or other domains.
+
+Secure-only Bootstrap uses the same traversal evidence, Stop checkpoints and
+900-second final Verification deadline as mixed execution. A deadline cannot
+undo import or establish quiescence. Missing collection evidence retains the
+recovery fence.
 
 Normal final Verification still runs after item failures. Core retains failure
 exit `2` and `bootstrap_failed`; additive `independent_work_completed=true` means
@@ -1756,6 +1776,13 @@ a second observer. `verification` contains status, verdict and counts. Restore
 places details in `verification.details`; Compare uses `records`. Detail objects
 contain `status`, `verification_records`, `coverage_records`, `operation_records`,
 `diagnostics`, `module_outcomes`.
+
+For Restore, `selected_count` equals the sum of `verified_count`,
+`mismatch_count` and `unverified_count`. A successful process exit does not
+establish a complete verdict. Native checks the selected verdict against
+the reported counts, detail status and individual Verification records.
+An independent operation failure can leave selected conformity intact while
+preventing overall success.
 
 | Record | Fields / meaning |
 |---|---|
