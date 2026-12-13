@@ -955,10 +955,34 @@ if [[ "$MODE" == "--bootstrap" || "$MODE" == "--dry-run" ]]; then
 fi
 
 
+bootstrap_final_verification() {
+    if [[ -n "${MACSEED_HOMEBREW_STOP:-}" ]]; then
+        python3 -B modules/core/application-interface/homebrew_stop.py || { [[ ${ERROR_COUNT:-0} -eq 0 ]] || exit 2; exit 132; }
+    fi
+    if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true && -d "${MACSEED_ITEM_STATE_DIR:-}" &&
+          ! -f "$MACSEED_ITEM_STATE_DIR/external-tool-active.json" ]]; then
+        # Traversal completed; individual outcomes and final Verification still own success.
+        : > "$MACSEED_ITEM_STATE_DIR/execution-complete"
+    fi
+    toolkit_exit_code
+    bootstrap_operation_result=$?
+    if [[ $bootstrap_operation_result -eq 2 ]]; then
+        verification_operation orchestration bootstrap execute failure
+    else
+        verification_operation orchestration bootstrap execute success
+    fi
+    application_stop_checkpoint
+    if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true && -d "${MACSEED_ITEM_STATE_DIR:-}" ]]; then
+        : > "$MACSEED_ITEM_STATE_DIR/verification-active"
+    fi
+    verification_run
+    application_stop_checkpoint
+}
+
 if [[ "$MODE" == --bootstrap && "${MACSEED_APPLICATION_EXECUTION:-false}" == true &&
       "${MACSEED_APPLICATION_SECURE_ONLY:-false}" == true ]]; then
     [[ "${GV_SECURE_STATE:-}" == received ]] || { close_logger; exit 2; }
-    verification_run
+    bootstrap_final_verification
     show_summary
     toolkit_exit_code
     result=$?
@@ -1121,27 +1145,7 @@ case "$MODE" in
 esac
 
 if [[ "$MODE" == --bootstrap ]]; then
-    if [[ -n "${MACSEED_HOMEBREW_STOP:-}" ]]; then
-        python3 -B modules/core/application-interface/homebrew_stop.py || { [[ ${ERROR_COUNT:-0} -eq 0 ]] || exit 2; exit 132; }
-    fi
-    if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true && -d "${MACSEED_ITEM_STATE_DIR:-}" &&
-          ! -f "$MACSEED_ITEM_STATE_DIR/external-tool-active.json" ]]; then
-        # Traversal completed; individual outcomes and final Verification still own success.
-        : > "$MACSEED_ITEM_STATE_DIR/execution-complete"
-    fi
-    toolkit_exit_code
-    bootstrap_operation_result=$?
-    if [[ $bootstrap_operation_result -eq 2 ]]; then
-        verification_operation orchestration bootstrap execute failure
-    else
-        verification_operation orchestration bootstrap execute success
-    fi
-    application_stop_checkpoint
-    if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true && -d "${MACSEED_ITEM_STATE_DIR:-}" ]]; then
-        : > "$MACSEED_ITEM_STATE_DIR/verification-active"
-    fi
-    verification_run
-    application_stop_checkpoint
+    bootstrap_final_verification
 fi
 
 show_summary

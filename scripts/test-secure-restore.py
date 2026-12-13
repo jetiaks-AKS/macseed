@@ -221,6 +221,40 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertFalse((self.home / '.ssh').exists())
         self.assertFalse(list(self.private_temp.glob('mbt-bundle-*')))
 
+    def test_secure_only_final_verification_deadline(self):
+        private, public = self.fixture()
+        verifier = self.project / 'modules/verification/verification.sh'
+        text = verifier.read_text()
+        anchor = 'verification_run() {'
+        self.assertEqual(text.count(anchor), 1)
+        verifier.write_text(text.replace(anchor, anchor + '''
+    if [[ "${MACSEED_APPLICATION_SECURE_ONLY:-}" == true ]]; then
+        touch "$HOME/verification-entered"
+        sleep 3
+    fi'''))
+        supervisor = self.project / 'modules/core/application-interface/execution.py'
+        text = supervisor.read_text()
+        anchor = 'self.observation_deadline = time.monotonic() + 900\n'
+        self.assertEqual(text.count(anchor), 1)
+        supervisor.write_text(text.replace(anchor, """Path(os.environ['HOME'], 'deadline-armed').touch()
+                self.observation_deadline = time.monotonic() + .5
+"""))
+        status, events, _ = self.peer()
+        self.assertTrue((self.home / 'verification-entered').exists())
+        self.assertTrue((self.home / 'deadline-armed').exists())
+        data = events[-1]['data']
+        self.assertEqual((status, data['code']), (2, 'privileged_lifecycle_unknown'))
+        self.assertTrue(data['unknown_consequences'])
+        self.assertEqual(data['recovery_reason'], 'operation_collection_missing')
+        fence = self.home / 'Library/Application Support/Macseed/ExternalProcesses/active.json'
+        self.assertEqual(json.loads(fence.read_bytes())['state'], 'unknown_consequences')
+        self.assertTrue(data['independent_work_completed'])
+        self.assertEqual(data['verification']['details']['status'], 'partial')
+        self.assertNotEqual(data['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual(data['secure_restore_status'], 'completed')
+        self.assertEqual((self.home / '.ssh/id_disposable').read_bytes(), private)
+        self.assertEqual((self.home / '.ssh/id_disposable.pub').read_bytes(), public)
+
     def test_real_secure_import_and_global_verification(self):
         private, public = self.fixture()
         status, events, challenges = self.peer()
@@ -230,6 +264,7 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertEqual(data['secure_restore_status'], 'completed')
         self.assertTrue(data['target_mutation_may_have_started'])
         self.assertEqual(data['verification']['verified_count'], 1, data)
+        self.assertTrue(data['independent_work_completed'])
         details = data['verification']['details']
         self.assertEqual(details['status'], 'complete')
         self.assertTrue(any(row['domain'] == 'secure-ssh-identities' and

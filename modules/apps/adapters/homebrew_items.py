@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core/application-interface'))
 from item_execution import ItemExecutor, STALLED, BLOCKED, UNOBSERVABLE, OBSERVATION_FAILED, CANCELLED
-from .homebrew_lifecycle import UNKNOWN, WriteAhead, pending as lifecycle_pending, operation_unknown, quarantine
+from .homebrew_lifecycle import UNKNOWN, WriteAhead, pending as lifecycle_pending, operation_unknown, quarantine, supervised_status
 
 
 def valid_name(name):
@@ -41,7 +41,7 @@ class BrewItemExecutor(ItemExecutor):
             with WriteAhead(kind, name) as lease:
                 self.inherited_fds = (lease.descriptor,)
                 status, raw = self.run(['brew', 'info', '--json=v2', '--' + kind, name], capture=True)
-                status = lease.finish(status, not self.unquiescent)
+                status = lease.finish(supervised_status(self, status), not self.unquiescent)
         finally:
             self.inherited_fds = previous
         if status or self.unquiescent:

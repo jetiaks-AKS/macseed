@@ -312,6 +312,11 @@ def restore_unpack(*args, **kwargs):
     return bundle.unpack(*args, **kwargs)
 
 
+def assisted_only(selection, include_secure):
+    # A collected predecessor cannot supply automatic work or installation consent.
+    return not include_secure and not selection['categories'] and set(selection['items']) == {'app-store'}
+
+
 @contextmanager
 def prepared_restore(path, disabled_groups, include_secure, selection=None, installer_preparations=None, *, workspace_preview=False, destinations=None, ssh_approvals=None, shell_script_selection=None):
     if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
@@ -502,7 +507,8 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             requirements['conditions'].append(dict(domain='homebrew-casks', code='privileged_lifecycle_unknown',
                                                    status='external_action_required', scope='operation'))
         if operation_reason != 'clear':
-            requirements['operation_recovery'] = dict(reason=operation_reason, eligible=operation_binding is not None)
+            requirements['operation_recovery'] = dict(reason=operation_reason,
+                eligible=operation_binding is not None and not assisted_only(requested_selection, include_secure))
         blocked_reason = (operation_reason if operation_reason != 'clear' and operation_binding is None else
                           resource_reason if resource_state != 'clear' and (resource_state, resource_reason)
                           not in homebrew_lifecycle.FRESH_CASK else None)
@@ -1146,6 +1152,8 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         "recomputed_id": plan["prepared_plan_id"], "components": plan["plan_diagnostics"]}
                     raise ExecuteFailed("stale_plan")
                 state["prepared_plan_id"] = plan["prepared_plan_id"]
+                if assisted_only(plan['selection'], include_secure):
+                    raise ExecuteFailed('no_executable_work')
                 if include_secure and destinations is not None and secure_comparison is None:
                     raise ExecuteFailed('stale_plan')
                 if secure_comparison is not None:

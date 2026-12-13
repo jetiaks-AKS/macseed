@@ -207,7 +207,10 @@ apply_macos_components
         spec = importlib.util.spec_from_file_location('checkpoint_core', ROOT / 'modules/core/application-interface/core.py')
         core = importlib.util.module_from_spec(spec); spec.loader.exec_module(core)
         plan_id = 'a' * 64
-        plan = {'prepared_plan_id': plan_id, 'has_executable_changes': True, 'readiness': {'conditions': []}, 'error_count': 0}
+        domain, formula = 'homebrew-packages', 'jq'
+        selection = {'categories': [], 'items': {domain: [core.restore_selection.identity(domain, formula)]}}
+        plan = {'prepared_plan_id': plan_id, 'selection': selection, 'has_executable_changes': True,
+                'readiness': {'conditions': []}, 'error_count': 0}
         (self.base / 'blueprint.conf').write_text('fixture')
         @contextmanager
         def prepared(*args, **kwargs):
@@ -224,7 +227,7 @@ apply_macos_components
         with patch.dict(os.environ, {'MACSEED_GRACEFUL_FD': str(self.read_fd)}), \
              patch.object(core, 'Controller', return_value=self.control), \
              patch.object(core, 'prepared_restore', prepared), patch.object(core, 'readiness'), \
-             patch.object(core.bundle, 'parse_blueprint', return_value=({}, {})), \
+             patch.object(core.bundle, 'parse_blueprint', return_value=({domain: [formula]}, {})), \
              patch.object(core.bundle, 'archive_read', return_value='digest'), \
              patch.object(core.bundle, 'fingerprint', return_value='digest'), \
              patch.object(core.bundle, 'RECOVERY', self.base / 'no-recovery'), \

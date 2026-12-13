@@ -797,6 +797,33 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
         self.assertFalse(events[-1]['data']['publication_started'])
         self.assertEqual(fence.read_bytes(), retained)
 
+    def test_collected_operation_cannot_authorize_assisted_only_rebuild(self):
+        f = self.restore()
+        f.mas_fixture()
+        f.pack()
+        selection = dict(categories=['app-store'], items={})
+        with patch.dict(os.environ, HOME=str(f.home)):
+            with external_state.Lifecycle(f.home) as owner:
+                receipt = dict(owner.value, contract=2, state='collected',
+                               quiescence_confirmed=True, target=owner.target)
+                external_state.journal(None, receipt, owner.directory_fd)
+        fence = external_state.directory(f.home) / 'active.json'
+        retained = fence.read_bytes()
+        plan = f.plan_result(selection=selection)
+        self.assertFalse(plan['has_executable_changes'])
+        self.assertEqual(plan['readiness']['operation_recovery']['reason'], 'operation_collected')
+        self.assertEqual(fence.read_bytes(), retained)
+        result, events = f.execute(plan['prepared_plan_id'], selection=selection)
+        self.assertEqual((result.returncode, events[-1]['type']), (2, 'failed'))
+        self.assertEqual(events[-1]['data']['code'], 'no_executable_work')
+        self.assertFalse(plan['readiness']['operation_recovery']['eligible'])
+        self.assertFalse(events[-1]['data']['publication_started'])
+        self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
+        self.assertEqual(fence.read_bytes(), retained)
+        self.assertFalse((f.root / 'mas-log').exists())
+        self.assertFalse((f.home / 'Projects').exists())
+        self.assertTrue(f.plan_result()['readiness']['operation_recovery']['eligible'])
+
     def test_collected_operation_fresh_preview_rebuild_check_and_noop(self):
         f = self.restore()
         f.allow_application_bootstrap()

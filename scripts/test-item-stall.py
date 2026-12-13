@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
-from item_execution import ItemExecutor, StallTimer, STALLED, CANCELLED
+from item_execution import ItemExecutor, StallTimer, STALLED, CANCELLED, UNOBSERVABLE
 sys.path.insert(0, str(ROOT / 'modules/apps'))
 from brew_items import BrewItemExecutor, valid_name
 sys.path.insert(0, str(ROOT / 'modules/apps/adapters'))
@@ -296,6 +296,41 @@ class FormulaQuiescenceTests(unittest.TestCase):
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
         self.assertEqual(journal.stat().st_mode & 0o777, 0o600)
         self.assertTrue(lifecycle.pending())
+
+    def test_native_info_exit_cannot_create_an_unknown_lifecycle(self):
+        for kind in ('formula', 'cask'):
+            with self.subTest(kind=kind):
+                environment, items = self.environment()
+                with environment:
+                    brew = items.parent / 'brew'
+                    brew.write_text('#!/bin/bash\necho "$*" >> "$MACSEED_ITEM_STATE_DIR/launched"\nexit 129\n')
+                    brew.chmod(0o700)
+                    os.environ['PATH'] = str(brew.parent) + ':/usr/bin:/bin'
+                    executor = BrewItemExecutor()
+                    status = executor.execute(kind, 'fixture', ['brew', 'install', 'fixture'], items)
+                    self.assertEqual((items / 'launched').read_text(), f'info --json=v2 --{kind} fixture\n')
+                    self.assertTrue(executor.collected)
+                    self.assertEqual(status, UNOBSERVABLE)
+                    self.assertEqual(executor.reason, 'dependency_observation_failed')
+                    self.assertFalse(lifecycle.pending())
+                    self.assertFalse((items / 'external-tool-active.json').exists())
+
+    def test_native_formula_exit_is_not_a_supervisor_decision(self):
+        for code in range(124, 133):
+            with self.subTest(code=code):
+                environment, items = self.environment()
+                with environment, patch.object(lifecycle.signal, 'signal'), \
+                        patch.object(sys, 'argv', ['lifecycle', '--formula', 'fixture']):
+                    brew = items.parent / 'brew'
+                    brew.write_text('#!/bin/bash\n[[ "$*" == "install fixture" ]] || exit 99\n'
+                                    'echo "$*" > "$MACSEED_ITEM_STATE_DIR/launched"\n'
+                                    f'exit {code}\n')
+                    brew.chmod(0o700)
+                    os.environ['PATH'] = str(brew.parent) + ':/usr/bin:/bin'
+                    status = lifecycle.main()
+                    self.assertEqual((items / 'launched').read_text(), 'install fixture\n')
+                    self.assertEqual(status, 1)
+                    self.assertFalse(lifecycle.pending())
 
     def test_native_exit_zero_failure_and_timeout_retain_uncertainty(self):
         for status in (0, 1, STALLED):
@@ -582,6 +617,7 @@ class FormulaDurabilityTests(unittest.TestCase):
                         # Nested lifecycle borrows the same durable record. It
                         # cannot clear the parent's evidence even after exit 0.
                         child = ItemExecutor()
+                        child.reason = {STALLED: 'item_stalled_timeout', 127: 'progress_observation_failed'}.get(status)
                         with patch.object(lifecycle, 'ItemExecutor', return_value=child), \
                              patch.object(child, 'run', return_value=(status, b'')), \
                              patch.object(lifecycle.signal, 'signal'), \

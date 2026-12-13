@@ -1496,7 +1496,7 @@ with patch.object(life, 'journal', publish), patch.object(resources, 'inventory'
         with patch.object(lifecycle.ItemExecutor, 'run', side_effect=[(0, b''), (130, b'')]), patch.object(lifecycle, 'requalify', return_value=True):
             self.assertEqual(lifecycle.authorized_run('reinstall', 'generic-example', 'a' * 64), lifecycle.UNKNOWN)
         self.assertTrue(lifecycle.pending())
-        self.assertEqual(json.loads((lifecycle.state_directory() / 'active.json').read_text())['cause'], 'cancelled')
+        self.assertEqual(json.loads((lifecycle.state_directory() / 'active.json').read_text())['cause'], 'item_install_failed')
         self.assertTrue((self.item / 'external-tool-active.json').exists())
         with patch.object(lifecycle.ItemExecutor, 'run') as execute:
             self.assertEqual(lifecycle.authorized_run('install', 'generic-example', 'a' * 64), lifecycle.UNKNOWN)
@@ -1529,6 +1529,22 @@ with patch.object(life, 'journal', publish), patch.object(resources, 'inventory'
             self.fail('foreign completion admitted')
         self.assertEqual(lifecycle.quarantine('formula', 'next'), lifecycle.UNKNOWN)
         self.assertEqual((directory / 'active.json').read_bytes(), original)
+
+    def test_authorization_and_supervisor_codes_require_distinct_evidence(self):
+        for status in range(124, 133):
+            with patch.object(lifecycle.ItemExecutor, 'run', return_value=(status, b'')) as execute:
+                self.assertEqual(lifecycle.authorized_run('install', 'generic-example', 'a' * 64), lifecycle.DENIED)
+                execute.assert_called_once_with(['/usr/bin/sudo', '-A', '-v'])
+        def cancel(executor, command, capture=False):
+            if command[0] == '/usr/bin/sudo':
+                return 0, b''
+            executor.reason = 'cancelled'
+            return lifecycle.CANCELLED, b''
+        with patch.object(lifecycle.ItemExecutor, 'run', cancel), patch.object(lifecycle, 'requalify', return_value=True):
+            self.assertEqual(lifecycle.authorized_run('install', 'generic-example', 'a' * 64), lifecycle.UNKNOWN)
+        self.assertTrue(lifecycle.pending())
+        self.assertEqual(json.loads((lifecycle.state_directory() / 'active.json').read_text())['cause'], 'cancelled')
+        self.assertTrue((self.item / 'external-tool-active.json').is_file())
 
     def test_native_132_requires_proven_prelaunch_stop(self):
         def native(executor, command, capture=False):

@@ -569,6 +569,17 @@ def requalify(operation, token, qualification):
     return value.get('qualification_id') == qualification and value.get('authorization_required') is True
 
 
+def supervised_status(executor, status):
+    """Only the supervisor can issue a control status across the Bash bridge."""
+    if not status:
+        return 0
+    if status == 132 and executor.stopped_before_launch:
+        return status
+    reason = {STALLED: 'item_stalled_timeout', OBSERVATION_FAILED: 'progress_observation_failed',
+              CANCELLED: 'cancelled'}.get(status)
+    return status if reason and executor.reason == reason else 1
+
+
 def authorized_run(operation, token, qualification):
     if os.getuid() == 0 or os.geteuid() != os.getuid() or operation not in ('install', 'reinstall'):
         return DENIED
@@ -607,6 +618,7 @@ def authorized_run(operation, token, qualification):
             for name in ('SUDO_PROMPT', 'SUDO_USER', 'SUDO_UID', 'SUDO_GID'):
                 os.environ.pop(name, None)
             status, _ = executor.run(['/usr/bin/sudo', '-A', '-v'])
+            status = supervised_status(executor, status)
             if status:
                 return status if status in (CANCELLED, STALLED, OBSERVATION_FAILED) else DENIED
             # Authorization can take arbitrarily long. It is not permission to
@@ -633,6 +645,7 @@ def authorized_run(operation, token, qualification):
                 journal(None, record, directory_fd)
                 stamp = os.stat('active.json', dir_fd=directory_fd, follow_symlinks=False)
                 status, _ = executor.run(['brew', operation, '--cask', token])
+                status = supervised_status(executor, status)
                 if (not owns_lock() or os.pread(lock.fileno(), 65, 0) != owner.encode()
                         or not os.path.samestat(os.fstat(directory_fd), os.stat(directory, follow_symlinks=False))
                         or not os.path.samestat(os.fstat(marker), os.stat(os.environ['MACSEED_ITEM_STATE_DIR'], follow_symlinks=False))
@@ -750,7 +763,8 @@ def unprivileged_run(operation, token, qualification, prefix):
             if status == 0 and read_state(fd) == completed:
                 os.unlink('active.json', dir_fd=fd)
             os.fsync(fd)
-            return status
+            # Keep the actual exit in the private terminal receipt above.
+            return supervised_status(executor, status)
         finally:
             os.close(scope)
 
@@ -771,7 +785,7 @@ def main():
                 status, _ = executor.run(['brew', 'install', sys.argv[2]])
                 if executor.unquiescent:
                     return quarantine('formula', sys.argv[2], executor.reason)
-                return lease.finish(status, True)
+                return lease.finish(supervised_status(executor, status), True)
         if sys.argv[1:] == ['--inspect-cask-resources']:
             state, reason = inspect_lifecycle()
             print(json.dumps(dict(state=state, reason=reason)))
