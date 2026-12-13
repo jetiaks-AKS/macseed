@@ -291,7 +291,7 @@ struct RestoreTaskPresentation {
                     state = .completed
                 } else if operationProgress && (operation?["outcome"]?.string == "noop" || ["already_satisfied", "satisfied"].contains(activity?.data?["state"]?.string ?? "")) {
                     state = .matching
-                } else if !operationProgress && (observed?["conformity"]?.string == "verified" || result?.outcome == .clean) {
+                } else if !operationProgress && observed?["conformity"]?.string == "verified" {
                     state = .completed
                 } else if !operationProgress && observed != nil {
                     state = .unverified
@@ -359,9 +359,10 @@ struct RestoreTaskPresentation {
                 if conformities.contains("unsupported") { labels.append("Unsupported") }
                 if conformities.contains("unresolved") { labels.append("Unresolved") }
                 if conformities.contains("unverified") { labels.append("Unverified") }
-                let environmentPredicate = entry.flatMap { $0.domain == "shell-zsh" ? CoreCaptureInventoryRow.Item.environmentPredicate($0.itemID) : nil }
-                let hasExpectedPredicate = environmentPredicate.map { predicates[$0]?["support"]?.string == "supported" } ?? true
-                if entry?.action != "restart_process" && !predicates.isEmpty && conformities == ["verified"] && hasExpectedPredicate { labels.append("Verified") }
+                let confirmed = entry.map {
+                    Self.hasVerifiedRequirements(entries: [$0], observations: Array(predicates.values), operations: operations)
+                } ?? false
+                if entry?.action != "restart_process" && confirmed { labels.append("Verified") }
                 if labels.isEmpty { labels = ["Unverified"] }
                 let technical = ([operation, activity?.data].compactMap { $0 } + Array(predicates.values))
                     .map { row in ["domain", "item_id", "action", "state", "outcome", "predicate", "conformity", "reason", "record_id"].compactMap { key in row[key]?.string.map { key + ": " + $0 } }.joined(separator: " · ") }
@@ -386,10 +387,8 @@ struct RestoreTaskPresentation {
                         && operation == nil && !completedActivity && activity == nil,
                     resultEvidenceAvailable: operation != nil || activity != nil || observed != nil,
                     verificationEvidenceAvailable: observed != nil,
-                    resultVerificationComplete: result == nil ? nil : entry.map {
-                        Self.hasVerifiedRequirements(entries: [$0], observations: Array(predicates.values), operations: operations)
-                    },
-                    resultNotRun: result != nil && result?.outcome != .interrupted
+                    resultVerificationComplete: result == nil ? nil : confirmed,
+                    resultNotRun: result?.failedBeforeLaunch == true || result != nil && result?.outcome != .interrupted
                         && result?.structuredEvidence?["target_mutation_may_have_started"]?.boolean == false
                         && result?.structuredEvidence?["unknown_consequences"]?.boolean != true
                         && operation == nil && activity == nil && observed == nil,
@@ -457,7 +456,7 @@ struct RestoreTaskPresentation {
                 output.append(domain)
                 continue
             }
-            if operationProgress {
+            if operationProgress || result != nil {
                 let entries = displayItems.compactMap { item -> CoreRestorePreparation.Row? in
                     guard let index = Int(item.id.replacingOccurrences(of: "restore-", with: "")), plan.plan.indices.contains(index) else { return nil }
                     return plan.plan[index]
@@ -537,11 +536,11 @@ struct RestoreTaskPresentation {
                     && !operations.contains { domainScope.contains($0["domain"]?.string ?? "") }
                     && scopedVerification.isEmpty && coverage.isEmpty
                     && !events.contains { $0.type == "execution_event" && domainScope.contains($0.data?["domain"]?.string ?? "") }
-                if untouchedStalePlan {
+                if untouchedStalePlan || result?.failedBeforeLaunch == true {
                     domain.confirmedFinalState = .notRun
                 } else if result != nil {
                     if problem { domain.confirmedFinalState = .attention }
-                    else if result?.outcome == .clean || (finalComplete && allVerified) {
+                    else if finalComplete && allVerified {
                         domain.confirmedFinalState = displayItems.allSatisfy { $0.status == .matching } ? .matching : .completed
                     } else {
                         domain.confirmedFinalState = .unverified
@@ -557,8 +556,6 @@ struct RestoreTaskPresentation {
                 }) {
                     domain.confirmedFinalState = .awaitingVerification
                 }
-            } else if result?.outcome == .clean {
-                domain.confirmedFinalState = displayItems.allSatisfy { $0.status == .matching } ? .matching : .completed
             }
             output.append(domain)
         }
@@ -569,7 +566,7 @@ struct RestoreTaskPresentation {
         let evidence = CoreSecureRestoreEvidence(events: events, payload: result?.structuredEvidence)
         let outcome = evidence.operation?["outcome"]?.string
         let reason = evidence.operation?["reason"]?.string ?? item.reason
-        let noMutation = result != nil && result?.outcome != .interrupted
+        let noMutation = result?.failedBeforeLaunch == true || result != nil && result?.outcome != .interrupted
             && result?.structuredEvidence?["target_mutation_may_have_started"]?.boolean == false
             && result?.structuredEvidence?["unknown_consequences"]?.boolean == false && (evidence.operation == nil || outcome == "cancelled")
         let cancelled = outcome == "cancelled"
@@ -643,7 +640,9 @@ struct RestoreTaskPresentation {
                     ? "directory" : "stored_preference"
                 guard observed.contains(where: { $0["predicate"]?.string == expected }) else { return false }
             }
-            return !observed.isEmpty && observed.allSatisfy { $0["conformity"]?.string == "verified" }
+            return !observed.isEmpty && observed.allSatisfy {
+                $0["conformity"]?.string == "verified" && ($0["support"] == nil || $0["support"]?.string == "supported")
+            }
         }
     }
     static func executionState(_ items: [TaskItemPresentation], activity: TaskRowState?) -> TaskRowState {
@@ -705,13 +704,20 @@ struct RestoreVerificationSummary {
     let mismatch: Int?
     let unverified: Int?
     let unresolved: Int?
+    let selected: Int?
+    let evidenceComplete: Bool
+    private(set) var selectionVerified = false
+    let executionConsistent: Bool
     var complete: Bool {
-        status == "complete" && [verified, mismatch, unverified, unresolved].allSatisfy { $0.map { $0 >= 0 } == true }
+        guard status == "complete", let selected, let verified, let mismatch, let unverified, let unresolved,
+              selected >= 0, verified >= 0, verified <= selected, mismatch >= 0, mismatch <= selected - verified,
+              unverified == selected - verified - mismatch, unresolved >= 0 else { return false }
+        return true
     }
     var requirementsTitle: String {
         guard complete else { return "Not confirmed" }
         if (mismatch ?? 0) > 0 { return "Differences found" }
-        guard verdict == "selected_requirements_verified", unverified == 0, unresolved == 0 else { return "Not fully verified" }
+        guard selectionVerified else { return "Not fully verified" }
         return "Verified"
     }
     func overallResult(outcome: RestoreExecutionPresentation.Outcome) -> String {
@@ -722,7 +728,7 @@ struct RestoreVerificationSummary {
         default: break
         }
         guard complete else { return "Incomplete" }
-        if outcome != .clean || mismatch != 0 || unverified != 0 || unresolved != 0 { return "Needs Attention" }
+        if outcome != .clean || !selectionVerified || !executionConsistent { return "Needs Attention" }
         return "OK"
     }
     var title: String {
@@ -744,6 +750,48 @@ struct RestoreVerificationSummary {
         mismatch = evidence?["mismatch_count"]?.integer
         unverified = evidence?["unverified_count"]?.integer
         unresolved = evidence?["unresolved_count"]?.integer
+        selected = evidence?["selected_count"]?.integer
+        let details = evidence?["details"]?.object
+        let reportedComplete = details?["status"]?.string == "complete"
+        // The importer supplies a package receipt in addition to the per-key
+        // predicates counted by global Verification. Count each predicate once.
+        let facts: [CoreJSON]
+        if case .array(let rows) = details?["verification_records"] { facts = rows } else { facts = [] }
+        var ids = Set<String>()
+        var packageSeen = false
+        var count = 0
+        let confirmed = facts.allSatisfy { value in
+            guard let row = value.object, let domain = row["domain"]?.string, !domain.isEmpty,
+                  let item = row["item_id"]?.string, !item.isEmpty,
+                  let predicate = row["predicate"]?.string, !predicate.isEmpty,
+                  row["conformity"]?.string == "verified", row["support"]?.string == "supported",
+                  let id = row["record_id"]?.string, !id.isEmpty else { return false }
+            if domain == CoreRestorePreparation.secureDomain && item == CoreRestorePreparation.secureItem {
+                guard !packageSeen, predicate == "identity_set_matches_package" else { return false }
+                packageSeen = true
+                return true
+            }
+            guard ids.insert(id).inserted else { return false }
+            count += 1
+            return true
+        }
+        func consistent(_ key: String, _ field: String, allowing values: Set<String>) -> Bool {
+            guard let value = details?[key] else { return true }
+            guard case .array(let rows) = value else { return false }
+            return rows.allSatisfy { $0.object?[field]?.string.map(values.contains) == true }
+        }
+        let claimsVerified = verdict == "selected_requirements_verified"
+        let supported = confirmed && count > 0 && selected == count && verified == count
+            && mismatch == 0 && unverified == 0 && unresolved == 0
+            && evidence?["warning_count"]?.integer == 0 && evidence?["error_count"]?.integer == 0
+            && consistent("coverage_records", "disposition", allowing: ["resolved", "no_requirement", "excluded"])
+        evidenceComplete = reportedComplete && verdict != nil && (!claimsVerified || supported)
+        selectionVerified = status == "complete" && claimsVerified && evidenceComplete
+        // A launcher failure can coexist with verified selected requirements.
+        executionConsistent = (payload?["bootstrap_status"] == nil || payload?["bootstrap_status"]?.string == "success")
+            && consistent("operation_records", "outcome", allowing: ["success", "noop", "skipped"])
+            && consistent("diagnostics", "severity", allowing: ["info"])
+            && consistent("module_outcomes", "state", allowing: ["changed", "already_satisfied", "satisfied", "completed", "skipped"])
     }
 }
 
@@ -1146,9 +1194,9 @@ struct RestoreResultSummary {
             issues.append(Issue(id: "app-store", title: "App Store Applications", message: appStore.resultSummary,
                 nextAction: "", count: manualAttentionCount, appStore: true))
         }
-        let complete = RestoreVerificationSummary(payload: result.structuredEvidence).complete
-        let evidenceComplete = result.structuredEvidence?["verification"]?.object?["details"]?.object?["status"]?.string == "complete"
-        let unknown = result.outcome == .interrupted || ((!complete || !evidenceComplete) && result.outcome != .clean)
+        let verification = RestoreVerificationSummary(payload: result.structuredEvidence)
+        let complete = verification.complete
+        let unknown = result.outcome == .interrupted || !complete || !verification.evidenceComplete
         let unexplainedOutcome = [.attention, .partial, .failedBeforeMutation, .failedAfterMutation, .interrupted].contains(result.outcome)
         if issues.isEmpty && (unknown || unexplainedOutcome) {
             issues.append(Issue(id: "result-incomplete", title: complete ? "Rebuild result" : "Verification",

@@ -2246,6 +2246,41 @@ _Task._launch = _fixture_ignored_constraint
                 self.assertEqual(publication['selected_item_counts'].get('shell-zsh', 0), expected_physical)
                 self.assertEqual(publication, bundle.inspect_bundle(destination, str(self.home)))
 
+    def test_secure_execute_manifest_binds_both_shell_selections(self):
+        recovery = bundle.shell_contract().recovery_contract()
+        private = self.root / 'secure-manifest'
+        private.mkdir(mode=0o700)
+        manifest = private / recovery.REQUEST_NAME
+        scripts = [f'{i:064x}' for i in range(128)]
+        items = [f'shell-{kind}:{i:064x}' for kind in ('alias', 'variable') for i in range(256)]
+        items += ['shell-script:' + key for key in scripts]
+
+        def expand(operation='restore_execute', *, nested=None, inner=None, outer=None, secure=True):
+            fields = dict(shell_items=items, comparison_shell_items=items if nested is None else nested,
+                          shell_script_ids=scripts, shell_script_selection=scripts)
+            raw = json.dumps(dict(operation_id='mixed', version=5, parameters=fields)).encode()
+            manifest.write_bytes(raw)
+            manifest.chmod(0o600)
+            def selection(values):
+                return dict(categories=['workspace-folders'], items={} if values is None else {'shell-zsh': values})
+            params = dict(script_manifest=hashlib.sha256(raw).hexdigest(), selection=selection(outer),
+                          include_secure=secure, secure_comparison=dict(selection=selection(inner)))
+            request = dict(operation=operation, operation_id='mixed', parameters=params)
+            with patch.dict(os.environ, TMPDIR=str(private)):
+                recovery.expand_request(request, max_declarations=bundle.shell_state_contract().MAX_DECLARATIONS)
+            return params
+
+        result = expand()
+        self.assertEqual(result['selection']['items']['shell-zsh'], items)
+        self.assertEqual(result['secure_comparison']['selection'], result['selection'])
+        self.assertEqual(result['shell_script_ids'], scripts)
+        self.assertEqual(result['shell_script_selection'], scripts)
+        for change in (dict(operation='restore_prepare'), dict(operation='secure_restore_compare'),
+                       dict(operation='capture_execute'), dict(secure=False), dict(inner=[]), dict(outer=[]),
+                       dict(nested=items[:-1]), dict(nested=items[::-1]), dict(nested=[])):
+            with self.assertRaises(ValueError):
+                expand(**change)
+
     def test_restore_manifest_typed_selection_bounds(self):
         recovery = bundle.shell_contract().recovery_contract()
         state = bundle.shell_state_contract()

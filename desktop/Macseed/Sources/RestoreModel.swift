@@ -63,6 +63,8 @@ struct RestorePreviewPresentation {
                     status = .ready; message = "Some selected SSH identities are missing. Rebuild can import them without overwriting existing keys."
                 case .conflict:
                     status = .attention; message = "An existing SSH identity conflicts with the saved version. No keys will be overwritten."
+                case nil where prepared.recoveryBlocked:
+                    status = .unverified; message = "Secure comparison is blocked until recovery is complete. Review Needs Attention."
                 default:
                     status = .unverified; message = "Secure comparison is incomplete. Refresh Preview to unlock and compare the selected package."
                 }
@@ -864,8 +866,26 @@ struct RestoreProgressRow {
     var executionActivities: [DisplayItem] {
         progressScope.map { $0.project(events: categoryPresentationEvents) }
     }
+    private func executeRequest(source: URL, plan: CoreRestorePreparation) -> CoreRequest {
+        CoreRequest(.restoreExecute(path: source.path, disabledGroups: [], includeSecure: includeSecure,
+            preparedID: plan.preparedPlanID, selection: selection, secureComparison: plan.secureComparison),
+            restoreDestinations: privateDestinations, sshApprovals: privateSSHApprovals,
+            shellScriptIDs: (plan.shellScripts ?? []).map(\.id), shellScriptSelection: shellScriptSelection,
+            starshipActivationIDs: plan.starshipActivationIDs ?? [])
+    }
     func requestRebuild() {
-        guard canRebuild else { return }
+        guard canRebuild, let source, let plan = preparation else { return }
+        do {
+            // Encode the complete proposed request, including pending consent IDs.
+            // No manifest is written and no authorization is granted here.
+            _ = try executeRequest(source: source, plan: plan).wire()
+        } catch CoreRuntimeError.requestTooLarge {
+            fail("This selection exceeds Core’s request size limit. Review Selection before rebuilding.", code: "request_too_large")
+            return
+        } catch {
+            fail("Rebuild Preview did not provide consistent evidence. Refresh Preview before rebuilding.", code: "invalid_result")
+            return
+        }
         state = .confirming
     }
     func cancelRebuildConfirmation() { if state == .confirming { state = .preview } }
@@ -873,9 +893,7 @@ struct RestoreProgressRow {
         guard state == .confirming, shellScriptConsentReady, !runtime.isActive, let source, let plan = preparation, let preview,
               plan.readiness.ready, plan.sshDependenciesReady, plan.errorCount == 0, plan.hasComparedExecutableChanges, plan.selection == canonicalSelection, plan.includeSecure == includeSecure,
               !includeSecure || plan.secureComparedReady else { return }
-        let request = CoreRequest(.restoreExecute(path: source.path, disabledGroups: [], includeSecure: includeSecure,
-                                                preparedID: plan.preparedPlanID, selection: selection, secureComparison: plan.secureComparison), restoreDestinations: privateDestinations, sshApprovals: privateSSHApprovals,
-            shellScriptIDs: (plan.shellScripts ?? []).map(\.id), shellScriptSelection: shellScriptSelection, starshipActivationIDs: plan.starshipActivationIDs ?? [])
+        let request = executeRequest(source: source, plan: plan)
         progressScope = RestoreProgressRow.freeze(preview: preview, plan: plan)
         executionPreview = preview; executionPlan = plan
         executionStartedAt = Date(); executionFinishedAt = nil
@@ -1151,7 +1169,7 @@ struct RestoreProgressRow {
                 guard let result = runtime.latestResult else { throw CoreRuntimeError.malformedEvent }
                 var data = try result.decodeData(CoreRestorePreparation.self)
                 try data.validate(expected: expected, catalog: catalog, expectedIncludeSecure: expectedSecure, shellStateVersion: inspection?.requiredFeatures?["shell-state"])
-                if expectedSecure {
+                if expectedSecure && !data.recoveryBlocked {
                     // Reuse Prepare's bounded wire representation. The canonical
                     // scope above still validates Core's expansion against inventory.
                     let compare = CoreRequest(.secureRestoreCompare(path: source.path, preparedID: data.preparedPlanID, selection: requestSelection), restoreDestinations: privateDestinations, sshApprovals: privateSSHApprovals, shellScriptSelection: expectedScripts)
@@ -1290,6 +1308,7 @@ struct RestoreExecutionPresentation {
     let findings: [DisplayItem]
     let successfulAreas: [String]
     let structuredEvidence: [String: CoreJSON]?
+    let failedBeforeLaunch: Bool
     let diagnosticEvents: [CoreEvent]
     // Keep the exact request identity even when transport fails before an event.
     let operationID: String?
@@ -1306,12 +1325,14 @@ struct RestoreExecutionPresentation {
         if case .coreFailure = runtime.error { validTerminal = true }
         else { validTerminal = runtime.error == nil }
         let mayMutate = payload?["target_mutation_may_have_started"]?.boolean ?? true
-        let verification = payload?["verification"]?.object
-        let verified = verification?["verdict"]?.string == "selected_requirements_verified"
-            && verification?["status"]?.string == "complete"
-            && ["mismatch_count", "unverified_count", "unresolved_count", "warning_count", "error_count"].allSatisfy { verification?[$0]?.integer == 0 }
+        let summary = RestoreVerificationSummary(payload: payload)
+        let verified = summary.selectionVerified && summary.executionConsistent
             && (!expectedIncludeSecure || CoreSecureRestoreEvidence(events: runtime.events, payload: payload).verified)
-        if payload?["unknown_consequences"]?.boolean == true || !validTerminal || terminal == nil || payload?["target_mutation_may_have_started"]?.boolean == nil {
+        let notLaunched = runtime.operation == .restoreExecute && runtime.termination?.processLaunched == false
+        failedBeforeLaunch = notLaunched
+        if notLaunched {
+            outcome = .failedBeforeMutation
+        } else if payload?["unknown_consequences"]?.boolean == true || !validTerminal || terminal == nil || payload?["target_mutation_may_have_started"]?.boolean == nil {
             outcome = .interrupted
         } else if terminal?.isCancellation == true {
             outcome = mayMutate ? .stoppedAfterMutation : .stoppedBeforeMutation
@@ -1334,7 +1355,12 @@ struct RestoreExecutionPresentation {
         case .stoppedAfterMutation: title = "Rebuild Stopped"; message = "Rebuild stopped safely. Completed changes remain. Refresh Preview before rebuilding again."
         case .interrupted: title = "Rebuild Interrupted"; message = "Final consequences are unknown. Changes may remain. Refresh Preview to inspect current state."
         case .failedBeforeMutation:
-            if payload?["code"]?.string == "stale_plan" || terminal?.code == "stale_plan" {
+            if notLaunched {
+                title = "Rebuild Could Not Start"
+                message = runtime.error == .requestTooLarge
+                    ? "This selection exceeds Core’s request size limit. Rebuild did not start. Review Selection."
+                    : "The Rebuild process did not start. No changes were made by this attempt."
+            } else if payload?["code"]?.string == "stale_plan" || terminal?.code == "stale_plan" {
                 title = "Rebuild Plan Is Outdated"
                 message = "The rebuild plan is no longer valid. Refresh Preview to generate an updated plan before rebuilding."
                     + (payload?["target_mutation_may_have_started"]?.boolean == false

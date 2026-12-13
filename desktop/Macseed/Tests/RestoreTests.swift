@@ -796,12 +796,52 @@ import CryptoKit
         func expire() { lock.lock(); offset += 121; lock.unlock() }
     }
 
+    // Both fixtures start Execute with a pristine admission path. The only
+    // existing directory whose entries change is HOME itself.
+    static func checkAdmission(_ home: URL, before: [String: Data], after: [String: Data]) throws {
+        let fm = FileManager.default
+        let base = home.appendingPathComponent("Library/Application Support/Macseed/ExternalProcesses")
+        let journal = base.appendingPathComponent("active.json")
+        let lock = base.appendingPathComponent("lifecycle.lock")
+        var unchanged = after
+        var added = [journal, lock]
+        var parent = base
+        while parent.path != home.path {
+            precondition(parent.path.hasPrefix(home.path + "/"))
+            added.append(parent)
+            parent.deleteLastPathComponent()
+        }
+        for path in added {
+            var info = stat()
+            let file = path == journal || path == lock
+            precondition(before[path.path] == nil && unchanged.removeValue(forKey: path.path) != nil)
+            precondition(lstat(path.path, &info) == 0 && info.st_uid == getuid())
+            precondition(info.st_mode == (file ? S_IFREG | 0o600 : S_IFDIR | 0o700))
+            if file { precondition(info.st_nlink == 1) }
+        }
+        let owner = try String(contentsOf: lock, encoding: .utf8)
+        precondition(owner.range(of: "^[0-9a-f]{32}\\z", options: .regularExpression) != nil)
+        let receipt = try JSONDecoder().decode(CoreJSON.self, from: Data(contentsOf: journal))
+        precondition(receipt == .object(["contract": .integer(1), "tool": .string("external_process"),
+            "owner": .string(owner), "state": .string("quiescent"), "quiescence_confirmed": .bool(true)]))
+        let old = String(decoding: before[home.path]!, as: UTF8.self).split(separator: ":")
+        let new = String(decoding: unchanged[home.path]!, as: UTF8.self).split(separator: ":")
+        precondition(old.prefix(4) == new.prefix(4) && Int(new[4]) == Int(old[4])! + 1)
+        unchanged[home.path] = before[home.path]
+        precondition(unchanged == before && !fm.fileExists(atPath: home.appendingPathComponent(".ssh").path))
+    }
+
+    // Keep HOME under the runner's resolved path. FileManager.temporaryDirectory
+    // may use the /var alias, which is not an admissible SSH destination.
+    static var secureFixtureBase: URL {
+        ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL(fileURLWithPath: "/private/tmp")
+    }
+
     @MainActor static func securePassphraseChecks(repository: URL, python: URL) async throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let base = ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? URL(fileURLWithPath: "/private/tmp")
-        let root = base.appendingPathComponent("macseed-passphrase-" + UUID().uuidString)
+        let root = secureFixtureBase.appendingPathComponent("macseed-passphrase-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         // The separate CLI-route fixture can use a verified historical age on a controlled PATH.
@@ -970,7 +1010,8 @@ import CryptoKit
             if mode == "reject" {
                 precondition(challenges.filter { $0.kind == .sshKeyUnlock }.map(\.attempt) == [1, 2, 3])
                 precondition(!challenges.contains { $0.kind == .importConfirmation } && !evidence.verified && restore.executionResult?.outcome == .failedBeforeMutation)
-                precondition(try! snapshot(target) == before)
+                precondition(runtime.termination?.terminal?.code == "secure_key_unlock_rejected")
+                try checkAdmission(target, before: before, after: snapshot(target))
             } else if mode == "race" {
                 precondition(!evidence.verified && restore.executionResult?.outcome != .clean)
                 precondition(try! Data(contentsOf: ssh.appendingPathComponent("id_disposable")) == Data("preserve changed target".utf8))
@@ -1199,7 +1240,9 @@ import CryptoKit
                 let plan = restore.preparation!, tasks = RestoreTaskPresentation(preview: restore.preview!, plan: plan)
                 let secure = tasks.domains.first { $0.id == CoreRestorePreparation.secureDomain }!, counts = RestorePreviewMetrics.counts([secure])
                 precondition(counts.matching == (expected == .allMatch ? 1 : 0) && counts.changes == (expected == .importRequired ? 1 : 0) && counts.attention == (expected == .conflict ? 1 : 0))
-                precondition(RestorePreviewMetrics.badges(secure).map(\.1) == [1])
+                let badges = RestorePreviewMetrics.badges(secure)
+                precondition(badges.map(\.0) == (expected == .allMatch ? [] : [expected == .conflict ? "Attention" : "Planned"]))
+                precondition(badges.map(\.1) == (expected == .allMatch ? [] : [1]))
             } else {
                 precondition(restore.state == .failed && restore.technicalReason == failure, "Unexpected early failure code")
                 precondition(challenges.isEmpty && !runtime.events.contains { $0.type == "secure_challenge_waiting" })
@@ -1247,8 +1290,11 @@ import CryptoKit
         let marker = "                elif compare:\n"
         precondition(originalAdapter.components(separatedBy: marker).count == 2)
         for injection in ["package.rename(package.with_suffix('.original')); package.symlink_to(package.with_suffix('.original'))", "os.link(package, package.with_suffix('.linked'))", "os.chmod(package, 0o644)"] {
-            try originalAdapter.replacingOccurrences(of: marker, with: marker + "                    " + injection + "\n").write(to: adapter, atomically: false, encoding: .utf8)
+            let witness = core.appendingPathComponent("fixture-package-changed")
+            try originalAdapter.replacingOccurrences(of: marker, with: marker + "                    " + injection + "\n                    Path('fixture-package-changed').touch()\n").write(to: adapter, atomically: false, encoding: .utf8)
             try await preview(nil, failure: "secure_comparison_failed")
+            precondition(fm.fileExists(atPath: witness.path))
+            try fm.removeItem(at: witness)
         }
         try originalAdapter.write(to: adapter, atomically: false, encoding: .utf8)
         print("PASS: symlink, hardlink and unsafe package mode still reject before decryption; strict input checks retained")
@@ -1270,20 +1316,24 @@ import CryptoKit
     @MainActor static func secureRequestBudgetChecks(repository: URL, python: URL) async throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp/macseed-request-budget-" + UUID().uuidString)
+        let root = secureFixtureBase.appendingPathComponent("macseed-request-budget-" + UUID().uuidString)
+        let mixed = CommandLine.arguments.contains("--secure-mixed-budget-only")
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         guard let age = ["/opt/homebrew/bin/age", "/usr/local/bin/age"].first(where: fm.isExecutableFile(atPath:)) else { preconditionFailure("Existing age required; no installation attempted") }
         let keySecret = Data(("fixture-key-" + UUID().uuidString).utf8), bundleSecret = Data(("fixture-bundle-" + UUID().uuidString).utf8)
         let setup = Process(), input = Pipe()
         setup.executableURL = python
-        setup.arguments = ["-B", repository.appendingPathComponent("desktop/Macseed/Tests/SecureRestoreFixture.py").path, repository.path, root.path, age, "--large-selection"]
+        setup.arguments = ["-B", repository.appendingPathComponent("desktop/Macseed/Tests/SecureRestoreFixture.py").path, repository.path, root.path, age, mixed ? "--mixed-selection" : "--large-selection"]
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TMPDIR": root.path, "PYTHONDONTWRITEBYTECODE": "1"]
         setup.standardInput = input; setup.standardOutput = FileHandle.nullDevice; setup.standardError = FileHandle.nullDevice
         try setup.run(); try input.fileHandleForWriting.write(contentsOf: keySecret + Data([10]) + bundleSecret)
         try input.fileHandleForWriting.close(); setup.waitUntilExit()
         precondition(setup.terminationStatus == 0, "Disposable large Bundle setup failed")
-        let core = root.appendingPathComponent("core"), home = root.appendingPathComponent("home"), bin = root.appendingPathComponent("bin"), bundle = root.appendingPathComponent("large.mbt")
+        let core = root.appendingPathComponent("core"), home = root.appendingPathComponent("home"), bin = root.appendingPathComponent("bin"), bundle = root.appendingPathComponent(mixed ? "mixed.mbt" : "large.mbt")
+        let canonicalHome = realpath(home.path, nil)!
+        defer { free(canonicalHome) }
+        precondition(home.path == String(cString: canonicalHome))
         let logs = OperationLogStore(directory: root.appendingPathComponent("operations")), runtime = CoreRuntime(operationLogs: logs)
         let location = CoreLocation(root: core, python: python, home: home, temporaryBase: root, toolDirectories: [bin])
         let model = RestoreModel(runtime: runtime, location: location)
@@ -1323,6 +1373,53 @@ import CryptoKit
         }
         model.choose(bundle); await model.waitForCompletion()
         precondition(model.state == .review && !model.includeSecure)
+        if mixed {
+            let before = try snapshot()
+            for area in model.eligibleAreas { model.selectArea(area.id, included: false) }
+            model.selectShellParent(included: true)
+            precondition(model.authorizedShellScripts.isEmpty && model.shellParentConsent?.newScripts.count == 128)
+            model.resolveShellParent(model.shellParentConsent!, choice: .includeScripts)
+            let selection = model.selection, ids = model.authorizedShellScripts.sorted()
+            precondition(selection.items["shell-zsh"]?.count == 640 && ids.count == 128)
+            model.customizeDestinations()
+            let inventory = await interact()
+            precondition(inventory.map(\.kind) == [.bundleUnlock] && model.destinationInventory?.items.count == 32)
+            model.selectAllIdentities(true)
+            model.dismissDestinations()
+            precondition(!model.includeSecure)
+            model.selectSecureTransfer(true)
+            precondition(model.selectedIdentityIDs.count == 32)
+            model.refreshPreview()
+            let prompts = await interact()
+            precondition(model.canRebuild && prompts.map(\.kind) == [.bundleUnlock],
+                         "Mixed Preview failed: \(model.technicalReason ?? String(describing: model.state))")
+            let plan = model.preparation!, receipt = plan.secureComparison!
+            precondition(plan.selection == selection && receipt.selection == selection && plan.shellScriptSelection == ids)
+            precondition(Set(plan.shellScripts!.map(\.id)) == Set(ids))
+            precondition(try! snapshot() == before)
+            let request = CoreRequest(.restoreExecute(path: bundle.path, disabledGroups: [], includeSecure: true,
+                preparedID: plan.preparedPlanID, selection: selection, secureComparison: receipt),
+                restoreDestinations: model.privateDestinations, shellScriptIDs: ids, shellScriptSelection: ids)
+            let wire = try request.wire(), manifest = wire.manifest!
+            let digest = SHA256.hash(data: manifest).map { String(format: "%02x", $0) }.joined()
+            let compact = try JSONDecoder().decode(CoreJSON.self, from: wire.request)
+            precondition(wire.request.count <= 4096 && manifest.count <= 262144 && (try! rawSize(request)) > 4096)
+            precondition(compact.object?["parameters"]?.object?["script_manifest"]?.string == digest)
+            let wrong = CoreRestoreSelection(categories: [], items: ["shell-zsh": Array(selection.items["shell-zsh"]!.dropLast())])
+            let mismatch = CoreRequest(.restoreExecute(path: bundle.path, disabledGroups: [], includeSecure: true,
+                preparedID: plan.preparedPlanID, selection: wrong, secureComparison: receipt))
+            do { _ = try mismatch.wire(); preconditionFailure("Rebound receipt accepted") }
+            catch CoreRuntimeError.invalidRequest {}
+            model.requestRebuild()
+            precondition(model.state == .confirming)
+            model.confirmRebuild()
+            let execution = await interact(cancel: true)
+            precondition(execution.map(\.kind) == [.bundleUnlock] && runtime.termination?.terminal?.code == "secure_cancelled")
+            precondition(!runtime.events.contains { $0.phase == "bootstrap" || $0.type == "secure_publication_started" })
+            try checkAdmission(home, before: before, after: snapshot())
+            print("PASS: 512 declarations, 128 authorized Scripts, 32 selected SSH Keys. Execute \(wire.request.count) bytes, manifest \(manifest.count) bytes. Cancelled before import.")
+            return
+        }
         for area in model.eligibleAreas { model.selectArea(area.id, included: ["workspace-folders", "git-repositories"].contains(area.id)) }
         let packages = model.areas.first { $0.id == "homebrew-packages" }!.items.map(\.id).sorted()
         precondition(packages.count == 5)
@@ -1366,8 +1463,9 @@ import CryptoKit
         model.requestRebuild(); model.confirmRebuild(); let executionChallenges = await interact(cancel: true)
         precondition(executionChallenges.first?.kind == .bundleUnlock && runtime.termination?.processLaunched == true)
         precondition(!runtime.events.contains { $0.phase == "bootstrap" || $0.type == "secure_publication_started" })
-        let afterCancel = try snapshot(); precondition(afterCancel == before)
-        print("PASS: compact secure receipt accepted by production Execute through fresh preparation/binding; cancel before import preserves HOME")
+        precondition(runtime.termination?.terminal?.code == "secure_cancelled")
+        try checkAdmission(home, before: before, after: snapshot())
+        print("PASS: production Execute accepted the bound receipt. Cancellation left only quiescent operation admission.")
         // Explicit partial lists cannot be widened to whole domains to fit the budget.
         let huge = CoreRestoreSelection(categories: [], items: ["workspace-folders": Array(canonical.items["workspace-folders"]!.dropLast()),
             "git-repositories": Array(canonical.items["git-repositories"]!.dropLast()), "homebrew-packages": Array(packages.prefix(3))])
@@ -1392,10 +1490,12 @@ import CryptoKit
         try original.write(to: bundle)
         print("PASS: changed selection, prepared ID and Bundle still reject before secure input")
         let adapter = core.appendingPathComponent("modules/core/application-interface/core.py"), originalAdapter = try Data(contentsOf: core.appendingPathComponent("modules/core/application-interface/core.py"))
-        try Data("import sys\nsys.exit(2)\n".utf8).write(to: adapter)
+        try Data("from pathlib import Path\nPath('fixture-adapter-exit').touch()\nraise SystemExit(2)\n".utf8).write(to: adapter)
         let interrupted = CoreRequest(.secureRestoreCompare(path: bundle.path, preparedID: plan.preparedPlanID, selection: compact))
         runtime.start(interrupted, location: location); await runtime.waitForCompletion()
         try originalAdapter.write(to: adapter)
+        precondition(fm.fileExists(atPath: core.appendingPathComponent("fixture-adapter-exit").path))
+        precondition(runtime.termination?.exitCode == 2)
         precondition(runtime.events.isEmpty && runtime.termination?.processLaunched == true && runtime.termination?.terminal == nil)
         let interruptedFinish = try await logs.history().first { $0.header.operationID?.uuidString == interrupted.operationID }!.finish!
         precondition(!interruptedFinish.failedBeforeLaunch && OperationLogPresentation.outcome(interruptedFinish) == "Interrupted or Unknown")
@@ -1422,7 +1522,7 @@ import CryptoKit
     @MainActor static func secureComparisonChecks(repository: URL, python: URL) async throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp/macseed-native-secure-compare-" + UUID().uuidString)
+        let root = secureFixtureBase.appendingPathComponent("macseed-native-secure-compare-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         guard let age = ["/opt/homebrew/bin/age", "/usr/local/bin/age"].first(where: fm.isExecutableFile(atPath:)) else {
@@ -1532,6 +1632,34 @@ import CryptoKit
                     try fm.setAttributes([.posixPermissions: suffix.isEmpty ? 0o600 : 0o644], ofItemAtPath: target.path)
                 }
             }
+        }
+        if CommandLine.arguments.contains("--secure-blocked-preview-only") {
+            await choose()
+            let directory = home.appendingPathComponent("Library/Application Support/Macseed/ExternalProcesses")
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let owner = String(repeating: "a", count: 32)
+            let journal = try JSONSerialization.data(withJSONObject: ["contract": 1, "tool": "external_process",
+                "owner": owner, "state": "unknown_consequences", "cause": "external_execution_unconfirmed"])
+            for (file, bytes) in [("active.json", journal), ("lifecycle.lock", Data(owner.utf8))] {
+                precondition(fm.createFile(atPath: directory.appendingPathComponent(file).path, contents: bytes,
+                                           attributes: [.posixPermissions: 0o600]))
+            }
+            let before = try snapshot()
+            model.refreshPreview()
+            let prompts = await interact()
+            precondition(try! snapshot() == before)
+            precondition(model.state == .preview && model.preview != nil && model.failure == nil,
+                         "Recovery Preview lost: \(model.technicalReason ?? "missing")")
+            let plan = model.preparation!
+            precondition(plan.readiness.operationRecovery?.reason == "operation_collection_missing")
+            let blocker = plan.readiness.conditions.first { $0.recoveryReason == "operation_collection_missing" }!
+            precondition(RestorePrerequisiteView(condition: blocker, label: "Rebuild").message.contains("never confirmed stopped"))
+            precondition(runtime.operation == .restorePrepare && prompts.isEmpty && plan.secureComparison == nil)
+            precondition(!model.canRebuild && !model.ready)
+            model.requestRebuild()
+            precondition(model.state == .preview && !runtime.isActive)
+            print("PASS: blocked Preview retained recovery reason without Secure Compare, secret input or Rebuild")
+            return
         }
         if CommandLine.arguments.contains("--secure-identity-selection-only") {
             await choose(secure: false)
@@ -1757,12 +1885,20 @@ import CryptoKit
         }
         let adapter = core.appendingPathComponent("modules/core/application-interface/secure.py")
         let original = try String(contentsOf: adapter)
-        try original.replacingOccurrences(of: "                        metadata(channel, message)", with: "                        if compare:\n                            channel.shutdown(socket.SHUT_RDWR)\n                            raise SecureError('secure_channel_invalid')\n                        metadata(channel, message)").write(to: adapter, atomically: true, encoding: .utf8)
+        let relay = "                        metadata(channel, message)"
+        precondition(original.components(separatedBy: relay).count == 2)
+        try original.replacingOccurrences(of: relay, with: "                        if compare:\n                            channel.shutdown(socket.SHUT_RDWR)\n                            Path('fixture-channel-closed').touch()\n                            raise SecureError('secure_channel_invalid')\n" + relay).write(to: adapter, atomically: true, encoding: .utf8)
         await choose(); try await preview(nil, label: "Unexpected secure FD closure")
+        precondition(fm.fileExists(atPath: core.appendingPathComponent("fixture-channel-closed").path))
+        precondition(runtime.termination?.terminal?.code == "secure_channel_invalid")
         try original.write(to: adapter, atomically: true, encoding: .utf8)
         let adapterCore = core.appendingPathComponent("modules/core/application-interface/core.py"), originalCore = try String(contentsOf: core.appendingPathComponent("modules/core/application-interface/core.py"))
-        try originalCore.replacingOccurrences(of: "comparison_operation_id=operation_id)", with: "comparison_operation_id='other-operation')").write(to: adapterCore, atomically: true, encoding: .utf8)
+        let receiptID = "comparison_operation_id=operation_id)"
+        precondition(originalCore.components(separatedBy: receiptID).count == 2)
+        try originalCore.replacingOccurrences(of: receiptID, with: "comparison_operation_id='other-operation')").write(to: adapterCore, atomically: true, encoding: .utf8)
         await choose(); try await preview(nil, label: "Mismatched comparison identity is discarded")
+        precondition(runtime.latestResult?.data?["comparison_operation_id"]?.string == "other-operation")
+        precondition(model.technicalReason == "invalid_result" && runtime.termination?.terminal?.type == "completed")
         try originalCore.write(to: adapterCore, atomically: true, encoding: .utf8)
         await choose(); try await preview(.importRequired, label: "Fresh comparison before stale source")
         let bytes = try Data(contentsOf: bundle)
@@ -1802,7 +1938,7 @@ import CryptoKit
     @MainActor static func secureRestoreChecks(repository: URL, python: URL) async throws {
         setbuf(stdout, nil)
         let fm = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp/macseed-native-secure-restore-" + UUID().uuidString)
+        let root = secureFixtureBase.appendingPathComponent("macseed-native-secure-restore-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         let agePaths = ["/opt/homebrew/bin/age", "/usr/local/bin/age"]
@@ -1971,34 +2107,53 @@ import CryptoKit
         try fm.removeItem(at: home.appendingPathComponent(".ssh"))
         let adapter = core.appendingPathComponent("modules/core/application-interface/core.py")
         let original = try String(contentsOf: adapter, encoding: .utf8)
-        let boundary = "                    state[\"secure_restore_status\"] = \"completed\"\n                checkpoint()"
+        let boundary = "                    state[\"secure_restore_status\"] = \"completed\"\n"
         precondition(original.components(separatedBy: boundary).count == 2)
-        try write(original.replacingOccurrences(of: boundary, with: """
-                            state["secure_restore_status"] = "completed"
+        try write(original.replacingOccurrences(of: boundary, with: boundary + """
                             if (ROOT / 'fixture-failure').exists():
+                                (ROOT / 'fixture-failed').touch()
                                 raise ExecuteFailed('bootstrap_failed')
                             if (ROOT / 'fixture-gate').exists():
                                 import time
                                 (ROOT / 'fixture-waiting').touch()
                                 while (ROOT / 'fixture-gate').exists():
                                     time.sleep(.01)
-                        checkpoint()
-        """), adapter)
+        """ + "\n"), adapter)
+        // A post-import exit before Bootstrap handoff has no collection receipt.
+        // Preserve the fenced HOME intact and isolate each subsequent scenario.
+        func checkFence(_ code: String) async throws {
+            let result = model.executionResult!
+            precondition(runtime.termination?.terminal?.code == code && result.outcome == .interrupted)
+            precondition(result.structuredEvidence?["unknown_consequences"]?.boolean == true)
+            precondition(result.structuredEvidence?["recovery_reason"]?.string == "operation_collection_missing")
+            precondition(result.structuredEvidence?["bootstrap_status"]?.string == "not_started")
+            precondition(CoreSecureRestoreEvidence(payload: result.structuredEvidence).verified)
+            let journal = home.appendingPathComponent("Library/Application Support/Macseed/ExternalProcesses/active.json")
+            let before = try Data(contentsOf: journal)
+            await choose(workspace: true); await prepare()
+            precondition(runtime.operation == .restorePrepare && !model.canRebuild && model.preparation?.recoveryBlocked == true)
+            precondition(try! Data(contentsOf: journal) == before)
+            precondition(try! Data(contentsOf: imported) == sourceBytes)
+            precondition(!fm.fileExists(atPath: home.appendingPathComponent("Projects").path))
+            try fm.moveItem(at: home, to: root.appendingPathComponent("fenced-" + code))
+            try fm.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
         try write("", core.appendingPathComponent("fixture-gate"))
         await choose(workspace: true); await prepare(); _ = await execute("stop-after-import")
-        precondition(model.executionResult?.outcome == .stoppedAfterMutation)
+        precondition(fm.fileExists(atPath: core.appendingPathComponent("fixture-waiting").path))
+        precondition(!fm.fileExists(atPath: core.appendingPathComponent("fixture-gate").path))
+        precondition(runtime.events.contains { $0.data?["state"]?.string == "graceful_stop_accepted" })
         precondition(!fm.fileExists(atPath: home.appendingPathComponent("Projects").path))
         let stopped = RestoreResultDetails.domains(tasks().domains, result: model.executionResult)
         let secure = stopped.first { $0.id == CoreRestorePreparation.secureDomain }!
         precondition(RestoreResultDetails.verified(secure.items[0]) && RestoreFinalDomain.counts(secure).map(\.1) == [1])
         try await secureRestoreLayout(model, runtime, phase: "stopped-result")
-        try fm.removeItem(at: home.appendingPathComponent(".ssh"))
+        try await checkFence("cancelled")
         try write("", core.appendingPathComponent("fixture-failure"))
         await choose(workspace: true); await prepare(); _ = await execute()
-        precondition(model.executionResult?.outcome == .partial)
-        precondition(CoreSecureRestoreEvidence(payload: model.executionResult?.structuredEvidence).verified)
-        precondition(!fm.fileExists(atPath: home.appendingPathComponent("Projects").path))
-        try await secureRestoreLayout(model, runtime, phase: "partial-result")
+        precondition(fm.fileExists(atPath: core.appendingPathComponent("fixture-failed").path))
+        try await secureRestoreLayout(model, runtime, phase: "interrupted-result")
+        try await checkFence("bootstrap_failed")
         try fm.removeItem(at: core.appendingPathComponent("fixture-failure"))
         try write(original, adapter)
         await choose(workspace: true); await prepare(); _ = await execute()
@@ -2006,7 +2161,7 @@ import CryptoKit
         let events = model.categoryPresentationEvents
         precondition(events.first { $0.type == "verification_record" && $0.data?["item_id"]?.string == CoreRestorePreparation.secureItem }!.sequence
             < events.first { $0.type == "execution_event" && $0.data?["domain"]?.string == "workspace" && $0.data?["state"]?.string == "started" }!.sequence)
-        print("PASS: Stop and injected later failure retain verified import; partial outcome, dependent Workspace not run, and fresh Rebuild proceeds after import")
+        print("PASS: accepted Stop and injected failure retain verified import and block dependent Workspace and re-entry. Clean HOME runs import before Workspace.")
 
         try fm.removeItem(at: home.appendingPathComponent(".ssh"))
         await choose(); await prepare()
@@ -2569,6 +2724,9 @@ import CryptoKit
         var wrongPredicate = preferenceEvidence
         wrongPredicate[1]["predicate"] = .string("other")
         precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: wrongPredicate, operations: []))
+        var unsupported = preferenceEvidence
+        unsupported[0]["support"] = .string("unsupported")
+        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: unsupported, operations: []))
 
         func macTasks(_ evidence: [CoreEvent]) -> RestoreTaskPresentation {
             RestoreTaskPresentation(preview: macPreview, plan: macPlan, events: evidence, executing: true, operationProgress: true)
@@ -2607,7 +2765,7 @@ import CryptoKit
         precondition(operationTasks([cancelled]).domains[0].executionStatus == .waiting)
         precondition(operationTasks([cancelled]).domains[0].executionMessages.isEmpty)
         let summary = RestoreVerificationSummary(payload: ["verification": .object([
-            "status": .string("complete"), "verified_count": .integer(127), "mismatch_count": .integer(0),
+            "status": .string("complete"), "selected_count": .integer(127), "verified_count": .integer(127), "mismatch_count": .integer(0),
             "unverified_count": .integer(0), "unresolved_count": .integer(0)])])
         precondition(summary.verified == 127 && summary.mismatch == 0 && counts.completed == 1)
         precondition(RestoreVerificationSummary(payload: nil).verified == nil)
@@ -2642,7 +2800,13 @@ import CryptoKit
         func resultSummary(_ counts: [String: CoreJSON]) -> RestoreVerificationSummary {
             RestoreVerificationSummary(payload: ["verification": .object(counts)])
         }
+        let facts = (1...129).map { index in CoreJSON.object(["domain": .string("homebrew-packages"),
+            "item_id": .string("fixture-\(index)"), "record_id": .string("v:\(index)"), "predicate": .string("installed"),
+            "support": .string("supported"), "conformity": .string("verified")]) }
         let cleanCounts: [String: CoreJSON] = ["status": .string("complete"), "verified_count": .integer(129),
+            "selected_count": .integer(129), "verdict": .string("selected_requirements_verified"),
+            "warning_count": .integer(0), "error_count": .integer(0),
+            "details": .object(["status": .string("complete"), "verification_records": .array(facts)]),
             "mismatch_count": .integer(0), "unverified_count": .integer(0), "unresolved_count": .integer(0)]
         let cleanSummary = resultSummary(cleanCounts)
         precondition(cleanSummary.overallResult(outcome: .clean) == "OK" && cleanSummary.verified == 129)
@@ -2656,6 +2820,7 @@ import CryptoKit
         precondition(resultSummary([:]).overallResult(outcome: .clean) == "Incomplete")
         for key in ["mismatch_count", "unverified_count", "unresolved_count"] {
             var counts = cleanCounts; counts[key] = .integer(1)
+            if key != "unresolved_count" { counts["selected_count"] = .integer(130) }
             precondition(resultSummary(counts).overallResult(outcome: .clean) == "Needs Attention")
             counts.removeValue(forKey: key)
             precondition(resultSummary(counts).overallResult(outcome: .attention) == "Incomplete")
@@ -4225,10 +4390,10 @@ import CryptoKit
         if CommandLine.arguments.contains("--secure-startup-only") {
             try await secureStartupChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }
-        if CommandLine.arguments.contains("--secure-request-budget-only") {
+        if CommandLine.arguments.contains("--secure-request-budget-only") || CommandLine.arguments.contains("--secure-mixed-budget-only") {
             try await secureRequestBudgetChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }
-        if CommandLine.arguments.contains("--secure-compare-only") || CommandLine.arguments.contains("--secure-compare-binding-only") || CommandLine.arguments.contains("--secure-destinations-only") || CommandLine.arguments.contains("--secure-identity-selection-only") {
+        if CommandLine.arguments.contains("--secure-blocked-preview-only") || CommandLine.arguments.contains("--secure-compare-only") || CommandLine.arguments.contains("--secure-compare-binding-only") || CommandLine.arguments.contains("--secure-destinations-only") || CommandLine.arguments.contains("--secure-identity-selection-only") {
             try await secureComparisonChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }
         if CommandLine.arguments.contains("--secure-restore-only") {
@@ -4609,6 +4774,10 @@ import CryptoKit
                 result['plan_diagnostics']={key:result['prepared_plan_id'] for key in ('bundle','stage','selection','parameters','plan','readiness','modules')}
                 if mode=='session-delay': time.sleep(0.15)
             if mode=='wrong_selection': result['selection']['categories']=['not-chosen']
+            if mode=='assisted_missing' and selected=={'app-store'}:
+                # Older Core could offer a collected receipt even for manual-only work.
+                result['readiness']['operation_recovery']=dict(eligible=True,reason='operation_collected')
+            Path('prepared-rows.json').write_text(json.dumps(result['plan']))
         elif operation=='restore_execute':
             assert request['parameters']['include_secure'] is False
             assert request['parameters']['selection'] is not None
@@ -4640,12 +4809,14 @@ import CryptoKit
                     operations.append(launcher)
                     emit('operation_record',launcher)
                     emit('execution_event',dict(domain='launcher',item_id='scope',state='failed',reason='module_failed'))
+                for record in records: record['support']='supported'
                 details=dict(status='incomplete' if ux.get('unknown') else 'complete',operation_records=operations,verification_records=records,module_outcomes=[],diagnostics=[])
                 if ux.get('launcher'):
                     details['module_outcomes']=[dict(domain='launcher',item_id='scope',state='failed',reason='module_failed')]
                     details['diagnostics']=[dict(record_id='launcher:0',code='operation_failed',severity='error')]
                 mismatch=ux.get('manual',0)+(1 if ux.get('partial') else 0)
                 verification=dict(status='not_run' if before else 'complete',verdict='incomplete' if before else 'differences_detected' if mismatch else 'selected_requirements_verified',verified_count=0 if before else 119-ux.get('manual',0)+(12 if ux.get('layout') else 0),mismatch_count=mismatch,unverified_count=0,unresolved_count=0,warning_count=0,error_count=0,details=details)
+                verification['selected_count']=len(records)
                 failed=before or ux.get('launcher') or ux.get('partial') or ux.get('stopped')
                 result=dict(prepared_plan_id='a'*64,execution_status='failed' if failed else 'completed',target_mutation_may_have_started=not before,verification=verification,warning_count=1 if ux.get('unknown') else 0,error_count=1 if failed else 0,independent_work_completed=bool(ux.get('partial')))
                 if failed:
@@ -4680,7 +4851,13 @@ import CryptoKit
                 emit('verification_record',dict(domain='homebrew-packages',item_id='1',predicate='installed',conformity='verified'))
                 for index in range(300): emit('execution_event',dict(domain='verification',item_id='scope',state='started'))
             emit('execution_event',dict(domain='homebrew-packages',item_id='first',state='changed',action='install'))
-            verification=dict(status='complete',verdict='selected_requirements_verified',mismatch_count=0,unverified_count=0,unresolved_count=0,warning_count=0,error_count=0,details={})
+            facts=[dict(record_id='v:'+str(i),domain=row['domain'],item_id=row['item_id'],
+                        predicate='stored_preference' if row['domain'].startswith('macos-') else 'installed',
+                        support='supported',conformity='verified')
+                   for i,row in enumerate(json.loads(Path('prepared-rows.json').read_text()))]
+            verification=dict(status='complete',verdict='selected_requirements_verified',verified_count=len(facts),
+                mismatch_count=0,unverified_count=0,unresolved_count=0,warning_count=0,error_count=0,
+                details=dict(status='complete',verification_records=facts))
             if mode in ('assisted_missing','assisted_launcher_failure'):
                 manual_selection=last_prepare['parameters']['selection']
                 manual_count=4 if 'app-store' in manual_selection['categories'] else len(manual_selection['items'].get('app-store',[]))
@@ -4692,6 +4869,8 @@ import CryptoKit
                 records += [dict(domain=domain,item_id=str(i+1),predicate='installed',conformity='verified') for domain in ['homebrew-casks','workspace-folders'] for i in range(4)]
                 verification.update(verdict='differences_detected',verified_count=8,mismatch_count=3,details=dict(verification_records=records))
             if mode=='execute_attention': verification['unverified_count']=1; verification['verdict']='incomplete'
+            verification['selected_count']=sum(verification[key] for key in ('verified_count','mismatch_count','unverified_count'))
+            verification['details']['status']='complete'
             result=dict(prepared_plan_id=session_id if session else 'a'*64,execution_status='completed',target_mutation_may_have_started=True,publication_occurred=True,verification=verification,warning_count=0,error_count=0)
             if mode=='assisted_launcher_failure':
                 verification['details']['operation_records']=[dict(domain='launcher',item_id='scope',action='restore',outcome='failure',reason='launcher_destination_conflict')]
@@ -4981,6 +5160,11 @@ import CryptoKit
                 model.refreshPreview(); await model.waitForCompletion()
                 precondition(model.state == .preview && model.ready && !model.canRebuild && !model.hasAutomaticSelection)
                 let plan = model.preparation!, selection = model.selection
+                if mode == "assisted_missing" {
+                    precondition(plan.readiness.operationRecovery?.eligible == true && !plan.hasComparedExecutableChanges)
+                    model.requestRebuild()
+                    precondition(model.state == .preview)
+                }
                 let source = model.source, inspection = model.inspection
                 let requestBytes = try Data(contentsOf: core.appendingPathComponent("requests.jsonl"))
                 model.reviewAppStore()
@@ -5508,6 +5692,30 @@ import CryptoKit
             precondition(model.executionResult!.diagnosticReport.contains("Core recomputed ID:"))
             precondition(model.executionResult!.diagnosticReport.contains("Execute requested ID:"))
 
+            // With a synthetic source path, Prepare fits but the Execute ID crosses the limit.
+            let size = try CoreRequest(.restorePrepare(path: "/x.mbt", disabledGroups: [], includeSecure: false,
+                selection: model.selection)).wire().request.count
+            let longSource = URL(fileURLWithPath: "/" + String(repeating: "x", count: 4051 - size) + ".mbt")
+            model.choose(longSource); await model.waitForCompletion()
+            model.toggleAll()
+            try await prepare()
+            let prepared = model.preparation!, preview = model.preview!
+            let requests = try Data(contentsOf: core.appendingPathComponent("requests.jsonl"))
+            model.requestRebuild()
+            precondition(model.state == .failed && model.technicalReason == "request_too_large")
+            let oversized = CoreRequest(.restoreExecute(path: longSource.path, disabledGroups: [], includeSecure: false,
+                preparedID: prepared.preparedPlanID, selection: model.selection))
+            runtime.start(oversized, location: location)
+            await runtime.waitForCompletion()
+            precondition(runtime.termination?.processLaunched == false && runtime.error == .requestTooLarge && runtime.events.isEmpty)
+            let rejected = RestoreExecutionPresentation(runtime: runtime, payload: nil, expectedID: prepared.preparedPlanID)
+            precondition(rejected.failedBeforeLaunch && rejected.outcome == .failedBeforeMutation)
+            let tasks = RestoreTaskPresentation(preview: preview, plan: prepared, result: rejected, operationProgress: true)
+            precondition(!tasks.domains.isEmpty && tasks.domains.allSatisfy { $0.executionStatus == .notRun })
+            let failedSummary = RestoreResultSummary(domains: tasks.domains, result: rejected, appStore: tasks.appStore)
+            precondition(RestoreResultContent.message(result: rejected, summary: failedSummary).contains("Rebuild did not start"))
+            precondition(try! Data(contentsOf: core.appendingPathComponent("requests.jsonl")) == requests)
+            print("PASS: oversized Execute rejected before confirmation, no launch or mutation, all categories Not Run")
             print("PASS: Same-session Prepare/Refresh/Check Again/Execute use latest IDs; overlapping Refresh is blocked; stale-plan UX and independent warnings remain")
             return
         }

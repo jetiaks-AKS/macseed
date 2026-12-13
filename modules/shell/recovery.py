@@ -143,9 +143,23 @@ def expand_request(value, *, max_declarations):
             or control['operation_id'] != value['operation_id'] or not isinstance(control['parameters'], dict)):
         raise base.Invalid('invalid_script_request')
     fields = control['parameters']
-    allowed = {'scripts', 'shell_script_paths', 'shell_script_ids', 'shell_script_selection', 'shell_items'}
+    allowed = {'scripts', 'shell_script_paths', 'shell_script_ids', 'shell_script_selection', 'shell_items',
+               'comparison_shell_items'}
     if not fields or set(fields) - allowed or set(fields) & set(parameters):
         raise base.Invalid('invalid_script_request')
+    if 'comparison_shell_items' in fields:
+        # Expand only an independently supplied, exact duplicate. Never fill a
+        # missing receipt or overwrite a conflicting ordinary selection.
+        receipt = parameters.get('secure_comparison')
+        nested = fields.pop('comparison_shell_items')
+        selection = parameters.get('selection')
+        if (value['operation'] != 'restore_execute' or parameters.get('include_secure') is not True
+                or not isinstance(receipt, dict) or not isinstance(selection, dict)
+                or receipt.get('selection') != selection or not isinstance(selection.get('items'), dict)
+                or 'shell-zsh' in selection['items'] or not isinstance(nested, list) or not nested
+                or nested != fields.get('shell_items') or not all(isinstance(item, str) for item in nested)):
+            raise base.Invalid('invalid_script_request')
+        receipt['selection']['items']['shell-zsh'] = nested
     if 'shell_items' in fields:
         items = fields.pop('shell_items')
         selection = parameters.get('selection')

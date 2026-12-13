@@ -2589,12 +2589,16 @@ private struct CaptureRefinementHost: View {
             print(json.dumps(dict(protocol_version=1,operation_id=request['operation_id'],sequence=sequence,type=kind,data=data)),flush=True)
         """.write(to: fixture.appendingPathComponent("fixture.py"), atomically: true, encoding: .utf8)
         let planID = String(repeating: "a", count: 64)
-        // Complete authoritative Verification, without retained per-command diagnostics.
+        // Predicates and restored items have separate counts.
+        let facts = (0..<132).map { i in CoreJSON.object(["domain": .string("git-repositories"),
+            "item_id": .string("repository-\(i % 9 + 1)"), "record_id": .string("v:\(i)"),
+            "predicate": .string("check_\(i / 9)"), "support": .string("supported"), "conformity": .string("verified")]) }
         let payload: [String: CoreJSON] = ["prepared_plan_id": .string(planID), "execution_status": .string("completed"),
             "target_mutation_may_have_started": .bool(true), "unknown_consequences": .bool(false),
             "warning_count": .integer(0), "error_count": .integer(0),
             "verification": .object(["status": .string("complete"), "verdict": .string("selected_requirements_verified"),
-                "verified_count": .integer(132), "mismatch_count": .integer(0), "unverified_count": .integer(0),
+                "selected_count": .integer(132), "verified_count": .integer(132), "mismatch_count": .integer(0), "unverified_count": .integer(0),
+                "details": .object(["status": .string("complete"), "verification_records": .array(facts)]),
                 "unresolved_count": .integer(0), "warning_count": .integer(0), "error_count": .integer(0)])]
         try JSONEncoder().encode(payload).write(to: fixture.appendingPathComponent("payload.json"))
         let runtime = CoreRuntime(operationLogs: nil)
@@ -2606,6 +2610,43 @@ private struct CaptureRefinementHost: View {
         precondition(runtime.state == .completed)
         let result = RestoreExecutionPresentation(runtime: runtime, payload: payload, expectedID: planID)
         precondition(result.outcome == .clean && result.findings.isEmpty)
+        func checkIncomplete(_ change: (inout [String: CoreJSON]) -> Void) {
+            var copy = payload, verification = payload["verification"]!.object!
+            change(&verification)
+            copy["verification"] = .object(verification)
+            let incomplete = RestoreExecutionPresentation(runtime: runtime, payload: copy, expectedID: planID)
+            let aggregate = RestoreVerificationSummary(payload: copy)
+            precondition(runtime.state == .completed && incomplete.outcome == .attention)
+            precondition(aggregate.requirementsTitle != "Verified" && aggregate.overallResult(outcome: .clean) != "OK")
+        }
+        for key in ["verified_count", "selected_count", "verdict", "warning_count", "error_count", "details"] {
+            checkIncomplete { $0[key] = nil }
+        }
+        for count in [-1, 0, 131, 133, Int.max] {
+            checkIncomplete { $0["verified_count"] = .integer(count) }
+        }
+        for status in ["truncated", "partial", "invalid", "not_run"] {
+            checkIncomplete { $0["details"] = .object(["status": .string(status), "verification_records": .array(facts)]) }
+        }
+        for invalid in [Array(facts.dropLast()), Array(facts.dropLast()) + [facts[0]], Array(facts.dropLast()) + [.null]] {
+            checkIncomplete { $0["details"] = .object(["status": .string("complete"), "verification_records": .array(invalid)]) }
+        }
+        var contradiction = facts[0].object!
+        contradiction["conformity"] = .string("mismatch")
+        checkIncomplete { $0["details"] = .object(["status": .string("complete"),
+            "verification_records": .array([.object(contradiction)] + facts.dropFirst())]) }
+        for (bucket, key, value) in [("operation_records", "outcome", "failure"), ("module_outcomes", "state", "blocked"),
+                                     ("diagnostics", "severity", "error"), ("operation_records", "outcome", "invalid")] {
+            var copy = payload, verification = payload["verification"]!.object!
+            var details = verification["details"]!.object!
+            details[bucket] = .array([.object([key: .string(value)])])
+            verification["details"] = .object(details)
+            copy["verification"] = .object(verification)
+            let inconsistent = RestoreExecutionPresentation(runtime: runtime, payload: copy, expectedID: planID)
+            precondition(inconsistent.outcome == .attention)
+            let aggregate = RestoreVerificationSummary(payload: copy)
+            precondition(aggregate.requirementsTitle == "Verified" && aggregate.overallResult(outcome: .clean) != "OK")
+        }
         let rows = (1...9).map { index in
             TaskItemPresentation(id: "repository-\(index)", item: DisplayItem(id: "repository-\(index)", title: "Repository \(index)", status: .ready, action: "Clone"),
                 state: .completed, executionAction: "Clone", resultLabels: ["Applied", "Verified"])
@@ -2697,6 +2738,7 @@ private struct CaptureRefinementHost: View {
         precondition(notRun.title == "Verification Not Run" && notRun.unverified == nil)
         for (mismatch, unverified) in [(0, 0), (2, 0), (0, 3), (2, 3)] {
             let summary = RestoreVerificationSummary(payload: ["verification": .object(["status": .string("complete"), "verified_count": .integer(4),
+                "selected_count": .integer(4 + mismatch + unverified),
                 "mismatch_count": .integer(mismatch), "unverified_count": .integer(unverified), "unresolved_count": .integer(1)])])
             precondition(summary.complete && summary.mismatch == mismatch && summary.unverified == unverified && summary.unresolved == 1)
             precondition(RestoreVerificationResult.showsCount(summary.mismatch) == (mismatch > 0) && RestoreVerificationResult.showsCount(summary.unverified) == (unverified > 0))
@@ -4605,14 +4647,16 @@ private struct CaptureRefinementHost: View {
             let operations: [[String: Any]] = specifications.filter { $0.0 != "app-store" }.map { domain, id, action, candidate in
                 ["domain": domain, "item_id": id, "action": action, "outcome": changed && candidate ? "success" : "noop"]
             }
-            let observations: [[String: Any]] = specifications.map { domain, id, _, candidate in
-                ["domain": domain, "item_id": id, "predicate": domain == "macos-finder" ? "stored_preference" : "selected_requirement",
+            let observations: [[String: Any]] = specifications.enumerated().map { index, specification in
+                let (domain, id, _, candidate) = specification
+                return ["domain": domain, "item_id": id, "record_id": "v:\(index)", "support": "supported",
+                    "predicate": domain == "macos-finder" ? "stored_preference" : "selected_requirement",
                     "conformity": changed && candidate && domain == "app-store" ? "mismatch" : "verified"]
             }
             let payload: [String: Any] = ["prepared_plan_id": planID, "execution_status": "completed", "target_mutation_may_have_started": changed,
                 "unknown_consequences": false, "warning_count": changed ? 1 : 0, "error_count": 0,
                 "verification": ["status": "complete", "verdict": changed ? "needs_attention" : "selected_requirements_verified",
-                    "verified_count": observations.count - (changed ? 1 : 0), "mismatch_count": changed ? 1 : 0,
+                    "selected_count": observations.count, "verified_count": observations.count - (changed ? 1 : 0), "mismatch_count": changed ? 1 : 0,
                     "unverified_count": 0, "unresolved_count": 0, "warning_count": changed ? 1 : 0, "error_count": 0,
                     "details": ["status": "complete", "prepared_plan_id": planID, "operation_records": operations,
                         "verification_records": observations, "coverage_records": []]]]
@@ -8032,7 +8076,9 @@ private struct CaptureRefinementHost: View {
                 "selected_count": facts.count, "verified_count": facts.count - (problem ? 1 : 0), "mismatch_count": dir == "mismatch" ? 1 : 0,
                 "unverified_count": [dir, pref].filter { $0 == "unverified" }.count, "unresolved_count": 0,
                 "warning_count": problem ? 1 : 0, "error_count": 0,
-                "details": ["status": "complete", "verification_records": facts]]
+                "details": ["status": "complete", "verification_records": facts.enumerated().map { index, fact in
+                    fact.merging(["record_id": "v:\(index)"]) { _, id in id }
+                }]]
             let payload: [String: Any] = ["prepared_plan_id": planID, "execution_status": "completed", "verification": verification,
                 "target_mutation_may_have_started": true, "unknown_consequences": false, "warning_count": problem ? 1 : 0, "error_count": 0]
             let result = RestoreExecutionPresentation(runtime: runtime, payload: try JSONDecoder().decode([String: CoreJSON].self,
@@ -8140,7 +8186,7 @@ private struct CaptureRefinementHost: View {
             "target_mutation_may_have_started": .bool(true), "unknown_consequences": .bool(false),
             "warning_count": .integer(1), "error_count": .integer(0),
             "verification": .object(["status": .string("complete"), "verdict": .string("selected_requirements_incomplete"),
-                "verified_count": .integer(8), "mismatch_count": .integer(0), "unverified_count": .integer(0),
+                "selected_count": .integer(8), "verified_count": .integer(8), "mismatch_count": .integer(0), "unverified_count": .integer(0),
                 "unresolved_count": .integer(1), "warning_count": .integer(1), "error_count": .integer(0)])]
         try JSONEncoder().encode(payload).write(to: fixture.appendingPathComponent("payload.json"))
         let runtime = CoreRuntime(operationLogs: OperationLogStore(directory: fixture.appendingPathComponent("logs")))

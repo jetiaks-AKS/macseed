@@ -138,6 +138,8 @@ extension CoreSecureChallenge: Identifiable {
             catch {
                 let failure = error as? CoreRuntimeError ?? .invalidRuntimeConfiguration
                 self.error = failure
+                termination = CoreProcessOutcome(terminal: nil, exitCode: nil, signalled: false, error: failure,
+                    stderr: CoreStderrDiagnostics(), cancellationRequested: false, processLaunched: false)
                 state = .failed
                 self.transport = nil
                 if let log {

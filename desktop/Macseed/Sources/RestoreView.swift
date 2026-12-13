@@ -1511,6 +1511,10 @@ struct RestoreResultSummaryView: View {
     let outcome: RestoreExecutionPresentation.Outcome
     var verificationNotRun = false
     var verification: RestoreVerificationSummary? = nil
+    var unconfirmed: Bool {
+        guard let verification else { return false }
+        return !verification.complete || !verification.evidenceComplete
+    }
     static func completionTitle(_ outcome: RestoreExecutionPresentation.Outcome) -> String {
         [.clean, .attention].contains(outcome) ? "Complete" : "Verification"
     }
@@ -1535,10 +1539,11 @@ struct RestoreResultSummaryView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Rebuild Summary").font(.headline).accessibilityAddTraits(.isHeader)
             WorkspaceThreeMetrics {
-                WorkspaceMetricCard(title: Self.completionTitle(outcome), value: nil,
-                    symbol: verificationNotRun ? "minus.circle" : "checkmark.circle",
-                    tint: verificationNotRun ? RestoreStatusTone.neutral.color : RestoreStatusTone.success.color,
-                    explanation: verificationNotRun ? "Not Run" : "\(summary.verifiedRestorationCount) Verified")
+                WorkspaceMetricCard(title: unconfirmed ? "Verification" : Self.completionTitle(outcome), value: nil,
+                    symbol: verificationNotRun ? "minus.circle" : unconfirmed ? "questionmark.circle" : "checkmark.circle",
+                    tint: verificationNotRun || unconfirmed ? RestoreStatusTone.neutral.color : RestoreStatusTone.success.color,
+                    explanation: verificationNotRun ? "Not Run" : unconfirmed && summary.verifiedRestorationCount == 0
+                        ? "Not confirmed" : "\(summary.verifiedRestorationCount) Verified")
                 if let attentionExplanation {
                     WorkspaceMetricCard(title: "Needs Attention", value: nil,
                         symbol: "exclamationmark.triangle", tint: .orange,
@@ -1613,6 +1618,7 @@ struct RestoreResultContent: View {
         outcome == .attention && pendingManualWork && !automaticProblems ? "Rebuild Completed" : original
     }
     static func message(result: RestoreExecutionPresentation, summary: RestoreResultSummary) -> String {
+        if result.failedBeforeLaunch { return result.message }
         if result.structuredEvidence?["unknown_consequences"]?.boolean == true
             || result.structuredEvidence?["code"]?.string == "privileged_lifecycle_unknown" {
             return "Changes may remain and external work may still be running. Rebuild is blocked until that work can be safely checked."
@@ -1658,7 +1664,7 @@ struct RestoreResultContent: View {
                 }
             }
             RestoreResultSummaryView(summary: summary, outcome: result.outcome,
-                verificationNotRun: RestoreResultDetails.stoppedWithoutVerification(result),
+                verificationNotRun: result.failedBeforeLaunch || RestoreResultDetails.stoppedWithoutVerification(result),
                 verification: RestoreVerificationSummary(payload: result.structuredEvidence))
             if !domains.isEmpty || manual?.items.isEmpty == false {
                 RestoreExecutionCategories(domains: domains, showsWarnings: false, resultStatuses: true,

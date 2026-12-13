@@ -5,9 +5,11 @@ through CoreRuntime. Secrets arrive on an anonymous pipe and never enter argv.
 """
 import base64
 import hashlib
+import importlib.util
 import io
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -16,7 +18,7 @@ import tarfile
 sys.dont_write_bytecode = True
 repository, root, age = map(Path, sys.argv[1:4])
 flags = set(sys.argv[4:])
-assert flags <= {"--two-identities", "--large-selection", "--capture-source", "--passphrase-source"} and len(flags) == len(sys.argv[4:])
+assert flags <= {"--two-identities", "--large-selection", "--mixed-selection", "--capture-source", "--passphrase-source"} and len(flags) == len(sys.argv[4:])
 two_identities = "--two-identities" in flags
 core, home, stage, tools = [root / name for name in ('core', 'home', 'stage', 'bin')]
 for directory in (core / 'config', core / 'scripts', core / 'bin', home, stage, tools):
@@ -79,6 +81,11 @@ esac
 private, public = key.read_bytes(), key.with_suffix('.pub').read_bytes()
 fingerprint = 'SHA256:' + base64.b64encode(hashlib.sha256(base64.b64decode(public.split()[1])).digest()).decode().rstrip('=')
 identities = [('id_disposable', private, public)]
+if '--mixed-selection' in flags:
+    for index in range(1, 32):
+        extra = root / f'id_fixture_{index:02}'
+        subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(extra)], check=True)
+        identities.append((extra.name, extra.read_bytes(), extra.with_suffix('.pub').read_bytes()))
 if two_identities:
     second = root / 'disposable_second'
     code, _, _ = tool(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-f', str(second)], key_secret, secret_repeats=2)
@@ -111,6 +118,39 @@ with payload.open('rb') as plain, (stage / 'secure.age').open('wb') as destinati
     encrypt(plain.fileno(), destination, Input())
 (stage / 'secure.age').chmod(0o600)
 bundle.pack(stage, root / 'secure.mbt', '/Users/source')
+
+if '--mixed-selection' in flags:
+    # Give this disposable Core its own trusted parser, as in CaptureTests.
+    spec = importlib.util.spec_from_file_location('parser_build', repository / 'scripts/build-shell-parser.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    package = root / 'parser'
+    metadata = builder.build(package, [os.uname().machine])
+    resources = core / 'desktop/Macseed/build/Debug/Macseed.app/Contents/Resources'
+    resources.mkdir(parents=True)
+    builder.install_package(package, resources)
+    (resources / 'CoreRuntime.plist').write_bytes(plistlib.dumps(dict(Version=1, Mode='development',
+        CoreRoot=str(core), PythonExecutable=sys.executable, ShellParserManifestSHA256=metadata['manifest_sha256'])))
+    # Use the typed producer at its combined declaration bound. Parse the
+    # source once without executing it or writing to the destination HOME.
+    functions = bundle.shell_functions_contract()
+    state = functions.state
+    source = root / 'shell-source'
+    source.mkdir(mode=0o700)
+    declarations = ['fixture_command() { print fixture; }']
+    declarations += [f'export FIXTURE_{i}=value' for i in range(state.MAX_DECLARATIONS - 1)]
+    bundle.write_file(source / '.zshrc', ('\n'.join(declarations) + '\n').encode())
+    typed = functions.observe.observe(str(source), functions.capture.parser(core),
+                                      aliases=True, independent=True, environment=True).snapshot
+    assert len(typed._value['items']) == state.MAX_DECLARATIONS
+    scripts = [dict(path=f'Scripts/task-{i}.sh', text='#!/bin/sh\nexit 0\n', mode=0o600, managed=False)
+               for i in range(state.legacy().MAX_FILES)]
+    snapshot, payloads = state.encode(state.with_scripts(typed, scripts))
+    for name, raw in {state.SNAPSHOT: snapshot, **payloads}.items():
+        bundle.write_file(stage / name, raw)
+    assert blueprint.count(b'shell-zsh="false"') == 1
+    (stage / 'blueprint.conf').write_bytes(blueprint.replace(b'shell-zsh="false"', b'shell-zsh="true"'))
+    bundle.pack(stage, root / 'mixed.mbt', '/Users/source')
 
 if '--large-selection' in flags:
     # 95 available ordinary items; the native regression selects 60 + 30 + 3.

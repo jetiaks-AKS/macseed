@@ -431,6 +431,17 @@ struct CoreRequest: Sendable {
         if var selection = parameters["selection"]?.object, var items = selection["items"]?.object,
            let shell = items.removeValue(forKey: "shell-zsh") {
             references["shell_items"] = shell
+            if var receipt = parameters["secure_comparison"]?.object {
+                guard command.operation == .restoreExecute, parameters["include_secure"]?.boolean == true,
+                      receipt["selection"] == parameters["selection"] else { throw CoreRuntimeError.invalidRequest }
+                // Preserve both exact lists in the digest-bound manifest.
+                // Core checks equality before expanding either receipt.
+                references["comparison_shell_items"] = shell
+                var compact = selection
+                compact["items"] = .object(items)
+                receipt["selection"] = .object(compact)
+                parameters["secure_comparison"] = .object(receipt)
+            }
             selection["items"] = .object(items); parameters["selection"] = .object(selection)
         }
         guard !references.isEmpty else { throw CoreRuntimeError.requestTooLarge }

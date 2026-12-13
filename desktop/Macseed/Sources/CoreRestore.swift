@@ -22,7 +22,9 @@ struct CoreSecureRestoreEvidence {
         let observations = records("verification_record", "verification_records")
         observation = observations.last { package($0) && $0["predicate"]?.string == "identity_set_matches_package" }
         coverage = records("coverage_record", "coverage_records").last(where: package)
-        contradictoryObservation = observations.contains { !package($0) && $0["conformity"]?.string != "verified" }
+        contradictoryObservation = observations.contains {
+            $0["conformity"]?.string != "verified" || ($0["support"] != nil && $0["support"]?.string != "supported")
+        }
     }
     var verified: Bool {
         ["success", "noop"].contains(operation?["outcome"]?.string ?? "") && operation?["reason"]?.string == "match"
@@ -219,7 +221,12 @@ struct CoreRestorePreparation: Decodable {
     enum SecureDestinationScope: String, Decodable { case defaultLocation = "default", custom, mixed }
     var secureDestinationScope: SecureDestinationScope? = nil
     var secureComparedReady: Bool { secureExecutable && secureComparison.map { [.allMatch, .importRequired].contains($0.decision) } == true }
+    var recoveryBlocked: Bool {
+        readiness.conditions.contains { $0.code == "privileged_lifecycle_unknown" &&
+            ["external_action_required", "unsupported"].contains($0.status) }
+    }
     var hasComparedExecutableChanges: Bool {
+        if !includeSecure && selection.categories.isEmpty && Set(selection.items.keys) == ["app-store"] { return false }
         if readiness.operationRecovery?.eligible == true && readiness.operationRecovery?.reason == "operation_collected" { return true }
         return includeSecure ? (secureComparison?.decision == .importRequired || plan.contains { !$0.isSecureImport && $0.disposition == "planned" }) : hasExecutableChanges
     }
