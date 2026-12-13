@@ -237,7 +237,8 @@ The supervised Native Restore topology subset passed with confirmed cleanup.
 Canonical lint and whitespace checks passed.
 Real mixed Native interruption, detached services, power loss, installed and
 packaged recovery remain open. CI #200 applies to Developer Environment
-Integration. Stage 3C hosted qualification is pending.
+Integration. CI #202 closed Stage 3C hosted qualification on attempt 1.
+All nine jobs passed at `c7191ca587529e1d750c7b144a05acb759237f57`.
 
 ### Consolidated Stage 3C engineering audit
 
@@ -262,7 +263,27 @@ topology case remain applicable within their
 recorded scopes. The audit added no Native controls or diagnostic fields.
 Real mounted-DMG interruption, unobserved detached or privileged services, power
 loss, packaged recovery and independent professional security review remain open.
-The separate Logging & Diagnostics Audit follows publication and hosted qualification.
+The separate Logging & Diagnostics Audit remains mandatory.
+
+### Corrective A Core safety
+
+Focused disposable cases reproduced five failure mechanisms on the Stage 3C
+baseline. The local corrections have separate evidence from CI #202.
+
+| Contract | Focused evidence |
+| --- | --- |
+| Shared admission | CLI recovery during active publication, competing Execute during CLI selection, a changed published pair, interrupted publication and fresh re-entry |
+| VS Code Settings | Unsafe backup at Preview, stale target, concurrent save at exchange, retained displaced bytes, metadata and matching link |
+| Publication outcome | Failure removing the temporary Bundle link or retiring the committed Restore pair preserves the publication flag and stops the operation |
+| Capture validation | A signal-terminated validator stops before secure packaging and Bundle creation |
+| Bundle inputs | Size rejection before reading, bounded growth detection, link and identity checks, malformed archives and changed references |
+
+The canonical runner passed 75 distinct individual cases across 14 suites
+during this local checkpoint, including selection, consent, cancellation,
+re-entry and CI partition checks. Bash syntax, canonical lint and whitespace
+checks passed. The cases use fixture homes and injected failures. Hosted
+qualification of Corrective A, representative real-Mac recovery and independent
+security qualification remain open.
 
 ## Reports
 

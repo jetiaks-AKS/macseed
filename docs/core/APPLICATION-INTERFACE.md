@@ -327,6 +327,8 @@ that identity and the new Bundle before atomic replacement; failed or stale
 preparation preserves the existing Bundle. Success returns
 `publication_occurred`, `destination`, `bundle` information and
 `prepared_capture_id`. Ordinary Generated Configuration and Blueprint are unchanged.
+Capture accepts only exits 0 and 1 from Discovery and selected-input Preview.
+A signal or other exit stops the operation before Secure Export and publication.
 
 ## Restore plans and re-entry
 
@@ -1176,7 +1178,10 @@ Restore distinguishes `publication_started`, `publication_occurred`,
 `secure_restore_status`. Results include Verification, warnings and errors;
 partial records and reasons remain available on failure. Failure after publication
 or mutation does not imply rollback. Capture cancellation after Bundle publication
-retains `publication_occurred=true`.
+retains `publication_occurred=true`. Successful Bundle link or replacement and
+the Restore pair's complete marker establish publication. A later cleanup error
+returns `failed` with `publication_cleanup_failed` and `publication_occurred=true`.
+Restore stops before Secure Import or Bootstrap in that case.
 
 Core owns child process groups, closes interactive stdin, isolates tool output
 from JSONL and terminates owned processes on forced cancellation. Graceful Stop
@@ -1323,6 +1328,13 @@ one supervised serializer, avoiding repeated Python startup and nested process-t
 scans. The private child admits only these read commands; ordinary CLI and other
 application reads retain their existing routes. Warning/error classification and
 the existing candidate-file validation/publication remain production-owned.
+
+Restore Execute first takes the [shared CLI and application directory locks](../toolkit/CONFIGURATION.md#paths-and-publication).
+Bootstrap inherits the locked descriptors and verifies their identities.
+Comparison against local generated inputs holds shared locks while reading.
+A busy reference reports `reference_unavailable`. Bundle comparison uses private staging.
+The selected [VS Code Settings observation](../toolkit/CONFIGURATION.md#vs-code-settings-lifecycle)
+contributes to the prepared ID and remains private through Apply.
 
 Restore Execute takes the exclusive private `ExternalProcesses/lifecycle.lock`
 and durably writes the new owner's `active.json` before Bundle publication or

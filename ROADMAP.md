@@ -270,10 +270,13 @@ alongside the following sequence. Remaining functional checkpoints use focused q
 5. **Stage 3C Recovery.** Stage 3C.1 implements ordinary-Cask workspace and DMG
    resource reconciliation under the [Core contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
    Stage 3C.2 implements receipt-bound fresh Preview/Rebuild and predecessor disposition.
-   The consolidated engineering audit and focused corrections are local. Publication,
-   hosted qualification and real interruption gates remain open. After publication
-   and hosted qualification, complete the mandatory Logging & Diagnostics Audit across every supported domain.
-   Assess diagnostic usefulness, privacy, completeness and performance.
+   [CI #202, attempt 1](docs/qualification/README.md#stage-3c2-recovery-lifecycle)
+   passed all nine jobs at `c7191ca`, closing Stage 3C hosted qualification.
+   Functional scope is frozen until Alpha / Early Access. Track the
+   [Corrective A Core safety fixes](docs/qualification/README.md#corrective-a-core-safety)
+   separately from that run. Corrective B, Recovery follow-ups and the mandatory
+   cross-domain Logging & Diagnostics Audit remain open, along with real-Mac
+   interruption, recovery and security qualification.
 6. **Remaining Stage 16 functional completion.** Close outstanding implementation
    gaps in existing supported capabilities, including remaining 16I/16K work, without
    reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve

@@ -28,6 +28,13 @@ entries, plus the separately bounded Scripts v5 members. Domain-specific limits
 are stricter; [Functions Capture](#functions-capture--bundle-b2b) adds one definitions
 member without changing the archive version or legacy Scripts budgets.
 
+Every Core archive reader checks the named regular file and size before opening,
+refuses leaf links, and compares descriptor and path identity before and after
+bounded reads. SHA-256 uses chunks of at most 64 KiB. Header validation and
+tar decoding use the same bounded bytes. Directory walks apply only to local
+configuration and private staging. Replacement still requires owner and digest
+checks.
+
 Allowed generated content covers Homebrew, App Store, VS Code extension inventories
 and selected Git, Workspace folders/repositories, SSH configuration, Zsh,
 VS Code settings and macOS settings. `workspace.conf`, `vscode-workspaces.conf`
@@ -65,6 +72,13 @@ not one filesystem transaction. Failure before committing the new pair restores
 the previous pair; after commitment, recovery removes the marker. A later CLI
 Restore recovers known state before selection/Preview, or stops on ambiguity.
 Application Prepare instead reports `recovery_required` without recovery.
+
+CLI and application Restore take nonblocking exclusive locks on the checkout
+configuration and target HOME directories. A competing publisher or recovery
+helper cannot claim a live publication. Restore runs Bootstrap and Verification
+with the selected private configuration. The published pair is for subsequent
+workflows. Locks coordinate participating processes only. The existing durable
+operation and tool journals still govern re-entry after interruption.
 
 Publication recovery does not roll back target installs/settings/imports.
 After publication, ordinary Workflow uses local state and no longer needs the
@@ -2782,15 +2796,24 @@ remain open. Status never authorizes Restore or cleanup.
 warns with `1`; existing source must be a readable regular file or returns `2`.
 Contents, including JSONC comments, are not transformed or newly JSON-parsed.
 
-Read source fully before Apply; `cmp` distinguishes equality, absence/difference
-and observation error. Equal state changes no directories, backup or settings.
-On difference, create missing destination directories, preserve existing settings
-in `settings.json.bootstrap.bak`, then publish the new file.
-Copies stage beside destination and publish by rename, avoiding truncated files.
-Handled errors clean temporary files. Differing settings symlinks and backup
-symlinks are not replaced; an equal settings symlink remains valid no-op.
-If backup publication succeeds but settings publication fails, preserve the backup
-and intact original settings. Verify exact bytes after publication.
+Preview and Apply check the same HOME-relative directory identities, ownership,
+permissions and ACLs. The Finder hidden flag on `~/Library` is preserved and
+bound to that directory. A matching leaf symlink remains a read-only no-op.
+Writes require safe regular single-link files, supported flags and metadata,
+and filesystem support for exclusive creation and exchange. An unsafe backup,
+ancestor link or incomplete publication blocks a write. The source and existing
+settings and backup are bounded to 33 MiB each. Backup replacement cannot
+grant broader access to previously private settings.
+
+Restore binds the observation to Preview and rechecks it before writing.
+Create missing directories one component at a time. Save the observed original
+in `settings.json.bootstrap.bak` before updating the target. Verify the new
+bytes, metadata and displaced file after exchange. The shared publisher retains
+displaced inodes under private `.macseed-shell-predecessor-*` directories.
+If a competing save wins the last instant before exchange, the new settings
+may already be visible. The actual displaced edit remains in
+`.macseed-shell-pending-*/swap`. Apply reports failure and blocks automatic
+retry pending review. Preserve both sides and the backup.
 
 ## Git generated state
 

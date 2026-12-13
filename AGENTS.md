@@ -59,7 +59,10 @@ Git Configuration Completion and bundled age v1.4.0 passed all nine jobs in CI #
 on attempt 2 at `b0850d7`. Developer Environment Integration passed all nine hosted
 jobs in CI #200, attempt 2, at `1a359ec`. Stage 3C.1 covers ordinary-Cask
 resources. Stage 3C.2 implements evidence-bound fresh Rebuild and predecessor
-disposition. The mandatory cross-domain Logging & Diagnostics Audit follows Stage 3C publication and hosted qualification.
+disposition. CI #202 passed all nine jobs on attempt 1 at `c7191ca`, closing
+Stage 3C hosted qualification. Functional scope is frozen until Alpha / Early Access.
+Preserve Corrective B, Recovery follow-ups, the mandatory cross-domain Logging &
+Diagnostics Audit and the outstanding real-Mac recovery and security gates.
 Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current

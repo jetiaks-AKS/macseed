@@ -102,7 +102,10 @@ Restore validates/unpacks the Bundle, recovers pending local publication where
 needed, shows source selection and lets users disable groups. Preview runs before
 `Apply this selection with Bootstrap? [y/N]`; cancellation here does not publish
 staged state. Apply publishes local Generated Configuration / Blueprint and runs
-Bootstrap. After preflight/Homebrew preparation, selected SSH configuration and
+Bootstrap from the same private selection. Restore holds the configuration and
+HOME locks through confirmation, Bootstrap and Verification. A concurrent
+operation can refuse admission. Retry after the owner finishes and resolve
+any pending recovery first. After preflight/Homebrew preparation, selected SSH configuration and
 Secure Restore precede dependent Workspace clones. Missing `age` may be offered
 explicitly; import requires typing `import`. Conflict, failure or cancellation
 stops dependent restoration. Later failure does not undo imported identities.

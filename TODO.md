@@ -222,7 +222,11 @@ blocked retry do not establish recovery or installer quiescence.
 D1–D4/R5 implementation and automated integration are accepted. The real lifecycle,
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
-- [ ] **After Stage 3C publication and hosted qualification:** complete the mandatory Logging & Diagnostics Audit.
+- [ ] Qualify [Corrective A Core safety](docs/qualification/README.md#corrective-a-core-safety) in hosted CI separately from Stage 3C.
+- [ ] Complete Corrective B within the pre-Alpha functional freeze.
+- [ ] Address the independent review's Recovery follow-ups and preserve the
+  real-Mac qualification requirements below.
+- [ ] Complete the mandatory Logging & Diagnostics Audit.
   Check diagnostic usefulness, privacy, completeness and performance across every
   supported domain, including incomplete and uncertain recovery.
 - [ ] Qualify native installer Stop timing and detached/privileged process

@@ -347,6 +347,11 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* CLI and Desktop coordinate configuration publication and recovery. Rebuild
+  preserves concurrent VS Code settings edits for review. Capture and Rebuild
+  report committed files even if cleanup fails. Capture stops on interrupted
+  validation, and Core enforces Bundle size limits before reading archive data.
+
 * Check can verify a configured reference to a passphrase-protected SSH key when
   SSH Keys were excluded from Capture. The public envelope and adjacent public file
   must match. Check summary cards show only status and count, with diagnostics in
