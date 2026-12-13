@@ -4749,8 +4749,65 @@ esac
         self.assertFalse((self.project / "config/generated").exists())
 
     def test_cancellation_cleans_stage(self):
+        # A signal exception can be consumed inside the lazy module loader.
+        # Reproduce that outcome without depending on compiler timing.
+        loader = self.project / "modules/bundle/bundle.py"
+        source = loader.read_text()
+        anchor = "        spec.loader.exec_module(_shell_state_contract)"
+        self.assertEqual(source.count(anchor), 1)
+        loader.write_text(source.replace(anchor, '''        import signal
+        from __main__ import Cancelled
+        try:
+            Path(os.environ["TEST_READY"]).touch()
+            signal.pause()
+        except Cancelled:
+            Path(os.environ["TEST_CAUGHT"]).touch()
+''' + anchor))
+        caught = self.root / "caught"
+        self.environment["TEST_CAUGHT"] = str(caught)
+        self.cancel_prepare()
+        self.assertTrue(caught.is_file())
+        self.assertFalse((self.root / "preview").exists())
+
+    def test_cancellation_during_preview_launch(self):
+        # Deliver TERM after creation but before the caller owns the Popen.
+        observer = self.project / "modules/core/application-interface/observation.py"
+        source = observer.read_text()
+        anchor = "        process = subprocess.Popen(command,"
+        self.assertEqual(source.count(anchor), 1)
+        observer.write_text(source.replace(anchor, '''        def launch(*args, **kwargs):
+            child = subprocess.Popen(*args, **kwargs)
+            if command == ["./bootstrap.sh", "--dry-run"]:
+                Path(os.environ["TEST_READY"]).write_text(str(child.pid))
+                os.kill(os.getpid(), signal.SIGTERM)
+            return child
+        process = launch(command,'''))
+        self.cancel_prepare(self_signal=True)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.root / "ready").read_text()), 0)
+
+    def test_cancellation_stops_preview_workers(self):
+        (self.root / "bin/sw_vers").write_text('''#!/bin/bash
+sleep 20 &
+echo "$PPID $$ $!" > "$TEST_READY"
+wait
+''')
+        self.cancel_prepare()
+        pids = (self.root / "ready").read_text().split()
+        self.assertEqual(len(set(pids)), 3)
+        for pid in [*pids, (self.root / "preview").read_text()]:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid), 0)
+
+    def cancel_prepare(self, *, self_signal=False):
         self.pack()
-        (self.root / "bin/sw_vers").write_text("#!/bin/bash\nsleep 20\n")
+        before = self.archive.read_bytes(), bundle.fingerprint(self.project / "config")
+        ready = self.root / "ready"
+        self.environment.update(TEST_READY=str(ready), TEST_PREVIEW=str(self.root / "preview"))
+        bootstrap = self.project / "bootstrap.sh"
+        source = bootstrap.read_text()
+        self.assertTrue(source.startswith("#!/bin/bash\n"))
+        bootstrap.write_text(source.replace("#!/bin/bash\n", '#!/bin/bash\necho $$ > "$TEST_PREVIEW"\n', 1))
         request = {"protocol_version": 1, "operation_id": "cancel-1",
                    "operation": "restore_prepare",
                    "parameters": {"path": str(self.archive), "disabled_groups": [],
@@ -4763,18 +4820,25 @@ esac
         try:
             process.stdin.write(json.dumps(request).encode())
             process.stdin.close()
-            deadline = time.monotonic() + 5
-            while not list(self.private_temp.glob("mbt-bundle-*")) and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue(list(self.private_temp.glob("mbt-bundle-*")))
-            process.send_signal(signal.SIGTERM)
-            output = process.stdout.read()
-            process.wait(timeout=5)
+            process.stdin = None
+            if not self_signal:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists())
+                self.assertTrue(list(self.private_temp.glob("mbt-bundle-*")))
+                process.send_signal(signal.SIGTERM)
+            output, _ = process.communicate(timeout=5)
             events = [json.loads(line) for line in output.splitlines()]
             self.assertEqual([event["type"] for event in events], ["started", "failed"])
             self.assertEqual(events[-1]["data"]["code"], "cancelled")
+            self.assertEqual(process.returncode, 130)
             self.assertFalse(list(self.private_temp.glob("mbt-bundle-*")))
             self.assertFalse((self.project / "config/generated").exists())
+            self.assertFalse((self.project / "config/blueprint.conf").exists())
+            self.assertEqual(before, (self.archive.read_bytes(), bundle.fingerprint(self.project / "config")))
+            self.assertFalse(list(self.home.iterdir()))
+            self.assertFalse((self.root / "mutations").exists())
         finally:
             if process.poll() is None:
                 process.kill()

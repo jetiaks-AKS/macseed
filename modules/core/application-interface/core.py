@@ -178,15 +178,42 @@ def request():
     return value
 
 
+class RestoreCancellation:
+    def __init__(self):
+        self.requested = False
+        self.deferred = False
+
+    def cancel(self, _signum, _frame):
+        self.requested = True
+        if not self.deferred:
+            raise Cancelled()
+
+    def check(self):
+        if self.requested:
+            raise Cancelled()
+
+    @contextmanager
+    def observing(self):
+        # An asynchronous exception between spawn and ownership can strand
+        # Preview. Let the observer check after acquiring its tree and finish
+        # cleanup before propagating cancellation, even on a launch error.
+        self.deferred = True
+        try:
+            self.check()
+            yield
+        finally:
+            self.deferred = False
+            self.check()
+
+
 @contextmanager
 def restore_signals():
-    def cancel(_signum, _frame):
-        raise Cancelled()
+    cancellation = RestoreCancellation()
 
-    previous_int = signal.signal(signal.SIGINT, cancel)
-    previous_term = signal.signal(signal.SIGTERM, cancel)
+    previous_int = signal.signal(signal.SIGINT, cancellation.cancel)
+    previous_term = signal.signal(signal.SIGTERM, cancellation.cancel)
     try:
-        yield
+        yield cancellation
     finally:
         signal.signal(signal.SIGINT, previous_int)
         signal.signal(signal.SIGTERM, previous_term)
@@ -202,7 +229,10 @@ def planned_integrations(records):
 
 
 def restore_prepare(path, disabled_groups, include_secure, selection=None, installer_preparations=None, destinations=None, ssh_approvals=None, shell_script_selection=None):
-    with restore_signals(), prepared_restore(path, disabled_groups, include_secure, selection, installer_preparations, workspace_preview=True, destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (summary, _stage, _source, _staged):
+    with restore_signals() as cancellation, prepared_restore(
+            path, disabled_groups, include_secure, selection, installer_preparations,
+            cancellation=cancellation, workspace_preview=True, destinations=destinations,
+            ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (summary, _stage, _source, _staged):
         return summary
 
 
@@ -228,7 +258,9 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
     try:
         if channel is None:
             raise SecureError('secure_bridge_required')
-        with restore_signals(), prepared_restore(path, disabled_groups, True, selection, workspace_preview=True, destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (plan, stage, source_id, _):
+        with restore_signals() as cancellation, prepared_restore(
+                path, disabled_groups, True, selection, cancellation=cancellation, workspace_preview=True,
+                destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (plan, stage, source_id, _):
             if not inventory and plan['prepared_plan_id'] != expected_id:
                 raise ExecuteFailed('stale_plan')
             if any(row['domain'] == 'secure-ssh-identities' and row.get('scope') != 'execution_launch'
@@ -318,7 +350,7 @@ def assisted_only(selection, include_secure):
 
 
 @contextmanager
-def prepared_restore(path, disabled_groups, include_secure, selection=None, installer_preparations=None, *, workspace_preview=False, destinations=None, ssh_approvals=None, shell_script_selection=None):
+def prepared_restore(path, disabled_groups, include_secure, selection=None, installer_preparations=None, *, cancellation, workspace_preview=False, destinations=None, ssh_approvals=None, shell_script_selection=None):
     if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
         raise RecoveryRequired()
     input_path = Path(path)
@@ -336,7 +368,12 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         cask_binding = homebrew_lifecycle.resource_binding()
         stage = private / "stage"
         stage.mkdir(mode=0o700)
-        restore_unpack(input_path, stage, os.environ["HOME"], workspace_preview=workspace_preview)
+        # Lazy imports during unpack can consume a signal handler's exception.
+        # Keep the request independent of exception propagation.
+        try:
+            restore_unpack(input_path, stage, os.environ["HOME"], workspace_preview=workspace_preview)
+        finally:
+            cancellation.check()
         if restore_fingerprint(input_path) != source_identity:
             raise bundle.Invalid("Bundle changed during preparation")
         if include_secure and not (stage / "secure.age").is_file():
@@ -462,8 +499,9 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         environment['MACSEED_GIT_PREVIEW_EVIDENCE'] = str(private / 'git.evidence')
         environment['MACSEED_PREVIEW_INTEGRATION_PACKAGES'] = ' '.join(sorted(packages))
         try:
-            preview_status = bounded_read(["./bootstrap.sh", "--dry-run"], PHASE_SECONDS,
-                                          cwd=ROOT, env=environment).returncode
+            with cancellation.observing():
+                preview_status = bounded_read(["./bootstrap.sh", "--dry-run"], PHASE_SECONDS,
+                                              cwd=ROOT, env=environment, progress=cancellation.check).returncode
         except ObservationError:
             raise PreviewFailed() from None
         if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
@@ -881,6 +919,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                     summary['ssh_host_presentation'] = detail
         if shell_evidence is not None:
             bundle.write_file(private / 'shell-observation', shell_evidence.encode())
+        cancellation.check()
         yield summary, stage, source_identity, stage_identity
 
 
@@ -1137,7 +1176,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         if os.environ.get('MACSEED_GRACEFUL_FD'):
             control_directory = tempfile.TemporaryDirectory(prefix='macseed-stop-', dir='/private/tmp')
             control = Controller(control_directory.name, int(os.environ['MACSEED_GRACEFUL_FD']))
-        with restore_signals():
+        with restore_signals() as cancellation:
             checkpoint()
             # Unknown execution consequences take precedence over a changed
             # Preview. Re-entry must retain the original durable safety reason.
@@ -1145,7 +1184,9 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 state['unknown_consequences'] = True
                 raise ExecuteFailed('privileged_lifecycle_unknown')
             event("phase_started", {"phase": "preparation"})
-            with prepared_restore(path, disabled_groups, include_secure, selection, workspace_preview=True, destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (plan, stage, source_id, stage_id):
+            with prepared_restore(path, disabled_groups, include_secure, selection, cancellation=cancellation,
+                                  workspace_preview=True, destinations=destinations, ssh_approvals=ssh_approvals,
+                                  shell_script_selection=shell_script_selection) as (plan, stage, source_id, stage_id):
                 event("phase_completed", {"phase": "preparation"})
                 if plan["prepared_plan_id"] != expected_id:
                     state["plan_validation"] = {"check": "prepared_plan_id", "expected_id": expected_id,
