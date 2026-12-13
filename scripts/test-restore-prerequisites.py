@@ -238,19 +238,59 @@ sudo(){ echo preflight >> "$AUDIT_EVENTS"; return 0; }
         self.assertFalse((self.project / "config/blueprint.conf").exists())
         self.assertFalse((self.home / ".ssh").exists())
 
-    def test_other_invalid_selected_input_blocks_ssh_mutation(self):
-        self.prepare(ssh=True, repository=True)
-        # Corrupt the already-unpacked selected input after Preview, to exercise
-        # Bootstrap's second complete validation before early SSH application.
+    def restore_with_git_change(self, replacement, *, published):
+        # Packing rewrites selected Git values in canonical form.
+        with tarfile.open(self.archive) as archive:
+            original = archive.extractfile("generated/git.conf").read()
+        self.assertNotEqual(replacement, original)
+        self.env["AUDIT_GIT_TARGET"] = "published" if published else "staged"
+        self.env["AUDIT_GIT_CONTENT"] = replacement.decode()
+        # BASH_ENV runs before Bash 3.2 sets script arguments. Use Restore's
+        # execution flag and disarm the hook before Bootstrap starts children.
         self.spies.write_text(self.spies.read_text() + r'''
-if [[ "${BUNDLE_RESTORE_ACTIVE:-false}" == true ]]; then
-    printf '[user]\nname = Restored User\n[core]\neditor = unsupported\n' > config/generated/git.conf
+if [[ "${BUNDLE_RESTORE_ACTIVE:-false}" == true && -n "${AUDIT_GIT_TARGET:-}" ]]; then
+    audit_staged="$BLUEPRINT_GENERATED_DIR/git.conf"
+    audit_published="$PWD/config/generated/git.conf"
+    [[ "$audit_staged" == "$TMPDIR"/*/generated/git.conf && "$PWD" == "$TMPDIR/project" &&
+       ! "$audit_staged" -ef "$audit_published" ]] || exit 97
+    cmp -s "$audit_staged" "$audit_published" || exit 97
+    audit_target="$audit_staged"
+    [[ "$AUDIT_GIT_TARGET" != published ]] || audit_target="$audit_published"
+    printf '%s' "$AUDIT_GIT_CONTENT" > "$audit_target" || exit 97
+    cat "$audit_staged" >> "$TMPDIR/bootstrap-git.conf" || exit 97
+    unset AUDIT_GIT_TARGET AUDIT_GIT_CONTENT
 fi
 ''')
         result = self.restore()
+        observed = self.root / "bootstrap-git.conf"
+        self.assertTrue(observed.is_file(), result.stdout + result.stderr)
+        self.assertEqual(observed.read_bytes(), original if published else replacement)
+        self.assertEqual((self.project / "config/generated/git.conf").read_bytes(),
+                         replacement if published else original)
+        return result
+
+    def test_other_invalid_selected_input_blocks_ssh_mutation(self):
+        self.prepare(ssh=True, repository=True)
+        result = self.restore_with_git_change(
+            b"[user]\nname = Restored User\n[core]\neditor = unsupported\n", published=False)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Invalid or duplicate generated Git setting: core.editor", result.stdout + result.stderr)
         self.assertFalse(self.events.exists())
         self.assertFalse((self.home / ".ssh").exists())
+        self.assertFalse((self.home / ".gitconfig").exists())
+        self.assertFalse((self.home / "Work/demo").exists())
+
+    def test_published_git_change_cannot_replace_bound_bootstrap_input(self):
+        self.prepare(ssh=True, repository=True)
+        self.env["AUDIT_ALLOW_CLONE"] = "1"
+        result = self.restore_with_git_change(b"[user]\nname = Unauthorized User\n", published=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Optional bs launcher deferred", result.stdout)
+        names = subprocess.check_output(
+            ["/usr/bin/git", "config", "--file", str(self.home / ".gitconfig"),
+             "--no-includes", "--get-all", "user.name"], env=self.env, text=True)
+        self.assertEqual(names.splitlines(), ["Restored User"])
+        self.assert_checkout()
 
     def test_ssh_configuration_conflict_preserves_target_and_stops_clone(self):
         self.prepare(ssh=True, repository=True)
