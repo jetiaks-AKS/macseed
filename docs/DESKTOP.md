@@ -498,6 +498,10 @@ automatically retries, overwrites or deletes the published file.
 Core terminal failures display **Capture Failed** with error styling; cancellation
 displays **Capture Cancelled**. Reported publication does not turn a failed Core
 operation into a warning: any remaining Bundle must be validated separately.
+After a save attempt, confirmed non-publication hides the path. A confirmed save
+or an unknown outcome keeps a labeled destination for inspection. Only a confirmed
+save offers Reveal Saved Bundle. The fixed footer keeps View Log at the leading
+edge when available and Scan Again at the trailing edge.
 
 `CaptureModel.resultPresentation` gates the result on validated publication;
 `CaptureResultPresentation`, `CaptureResultOutcomes` and `CaptureResultContent`
@@ -1090,9 +1094,11 @@ uses content states in one workspace, not mandatory wizard pages.
    changed inventory requires fresh Review/confirmation, never a silent retry.
    Existing output requires explicit Replace in the Save Panel. Replacement is
    digest-bound; Core validates the new Bundle before atomic publication, preserving
-   the old Bundle on failure. Stale preparation shows **Capture Preparation Is
-   Outdated** and **Scan Again**, retaining `stale_prepared_capture` and cautious
-   publication evidence. Failed/interrupted attempts also require a fresh scan.
+   the old Bundle if replacement fails before commit. If Core cannot confirm
+   freshness, **A New Scan Is Required** directs the user to **Scan Again**.
+   Operation Logs and Diagnostic Reports retain `stale_prepared_capture` and the
+   [available comparison evidence](core/APPLICATION-INTERFACE.md). Failed or
+   interrupted attempts also require a fresh scan.
 5. The [publication Result](#capture-result--minimal-publication-outcome) requires
    validated inclusion and consistent published domain/item counts. Core supplies no
    omitted-item inventory/count. Failure/cancellation after publication retains the

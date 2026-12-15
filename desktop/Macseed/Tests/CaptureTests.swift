@@ -991,10 +991,12 @@ import Vision
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
-        let inspectAccessibility = ["environment-confirmation", "starship-confirmation"].contains(state)
+        let terminal = state.hasPrefix("terminal-")
+        let inspectAccessibility = terminal || ["environment-confirmation", "starship-confirmation"].contains(state)
         if inspectAccessibility { NSApp.accessibilitySetValue(true, forAttribute: enhanced) }
         defer { if inspectAccessibility { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) } }
-        for (width, viewportHeight) in (state.hasPrefix("shell-custom") || state.hasPrefix("consistency") || state.hasPrefix("environment-") ? [(580, 900), (985, 900)] : [(785, 660), (985, 760), (1385, 1010)]) {
+        let sizes = state.hasPrefix("shell-custom") || state.hasPrefix("consistency") || state.hasPrefix("environment-") ? [(580, 900), (985, 900)] : [(785, 660), (985, 760), (1385, 1010)]
+        for (width, viewportHeight) in (terminal ? [(420, 540), (580, 620), (1200, 800)] + sizes : sizes) {
             let height = state == "starship-confirmation" ? 1060 : state == "environment-alignment" ? 1250 : settingsOnly ? 1120 : viewportHeight
             let content = VStack(spacing: 0) {
                 WorkflowContentViewport(pinned: !settingsOnly && [.review, .confirmation, .result].contains(model.state)) {
@@ -1011,11 +1013,12 @@ import Vision
                                             : CaptureHierarchy.disclosureIDs(model.categories.map(\.id), scope: .advanced))) : nil),
                                 experiencedVisibility: state.hasPrefix("ssh-") || expanded || tree != nil ? .constant(true) : nil)
                         }
-                    }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
+                    }.modifier(WorkspaceContentGeometry())
                 }
                 Divider()
                 CaptureActionsView(model: model, runtime: runtime).modifier(WorkspaceFooterPadding())
-            }.frame(width: CGFloat(width), height: CGFloat(height)).background(Color(nsColor: .windowBackgroundColor))
+            }.modifier(OperationLogPresenter(runtime: runtime))
+                .frame(width: CGFloat(width), height: CGFloat(height)).background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: content)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -1023,6 +1026,26 @@ import Vision
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
             if inspectAccessibility { window.makeKeyAndOrderFront(nil) }
             host.layoutSubtreeIfNeeded()
+            if terminal {
+                func elements(_ view: AnyObject, depth: Int = 0) -> [AnyObject] {
+                    guard depth < 40 else { return [] }
+                    return [view] + (view.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
+                }
+                let buttons = elements(host).filter { $0.accessibilityRole?() == .button }
+                func frame(_ name: String) -> CGRect {
+                    guard let button = buttons.first(where: { $0.accessibilityLabel?() == name }),
+                          button.isAccessibilityEnabled?() == true, let bounds = button.accessibilityFrame?() else {
+                        preconditionFailure("Missing enabled \(name) at \(width) pt")
+                    }
+                    return bounds
+                }
+                let left = frame("View Log"), right = frame("Scan Again")
+                let visible = window.convertToScreen(host.convert(host.bounds, to: nil))
+                precondition(abs(left.minX - visible.minX - WorkspaceGeometry.margin) < 6
+                    && abs(visible.maxX - right.maxX - WorkspaceGeometry.margin) < 6
+                    && left.maxX < right.minX && abs(left.midY - right.midY) < 3
+                    && (0...24).contains(right.minY - visible.minY), "Footer bounds: \(left), \(right), \(visible)")
+            }
             func checkboxes(_ view: NSView) -> [NSButton] {
                 if let button = view as? NSButton, button.target is NativeSelectionCheckbox.Coordinator { return [button] }
                 return view.subviews.flatMap(checkboxes)
@@ -1450,6 +1473,11 @@ import Vision
         if selection is not None and mode in ('invalid_workspace_selection', 'workspace_dependency_missing', 'workspace_path_conflict', 'capture_source_unavailable', 'script_transfer_unsupported'):
             emit('failed', dict(code=mode, publication_occurred=False)); sys.exit(2)
         if request['operation'] == 'capture_prepare':
+            if mode == 'prepare_diagnostics' and selection:
+                assert os.environ.get('MACSEED_CAPTURE_DIAGNOSTICS') == '1'
+                path = pathlib.Path(os.environ['TMPDIR']) / 'capture-binding.json'
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+                    json.dump(dict(prepared_id=prepared_id, parts={'fixture': 'private-component-marker'}), stream)
             summary = dict(selected_domains=0, selected_items=0, secure_identity_count=0)
             if selection:
                 summary['selected_domains'] = len(selection['categories']) + len(selection['items'])
@@ -1492,6 +1520,14 @@ import Vision
             emit('result', result)
             emit('completed'); sys.exit(0)
         assert params['expected_prepared_capture_id'] == prepared_id
+        if mode == 'binding_mismatch':
+            path = pathlib.Path(os.environ['TMPDIR']) / 'capture-binding.json'
+            assert os.environ.get('MACSEED_CAPTURE_DIAGNOSTICS') == '1' and path.stat().st_mode & 0o777 == 0o600
+            assert json.loads(path.read_text()) == dict(prepared_id=prepared_id, parts={'fixture': 'private-component-marker'})
+            assert 'private-component-marker' not in json.dumps(request)
+            emit('failed', dict(code='stale_prepared_capture', publication_occurred=False, domain='git-repositories',
+                 capture_check='prepared_capture_id', discrepancy='selected_source', unexpected='private-component-marker'))
+            sys.exit(2)
         if mode == 'stale_prepared_capture': emit('failed', dict(code=mode, publication_occurred=False)); sys.exit(2)
         emit('phase_started', dict(phase='bundle_creation'))
         if mode == 'kill_save': os.kill(os.getpid(), signal.SIGKILL)
@@ -1499,9 +1535,9 @@ import Vision
         if mode in ('slow_save', 'published_cancel'):
             while True: time.sleep(.05)
         if mode == 'execute_failure': emit('failed', dict(code='capture_failed', publication_occurred=False)); sys.exit(2)
-        if mode == 'published_failure':
+        if mode in ('published_failure', 'publication_cleanup_failed'):
             pathlib.Path(params['destination']).write_bytes(b'preserved publication evidence')
-            emit('failed', dict(code='capture_failed', publication_occurred=True)); sys.exit(2)
+            emit('failed', dict(code='capture_failed' if mode == 'published_failure' else mode, publication_occurred=True)); sys.exit(2)
         counts = {row['domain']:len(row['items']) for row in rows if row['domain'] in selection['categories'] and row['selection_mode']=='items'}
         counts.update({key:len(value) for key,value in selection['items'].items()})
         if params.get('shell_script_policy') in ('opaque-file-v4', 'opaque-file-v5') and pathlib.Path('shell-scripts.json').exists():
@@ -1874,8 +1910,8 @@ import Vision
             precondition(model.state != .result && model.publication == nil && model.preparation == nil && model.resultPresentation == nil)
             precondition(model.savingAttempted && !model.canReviewSelection)
             if mode == "stale_prepared_capture" {
-                precondition(model.failure?.presentationTitle == "Capture Preparation Is Outdated")
-                precondition(model.failure?.presentationMessage == "The selected environment has changed since confirmation. Scan this Mac again to prepare an updated capture.")
+                precondition(model.failure?.presentationTitle == "A New Scan Is Required")
+                precondition(model.failure?.presentationMessage == "Macseed could not confirm that your selected environment is unchanged. Scan this Mac again.")
                 precondition(model.failure?.technicalReason == "stale_prepared_capture" && model.publicationEvidence == .notOccurred)
 
                 precondition(model.failure == .runtime(.coreFailure(mode)))
@@ -3589,14 +3625,24 @@ import Vision
                let content = object.perform(selector)?.takeUnretainedValue() as? String { values.append(content) }
             return (values + (value.accessibilityChildren?() ?? []).map { text($0 as AnyObject, depth: depth + 1) }).joined(separator: " ")
         }
-        for scenario in ["success", "warning", "execute_failure", "published_failure", "slow_save"] {
+        let logs = OperationLogStore(directory: root.appendingPathComponent("terminal-logs"))
+        let logged = CoreRuntime(operationLogs: logs)
+        let loggedModel = CaptureModel(runtime: logged, location: CoreLocation(root: core,
+            python: URL(fileURLWithPath: CommandLine.arguments[2]), home: root, temporaryBase: root, toolDirectories: []))
+        for scenario in ["success", "warning", "execute_failure", "published_failure", "publication_cleanup_failed",
+                         "slow_save", "published_cancel", "kill_save", "binding_mismatch"] {
+            let (model, runtime) = ["success", "warning"].contains(scenario) ? (model, runtime) : (loggedModel, logged)
             try JSONSerialization.data(withJSONObject: [row("homebrew-packages", mode: "items", items: ["fixture"], reason: scenario == "warning" ? "source_partial" : nil)]).write(to: inventory)
             try write("success", mode); model.scan(); await model.waitForCompletion()
-            let destination = root.appendingPathComponent("terminal-" + scenario + ".mbt")
+            // A visible destination should not itself supply the internal error code.
+            let filename = scenario == "publication_cleanup_failed" ? "cleanup" : scenario
+            let destination = root.appendingPathComponent("terminal-" + filename + ".mbt")
+            if scenario == "binding_mismatch" { try write("prepare_diagnostics", mode) }
             model.prepare(destination: destination); await model.waitForCompletion()
             precondition(model.state == .confirmation)
             try write(scenario == "warning" ? "success" : scenario, mode); model.create()
-            if scenario == "slow_save" {
+            let cancelled = ["slow_save", "published_cancel"].contains(scenario)
+            if cancelled {
                 await waitUntil(runtime) { $0.events.contains { $0.type == "phase_started" && $0.data?["phase"]?.string == "bundle_creation" } }
                 model.cancel()
             }
@@ -3609,14 +3655,61 @@ import Vision
             let shown = text(host)
             let successful = ["success", "warning"].contains(scenario)
             precondition(shown.contains("Save Complete") == successful)
-            precondition(shown.contains("Capture Failed") == ["execute_failure", "published_failure"].contains(scenario))
-            precondition(shown.contains("Capture Cancelled") == (scenario == "slow_save"))
+            precondition(shown.contains("Capture Failed") == (!successful && !cancelled))
+            precondition(shown.contains("Capture Cancelled") == cancelled)
             precondition(shown.contains("Needs Attention") == (scenario == "warning"))
+            if !successful {
+                let saved = ["published_failure", "publication_cleanup_failed", "published_cancel"].contains(scenario)
+                let unknown = scenario == "kill_save"
+                precondition(model.publicationEvidence == (saved ? .occurred : unknown ? .unknown : .notOccurred))
+                precondition(shown.contains("Your environment was saved.") == saved)
+                precondition(shown.contains("Your environment was not saved.") == (!saved && !unknown))
+                precondition(shown.contains("could not confirm whether") == unknown)
+                precondition(shown.contains("Destination") == (saved || unknown))
+                precondition(shown.contains(destination.lastPathComponent) == (saved || unknown))
+                precondition(shown.contains("Reveal Saved Bundle") == saved)
+                precondition(shown.contains("Scan Again") && shown.contains("View Log"))
+                precondition(!shown.localizedCaseInsensitiveContains("publication"))
+                if ["published_failure", "slow_save", "kill_save", "binding_mismatch"].contains(scenario) {
+                    for dark in [false, true] {
+                        try render(model, runtime, state: "terminal-" + scenario, dark: dark)
+                    }
+                }
+            }
+            if scenario == "publication_cleanup_failed" {
+                precondition(model.failure?.technicalReason == scenario && shown.contains("cleaning up temporary files"))
+                let reference = runtime.operationLogReference(matching: model.operationID)!
+                let report = try await DiagnosticReportBuilder.generate(id: reference.id, environment: .current()) { id, cursor in
+                    try await logs.page(id, after: cursor)
+                }
+                precondition(report.text.contains(scenario) && report.text.contains("publication_occurred=true"))
+            }
             if scenario == "published_failure" {
                 precondition(model.state == .failed && model.failure == .runtime(.coreFailure("capture_failed")) && model.publicationEvidence == .occurred)
-                precondition(shown.contains("must be validated") && shown.contains("Reveal Saved Bundle"))
+                precondition(shown.contains("Check the file before using it") && shown.contains("Reveal Saved Bundle"))
                 let preserved = try Data(contentsOf: destination)
                 precondition(preserved == Data("preserved publication evidence".utf8))
+            }
+            if scenario == "binding_mismatch" {
+                precondition(shown.contains("A New Scan Is Required") && shown.contains("Macseed could not confirm that your selected environment is unchanged. Scan this Mac again."))
+                precondition(model.failure?.technicalReason == "stale_prepared_capture" && model.preparation == nil)
+                let reference = runtime.operationLogReference(matching: model.operationID)!
+                let page = try await logs.page(reference.id)
+                let facts = page.records.first { $0.eventType == "failed" }!.facts!
+                precondition(facts.codes["domain"] == "git-repositories" && facts.codes["capture_check"] == "prepared_capture_id")
+                precondition(facts.codes["discrepancy"] == "selected_source" && facts.flags["publication_occurred"] == false)
+                let report = try await DiagnosticReportBuilder.generate(id: reference.id, environment: .current()) { id, cursor in
+                    try await logs.page(id, after: cursor)
+                }
+                for field in ["stale_prepared_capture", "domain=git-repositories", "capture_check=prepared_capture_id",
+                              "discrepancy=selected_source", "publication_occurred=false"] { precondition(report.text.contains(field)) }
+                for secret in [destination.path, "private-component-marker"] {
+                    precondition(!String(describing: page.records).contains(secret) && !report.text.contains(secret))
+                }
+                let requests = try Data(contentsOf: core.appendingPathComponent("requests.jsonl"))
+                model.create(); await model.waitForCompletion()
+                let after = try Data(contentsOf: core.appendingPathComponent("requests.jsonl"))
+                precondition(requests == after && !FileManager.default.fileExists(atPath: destination.path))
             }
             model.done()
         }

@@ -65,15 +65,20 @@ def operation_mapping(operation_id):
 
 
 def publish_inventory(operation_id, bundle_id, items, *, name=INVENTORY, context=None):
+    value = dict(version=1, operation_id=operation_id, bundle_id=bundle_id, items=items)
+    if context is not None:
+        value['context'] = context
+    publish_control(name, value)
+
+
+def publish_control(name, value):
+    """Write one bounded, private Core response in the transport-owned directory."""
     directory = Path(os.environ['TMPDIR']).resolve()
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         before = os.fstat(fd)
         if before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) != 0o700:
             raise SecureError('secure_input_invalid')
-        value = dict(version=1, operation_id=operation_id, bundle_id=bundle_id, items=items)
-        if context is not None:
-            value['context'] = context
         raw = json.dumps(value, separators=(',', ':')).encode()
         if len(raw) > 65536:
             raise SecureError('secure_input_invalid')

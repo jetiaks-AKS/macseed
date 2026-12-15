@@ -10,6 +10,10 @@ enum DiagnosticReportPrivacy {
         "secure_publication_started", "execution_event", "operation_record", "verification_record", "coverage_record",
         "diagnostic_record", "result", "completed", "failed", "cancelled", "secret_required", "secret_accepted"]
     static let vocabularies: [String: Set<String>] = [
+        "capture_check": ["prepared_capture_id", "source_recheck"],
+        "discrepancy": ["selection", "application_precedence", "script_consent", "shell_dependencies",
+            "shell_observation", "identity_observation", "selected_source", "unselected_source",
+            "inventory", "workspace_metadata", "other_source", "observation_failed", "unclassified"],
         "predecessor_disposition": ["creation_evidence_retained", "operation_receipt_retained"],
         "recovery_reason": ["operation_active", "operation_collected", "operation_record_missing", "operation_owner_changed",
             "operation_resource_changed", "operation_collection_missing", "operation_evidence_unreadable", "operation_evidence_incomplete",
@@ -45,7 +49,7 @@ enum DiagnosticReportPrivacy {
     ]
     static let reasons: Set<String> = Set(["git_clone_authentication_failed", "git_clone_host_key_failed", "git_clone_branch_unavailable", "git_clone_remote_unavailable", "git_clone_ssh_configuration_unavailable", "git_clone_failed", "git_clone_admission_failed", "git_clone_observation_failed", "git_clone_worker_interrupted", "git_clone_deadline", "git_clone_no_progress", "git_clone_quiescence_unconfirmed", "git_clone_state_failed", "external_observation_process", "external_observation_launch", "external_observation_failed", "external_observation_deadline", "external_observation_limit", "external_observation_worker", "external_observation_unquiescent", "external_observation_native", "cancelled", "secure_cancelled", "internal_error", "invalid_request", "unsupported_operation", "unsupported_protocol",
         "bundle_invalid", "bundle_unavailable", "unsupported_bundle", "recovery_required", "invalid_selection", "preview_failed", "stale_plan", "stale_prepared_capture",
-        "publication_failed", "bootstrap_failed", "process_observation_unavailable", "privileged_lifecycle_unknown", "item_stalled_timeout", "item_install_failed",
+        "publication_failed", "publication_cleanup_failed", "bootstrap_failed", "process_observation_unavailable", "privileged_lifecycle_unknown", "item_stalled_timeout", "item_install_failed",
         "progress_observation_failed", "observation_failed", "observation_error", "prerequisite_unmet", "unsupported_predicate", "confirmed_mismatch", "unknown_difference",
         "reference_invalid", "comparison_failed", "comparison_reporting_incomplete", "reference_changed", "reference_unavailable", "comparison_unavailable", "capture_failed", "capture_discovery_failed", "capture_inventory_invalid", "capture_validation_failed",
         "capture_source_unavailable", "source_partial", "no_supported_items", "invalid_workspace_selection", "workspace_dependency_missing", "workspace_path_conflict",

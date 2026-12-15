@@ -1442,7 +1442,8 @@ case "$*" in'''))
             'if [[ "$1" == --dry-run ]]; then printf "# changed\\n" >> "$HOME/.zshrc"; fi\n', 1))
         result, events = self.execute(saved['prepared_capture_id'], chosen)
         self.assertEqual(result.returncode, 2, events)
-        self.assertEqual(events[-1]['data']['code'], 'stale_prepared_capture')
+        self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            domain='shell-zsh', capture_check='source_recheck', discrepancy='shell_observation'))
         self.assertFalse((self.root / 'captured.mbt').exists())
         self.assertEqual(source.read_bytes(), original + b'# changed\n')
 
@@ -3502,6 +3503,78 @@ if __name__ == '__main__':'''))
         selection = {'categories': [], 'items': {'workspace-folders': ['Projects']}, 'secure_identities': []}
         self.assertEqual(self.prepare(selection)['selection'], selection)
 
+    def test_full_capture_ignores_worktree_activity_but_binds_repository(self):
+        from workspace_fixture import repository
+        self.macos27_fixture()
+        base, _ = repository(self.home, 'Projects/fixture-repo')
+        (self.home / '.gitconfig').write_text('[user]\n name = Test\n email = test@example.invalid\n')
+        (self.home / '.zshrc').write_text("alias fixture='pwd'\n")
+        (self.home / '.ssh').mkdir(mode=0o700)
+        (self.home / '.ssh/config').write_text('Host fixture\n HostName fixture.invalid\n User git\n')
+        (self.home / '.ssh/config').chmod(0o600)
+        settings = self.home / 'Library/Application Support/Code/User/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"editor.fontSize": 14}\n')
+        (self.root / 'bin/code').write_text('#!/bin/bash\n[[ "$1" == --list-extensions ]] || exit 2\necho fixture.extension\n')
+        (self.root / 'bin/mas').write_text('#!/bin/bash\n[[ "$1" == list ]] || exit 2\necho "12345 Fixture (1)"\n')
+        full = dict(categories=sorted(row['domain'] for row in self.prepare()['inventory']
+                                     if row['status'] == 'present'), items={}, secure_identities=[])
+        self.assertTrue({'git-repositories', 'workspace-folders', 'homebrew-packages', 'git-configuration',
+                         'macos-dock', 'macos-finder', 'vscode-settings', 'vscode-extensions',
+                         'ssh-configuration', 'shell-zsh', 'app-store'} <= set(full['categories']), full['categories'])
+        prepared = self.prepare(full)
+        expected = prepared['prepared_capture_id']
+        self.environment['MACSEED_CAPTURE_DIAGNOSTICS'] = '1'
+        self.assertEqual(self.prepare(full)['prepared_capture_id'], expected)
+        sidecar = self.private_temp / 'capture-binding.json'
+        self.assertEqual(sidecar.stat().st_mode & 0o777, 0o600)
+        evidence = json.loads(sidecar.read_bytes())
+        self.assertEqual(evidence['prepared_id'], expected)
+        self.assertNotIn('fixture-repo', sidecar.read_text())
+        self.assertNotIn('team/repo.git', sidecar.read_text())
+        target = self.root / 'full.mbt'
+        (base / 'tracked.txt').write_text('private edit\n')
+        before = bundle.fingerprint(self.home)
+        result, events = self.execute(expected, full, target)
+        self.assertEqual(result.returncode, 0, events[-1])
+        self.assertEqual(bundle.fingerprint(self.home), before)
+        files = bundle.validate_archive(target)
+        self.assertIn(b'HAS_UNCOMMITTED_CHANGES="true"', files['generated/workspace/repositories.conf'])
+        self.assertNotIn(b'private edit', b''.join(files.values()))
+        config = base / '.git/config'
+        config.write_text(config.read_text().replace('team/repo.git', 'team/other.git'))
+        self.assertIn('team/other.git', config.read_text())
+        blocked = self.root / 'blocked.mbt'
+        result, events = self.execute(expected, full, blocked)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            domain='git-repositories', capture_check='prepared_capture_id', discrepancy='selected_source'))
+        for secret in [expected, str(base), 'team/other.git', 'private edit', *evidence['parts'].values()]:
+            self.assertNotIn(secret.encode(), result.stdout)
+        self.assertFalse(blocked.exists())
+        sidecar.chmod(0o644)
+        result, events = self.execute(expected, full, blocked)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            capture_check='prepared_capture_id', discrepancy='unclassified'))
+        self.assertFalse(blocked.exists())
+
+    def test_unselected_worktree_activity_and_authorized_selection(self):
+        self.workspace_fixture()
+        self.environment['MACSEED_CAPTURE_DIAGNOSTICS'] = '1'
+        expected = self.prepare(self.selection)['prepared_capture_id']
+        (self.home / 'Projects/fixture-repo/tracked.txt').write_text('private edit\n')
+        target = self.root / 'selection.mbt'
+        result, events = self.execute(expected, destination=target)
+        self.assertEqual(result.returncode, 0, events[-1])
+        self.assertNotIn('generated/workspace/repositories.conf', bundle.validate_archive(target))
+        wider = dict(self.selection, categories=['homebrew-packages', 'git-repositories'])
+        result, events = self.execute(expected, wider)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            domain='orchestration', capture_check='prepared_capture_id', discrepancy='selection'))
+        self.assertFalse((self.root / 'captured.mbt').exists())
+
     def test_git_repositories_success_is_selectable(self):
         self.workspace_fixture()
         prepared = self.prepare()
@@ -3941,7 +4014,7 @@ def pack(*args, **kwargs):
         self.assertNotIn('PRIVATE_IDENTITY', json.dumps(prepared))
         self.assertTrue(any(row['domain'] == 'git-configuration' and row['status'] == 'present' for row in prepared['inventory']))
 
-    def test_macos27_optional_preferences_capture(self):
+    def macos27_fixture(self):
         self.fixture(real=True)
         (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 27.2\n')
         defaults = self.root / 'bin/defaults'
@@ -3956,6 +4029,9 @@ case "$3" in
 esac
 ''')
         defaults.chmod(0o700)
+
+    def test_macos27_optional_preferences_capture(self):
+        self.macos27_fixture()
         prepared = self.prepare()
         rows = {row['domain']: row for row in prepared['inventory']}
         for category in ('finder', 'dock', 'windows', 'keyboard', 'trackpad'):
@@ -4145,12 +4221,17 @@ esac
         return self.prepare(self.selection)
 
     def test_secure_source_stamp_stale(self):
+        self.environment['MACSEED_CAPTURE_DIAGNOSTICS'] = '1'
         prepared = self.secure_fixture()
         private = self.home / '.ssh/id_fixture'
         metadata = private.stat()
         os.utime(private, ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1000000000))
         result, events = self.execute(prepared['prepared_capture_id'])
-        self.assertEqual(events[-1]['data']['code'], 'stale_prepared_capture')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            domain='ssh-identities', capture_check='prepared_capture_id', discrepancy='identity_observation'))
+        self.assertNotIn(b'id_fixture', result.stdout)
+        self.assertNotIn(b'SHA256:', result.stdout)
         self.assertFalse((self.root / 'captured.mbt').exists())
 
     def test_empty_scope_and_unsafe_destination(self):

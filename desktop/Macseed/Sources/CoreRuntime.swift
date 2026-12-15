@@ -90,6 +90,11 @@ extension CoreSecureChallenge: Identifiable {
 
     func start(_ request: CoreRequest, location: CoreLocation? = nil) {
         guard !isActive else { return }
+        var comparison: Data?
+        if case .captureExecute(_, _, let expected, _) = request.command,
+           operation == .capturePrepare, state == .completed, latestResult?.data?["prepared_capture_id"]?.string == expected {
+            comparison = termination?.captureDiagnostics
+        }
         if request.command.operation == .capabilities { bundleComparisonSupported = nil; secureCheckSupported = false; environmentCaptureSupported = nil; shellSettingsSupported = false; shellCompletionSupported = false; homebrewEnvironmentSupported = false; starshipSupported = false; shellIntegrationsSupported = false }
         state = .launching
         operationID = request.operationID
@@ -130,7 +135,7 @@ extension CoreSecureChallenge: Identifiable {
                 operation: request.command.operation, time: Date())
         }
         let channel = AsyncStream<CoreEvent>.makeStream()
-        let transport = CoreTransport(secureClock: secureClock)
+        let transport = CoreTransport(captureDiagnostics: comparison, secureClock: secureClock)
         self.transport = transport
         work = Task {
             let resolved: CoreLocation

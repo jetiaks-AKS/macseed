@@ -260,28 +260,31 @@ struct CaptureView: View {
                     }
                 }
             case .failed, .cancelled:
-                Label(model.state == .cancelled ? "Capture Cancelled" : "Capture Failed",
-                      systemImage: model.state == .cancelled ? "stop.circle" : TaskRowState.failed.symbol)
-                    .font(.title2).foregroundStyle(model.state == .cancelled ? Color.secondary : Color.red)
-                    .accessibilityAddTraits(.isHeader)
-                if let failure = model.failure {
-                    if failure.isOutdatedPreparation {
-                        Text(failure.presentationTitle).font(.headline)
-                        Text(failure.presentationMessage).font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        Text(failure.message)
-                    }
-                }
-                if let destination = model.destination {
-                    if model.savingAttempted {
-                        switch model.publicationEvidence {
-                        case .occurred: Text("Publication was reported, but Capture did not complete successfully. A saved Bundle may exist and must be validated before use or another attempt.")
-                        case .unknown: Text("Publication could not be confirmed. A file or temporary state may remain. Check the destination before another attempt.")
-                        case .notOccurred: Text("No completed publication was reported.")
+                VStack(alignment: .leading, spacing: 16) {
+                    Label(model.state == .cancelled ? "Capture Cancelled" : "Capture Failed",
+                          systemImage: model.state == .cancelled ? "stop.circle" : TaskRowState.failed.symbol)
+                        .font(.title2.weight(.semibold)).foregroundStyle(model.state == .cancelled ? Color.secondary : Color.red)
+                        .accessibilityAddTraits(.isHeader)
+                    if let failure = model.failure {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if failure.isOutdatedPreparation {
+                                Text(failure.presentationTitle).font(.headline)
+                            }
+                            Text(failure.presentationMessage).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    Text(destination.path).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                }
+                    if model.savingAttempted {
+                        Text(model.publicationEvidence.outcomeMessage).fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if model.publicationEvidence.requiresInspection, let destination = model.destination {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Destination").font(.headline)
+                                Text(destination.path).font(.callout).foregroundStyle(.secondary)
+                                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if showsActions { CaptureActionsView(model: model, runtime: runtime) }
         }.modifier(OperationLogPresenter(runtime: runtime))
@@ -521,6 +524,7 @@ struct CaptureActionsView: View {
                 Button("Capture Again") { model.scan() }.disabled(runtime.isActive)
                 Button("Done") { model.done() }.disabled(runtime.isActive)
             case .failed, .cancelled:
+                Spacer()
                 if model.publicationEvidence == .occurred, let destination = model.destination {
                     Button("Reveal Saved Bundle") { NSWorkspace.shared.activateFileViewerSelecting([destination]) }
                         .help("The saved file is preserved. Inspect it before another Capture.")
@@ -528,7 +532,7 @@ struct CaptureActionsView: View {
                 if model.canReviewSelection {
                     Button("Review Selection") { model.editSelection() }.disabled(runtime.isActive)
                 }
-                Button("Scan Again") { model.scan() }.disabled(runtime.isActive)
+                Button("Scan Again") { model.scan() }.buttonStyle(.borderedProminent).disabled(runtime.isActive)
             case .idle: EmptyView()
             }
         }

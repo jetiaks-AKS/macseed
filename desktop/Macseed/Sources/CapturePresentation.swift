@@ -1726,13 +1726,20 @@ extension CaptureFailure {
         self == .runtime(.coreFailure("stale_prepared_capture"))
     }
     var presentationTitle: String {
-        isOutdatedPreparation ? "Capture Preparation Is Outdated" : "Needs Attention"
+        isOutdatedPreparation ? "A New Scan Is Required" : "Needs Attention"
     }
-    var presentationMessage: String {
-        isOutdatedPreparation
-            ? "The selected environment has changed since confirmation. Scan this Mac again to prepare an updated capture."
-            : message
+    var presentationMessage: String { message }
+}
+
+extension CapturePublicationEvidence {
+    var outcomeMessage: String {
+        switch self {
+        case .notOccurred: "Your environment was not saved."
+        case .occurred: "Your environment was saved. Check the file before using it or saving again."
+        case .unknown: "Macseed could not confirm whether your environment was saved. Check the destination before saving again."
+        }
     }
+    var requiresInspection: Bool { self != .notOccurred }
 }
 
 struct CaptureSettingsSubcategoryView: View {

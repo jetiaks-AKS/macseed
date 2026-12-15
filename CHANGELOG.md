@@ -347,6 +347,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Editing working files in a Git repository no longer interrupts Capture when
+  the repository details needed for Rebuild stay the same. Failed and cancelled
+  captures explain whether the environment was saved and when to inspect the file.
+
 * Rebuild supports large mixed Shell and SSH Keys selections within the existing
   request limits. Secure Preview preserves recovery blockers without asking for
   secrets. Result distinguishes failure to start, incomplete Verification and

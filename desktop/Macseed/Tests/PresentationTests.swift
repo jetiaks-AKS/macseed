@@ -8761,8 +8761,13 @@ private struct CaptureRefinementHost: View {
         let captureView = try! String(contentsOf: sources.appendingPathComponent("CaptureView.swift"), encoding: .utf8)
         precondition(!captureView.contains("Capture does not rebuild or change settings on this Mac."))
         captureConfirmationPrivacyChecks(captureView)
-        precondition(captureView.contains("No completed publication was reported.") && captureView.contains("Publication could not be confirmed."))
-        precondition(captureView.contains("failure.isOutdatedPreparation") && captureView.contains("Text(failure.presentationTitle)"))
+        let stale = CaptureFailure.runtime(.coreFailure("stale_prepared_capture"))
+        precondition(stale.isOutdatedPreparation && stale.presentationTitle == "A New Scan Is Required")
+        precondition(stale.presentationMessage == "Macseed could not confirm that your selected environment is unchanged. Scan this Mac again.")
+        precondition(CapturePublicationEvidence.notOccurred.outcomeMessage == "Your environment was not saved.")
+        precondition(!CapturePublicationEvidence.notOccurred.requiresInspection)
+        precondition(CapturePublicationEvidence.occurred.requiresInspection && CapturePublicationEvidence.unknown.requiresInspection)
+        precondition(CapturePublicationEvidence.unknown.outcomeMessage.contains("could not confirm whether"))
 
         let progressStart = captureView.range(of: "            case .scanning:")!
         let progressEnd = captureView.range(of: "            case .review:")!

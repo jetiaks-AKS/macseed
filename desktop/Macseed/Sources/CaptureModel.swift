@@ -12,31 +12,34 @@ enum CaptureFailure: Error, Equatable {
     var message: String {
         switch self {
         case .invalidEvidence: "The scan results are incomplete. Scan this Mac again before saving."
-        case .invalidPublication: "The published Bundle receipt could not be validated. The saved file has been preserved. Inspect it before starting another Capture."
-        case .invalidDestination: "Choose a new .mbt file in an accessible folder. Existing saved environments require explicit Replace confirmation."
-        case .emptySelection: "Choose supported state to capture."
-        case .cancelled: "Capture cancelled. Scan this Mac again before another attempt."
-        case .interrupted: "Capture interrupted. Scan this Mac again before another attempt."
+        case .invalidPublication: "Macseed could not verify the saved file."
+        case .invalidDestination: "Choose an accessible folder and a new filename, or confirm Replace to update an existing file."
+        case .emptySelection: "Select at least one item to save."
+        case .cancelled: "Scan this Mac again when you’re ready."
+        case .interrupted: "Capture stopped unexpectedly."
         case .runtime(.coreFailure(let code)):
             switch code {
-            case "stale_prepared_capture", "capture_source_unavailable", "invalid_selection":
-                "The Mac or selected state changed. Scan this Mac again, review the new selection and confirm it."
+            case "stale_prepared_capture":
+                "Macseed could not confirm that your selected environment is unchanged. Scan this Mac again."
+            case "capture_source_unavailable", "invalid_selection":
+                "Macseed could not confirm your selection. Scan this Mac again and review the available items."
             case "invalid_destination": "The destination is unavailable or changed since Replace was confirmed. Scan again and choose a new file."
             case "capture_discovery_failed", "capture_inventory_invalid": "Couldn’t finish scanning this Mac. Scan again before saving."
             case "capture_validation_failed": "The selected environment could not be validated for saving. Scan again and review the selection."
             case "invalid_workspace_selection": "The Workspace selection could not be validated. Scan again and review the selected folders and repositories."
-            case "workspace_dependency_missing": "A selected workspace descriptor or checkout needs its folders and base or parent repositories selected. Review Selection and include those dependencies, or deselect the dependent item."
-            case "workspace_path_conflict": "Selected Workspace paths conflict or use ambiguous aliases. Review the selection and deselect the conflicting items before trying again."
+            case "workspace_dependency_missing": "Include the folders and base or parent repositories needed by the selected workspaces and repositories, or deselect the items that need them."
+            case "workspace_path_conflict": "Some selected Workspace paths conflict. Review your selection and remove the conflicting items."
             case "external_identity_unsafe", "external_identity_pair_missing", "external_identity_pair_invalid", "external_identity_name_invalid", "external_identity_invalid_request", "external_identity_changed":
                 "A manually added SSH pair is missing, unsafe or changed. Scan again and add a supported matching private/public pair."
             case "external_identity_duplicate": "An SSH identity or destination name is duplicated. Review the selected pairs."
             case "script_transfer_unsupported": "The selected file did not pass safe-transfer checks. Review Selection without this file, or recover it separately."
-            case "invalid_script_consent": "The script selection changed. Scan again and review the files."
+            case "invalid_script_consent": "Scan again and confirm which script files to save."
             case "invalid_secure_selection": "The selected SSH identities are no longer available. Scan again and review the selection."
             case "secure_bridge_required", "secure_bridge_unavailable": "Secure Capture is unavailable in this session. Review the SSH identity selection."
-            case "age_unavailable": "The bundled Secure Transfer tool is missing or damaged. Rebuild or reinstall Macseed, then try again."
+            case "age_unavailable": "Secure Transfer is unavailable. Reinstall Macseed, then try again."
             case "secure_timeout", "secure_channel_timeout": "Secure input timed out. Scan again before another attempt."
-            case "secure_key_unlock_rejected": "The SSH key could not be unlocked within Core's attempt limit. Scan again before another attempt."
+            case "secure_key_unlock_rejected": "Macseed could not unlock the SSH key. Check its passphrase and scan again."
+            case "publication_cleanup_failed": "Macseed could not finish cleaning up temporary files."
             case "secure_export_failed", "secure_input_invalid", "secure_channel_invalid", "secure_tool_failed", "secure_payload_invalid":
                 "Secure Capture could not complete. Review the SSH identity selection before trying again."
             default: "Capture could not complete. Scan this Mac again before another attempt."
@@ -739,7 +742,8 @@ enum CaptureSelectionScope: CaseIterable {
             guard runtime.operationID == request.operationID else { fail(.invalidEvidence); return }
             if next == .saving {
                 publicationMayHaveStarted = runtime.events.contains { $0.type == "phase_started" && $0.phase == "bundle_creation" }
-                publicationEvidence = runtime.publicationOccurred.map { $0 ? .occurred : .notOccurred } ?? .unknown
+                publicationEvidence = runtime.publicationOccurred.map { $0 ? .occurred : .notOccurred }
+                    ?? (runtime.termination?.processLaunched == false ? .notOccurred : .unknown)
             }
             switch runtime.state {
             case .completed:
@@ -792,7 +796,6 @@ enum CaptureSelectionScope: CaseIterable {
                     }
                 } catch { fail(next == .saving && publicationEvidence == .occurred ? .invalidPublication : .invalidEvidence) }
             case .cancelled:
-                if next == .saving && runtime.termination?.exitCode == nil { publicationEvidence = .notOccurred }
                 preparation = nil; failure = .cancelled; self.state = .cancelled
             case .failed:
                 fail(runtime.error == .interrupted ? .interrupted : .runtime(runtime.error ?? .malformedEvent))

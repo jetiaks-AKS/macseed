@@ -21,6 +21,7 @@ struct CoreProcessOutcome: Sendable {
     var restoreIdentityInventory: CoreRestoreIdentityInventory? = nil
     var sshReview: CoreSSHReview? = nil
     var secureCheck: CoreSecureCheckResult? = nil
+    var captureDiagnostics: Data? = nil
 }
 
 // One owned process group per operation. All blocking I/O runs off the MainActor.
@@ -34,7 +35,11 @@ final class CoreTransport: @unchecked Sendable {
     private var secure: CoreSecureTransport?
     private let secureClock: @Sendable () -> TimeInterval
 
-    init(secureClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    private let captureDiagnostics: Data?
+    private static let captureFile = "capture-binding.json"
+
+    init(captureDiagnostics: Data? = nil, secureClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.captureDiagnostics = captureDiagnostics
         self.secureClock = secureClock
     }
     var secureState: CoreSecureState {
@@ -200,6 +205,15 @@ final class CoreTransport: @unchecked Sendable {
             + (secureChannel == nil ? [] : ["--secure-fd", String(CoreSecureTransport.inheritedFD)])
         let arguments = argumentStrings.map { $0.withCString { strdup($0) } }
         var childEnvironment = location.environment(temporary: temporary)
+        // Optional comparison evidence stays in the two private operation
+        // directories and memory. It never enters the request, events or logs.
+        if case .capturePrepare(.some) = request.command {
+            childEnvironment["MACSEED_CAPTURE_DIAGNOSTICS"] = "1"
+        } else if request.command.operation == .captureExecute, let captureDiagnostics,
+                  FileManager.default.createFile(atPath: temporary.appendingPathComponent(Self.captureFile).path,
+                      contents: captureDiagnostics, attributes: [.posixPermissions: 0o600]) {
+            childEnvironment["MACSEED_CAPTURE_DIAGNOSTICS"] = "1"
+        }
         if control != nil { childEnvironment["MACSEED_GRACEFUL_FD"] = "3" }
         let environment = childEnvironment.sorted { $0.key < $1.key }
             .map { strdup($0.key + "=" + $0.value) }
@@ -335,9 +349,14 @@ final class CoreTransport: @unchecked Sendable {
                 sshReview = value
             } catch { finalError = .malformedEvent; terminal = nil }
         }
+        var comparison: Data?
+        if case .capturePrepare(.some) = request.command, finalError == nil, terminal?.type == "completed", !wasCancelled() {
+            comparison = try? Self.readPrivateInventory(temporary: temporary, name: Self.captureFile)
+        }
         return CoreProcessOutcome(terminal: terminal, exitCode: exitCode, signalled: signalled,
                                   error: finalError, stderr: stderr,
-                                  cancellationRequested: wasCancelled() || secureChannel?.cancellationRequested == true, processLaunched: true, restoreIdentityInventory: inventory, sshReview: sshReview, secureCheck: secureCheck)
+                                  cancellationRequested: wasCancelled() || secureChannel?.cancellationRequested == true, processLaunched: true,
+                                  restoreIdentityInventory: inventory, sshReview: sshReview, secureCheck: secureCheck, captureDiagnostics: comparison)
     }
 
     private static func readRestoreInventory(temporary: URL, operationID: String) throws -> CoreRestoreIdentityInventory {

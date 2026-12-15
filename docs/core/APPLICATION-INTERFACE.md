@@ -186,7 +186,25 @@ then uses production Preview, portability and Bundle checks. Execute receives th
 original requested selection and recomputes precedence before checking the ID.
 Bundle packing uses that freshly validated effective scope without a second
 identity lookup. This adds no archive fields and does not rewrite existing Bundles.
-`stale_prepared_capture` requires fresh preparation and confirmation.
+For Git repositories the binding excludes only the observed boolean value of
+`HAS_UNCOMMITTED_CHANGES`. Working files are outside Capture. The Bundle retains
+the current observation. Repository membership, paths, remotes, branches, HEADs,
+worktree relationships, inventory, selection and consent remain bound.
+
+`stale_prepared_capture` requires fresh preparation and confirmation. A failed
+event distinguishes `capture_check=prepared_capture_id` from a later
+`source_recheck`. When available, `domain` and `discrepancy` identify the first
+differing component, such as a selected source, inventory, Shell dependency or SSH
+identity observation. A domain can contain multiple items. These facts identify
+neither an individual file nor the cause of an edit.
+
+Desktop opts into private comparison evidence for a selected Prepare. Core writes
+ID-scoped digests into the transport's private `capture-binding.json` (0600, at
+most 64 KiB). Desktop carries the bytes in memory to the corresponding Execute.
+Each operation removes its own temporary directory. Core consults this evidence
+only after rejecting the authoritative ID. Missing, unsafe or unrelated evidence
+leaves the mismatch unclassified. Neither the digests nor private source values
+enter diagnostic events, Operation Logs or Diagnostic Reports.
 
 The optional `shell_environment_capture` feature supports `shell_environment: true`
 in Capture Prepare/Execute. Each selected B5 item requires its ID in

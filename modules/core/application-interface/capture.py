@@ -18,7 +18,7 @@ import restore_selection
 from reporting import item, opaque
 from secure import terminate, export_secure
 from age_runtime import DESKTOP_BUNDLE, executable as age_executable
-from external_sources import ExternalSourceError, operation_paths, read_pair as external_pair
+from external_sources import ExternalSourceError, operation_paths, read_control, read_pair as external_pair
 
 _spec = importlib.util.spec_from_file_location('shell_capture', bundle.ROOT / 'modules/shell/capture.py')
 functions = importlib.util.module_from_spec(_spec)
@@ -26,12 +26,77 @@ _spec.loader.exec_module(functions)
 
 MAX_ITEMS = 2048
 MAX_INVENTORY = 1024 * 1024
+CAPTURE_EVIDENCE = 'capture-binding.json'
 
 
 class CaptureError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, **facts):
         self.code = code
+        self.facts = facts
         super().__init__(code)
+
+
+def source_digest(name, data):
+    # Discovery records working-tree activity, but Capture never transfers
+    # working files. Keep the actual observation in the archive. Bind every
+    # other byte, including the remote, branch and separate topology/HEAD.
+    if name == 'generated/workspace/repositories.conf':
+        data = re.sub(rb'^HAS_UNCOMMITTED_CHANGES="true"$', b'HAS_UNCOMMITTED_CHANGES="false"', data, flags=re.M)
+    return bundle.digest(data)
+
+
+def binding_evidence(binding, expected):
+    """Private, ID-scoped comparisons. Never put these digests in the event stream."""
+    domains = {'generated/' + path: domain for domain, path in
+               {**bundle.SELECTABLE_ITEMS, **bundle.CATEGORIES}.items()}
+    domains.update({'generated/workspace/topology.json': 'git-repositories',
+                    'generated/workspace/vscode-workspaces.conf': 'vscode-workspaces',
+                    'generated/homebrew-casks.json': 'homebrew-casks'})
+    for path in ('workspace/workspace.conf', 'workspace/inventory.conf'):
+        domains['generated/' + path] = 'workspace'
+    sources = {}
+    for path, digest in binding['inputs'].items():
+        sources.setdefault(domains.get(path, 'orchestration'), {})[path] = digest
+    selection = binding['selection']
+    parts = {'orchestration/selection': selection,
+             'orchestration/application_precedence': [binding.get('effective_selection'), binding.get('application_duplicates')],
+             'shell-zsh/script_consent': [binding.get('shell_script_selection'), binding.get('shell_script_policy')],
+             'shell-zsh/shell_dependencies': binding.get('shell_dependencies'),
+             'shell-zsh/shell_observation': binding.get('shell_functions'),
+             'ssh-identities/identity_observation': binding['secure']}
+    for row in binding['inventory']:
+        domain = row['domain']
+        parts[domain + '/source'] = sources.get(domain)
+        parts[domain + '/inventory'] = row
+    parts['workspace/workspace_metadata'] = sources.get('workspace')
+    parts['orchestration/other_source'] = sources.get('orchestration')
+    return {key: bundle.digest(json.dumps([expected, key, value], sort_keys=True, separators=(',', ':')).encode())
+            for key, value in parts.items()}
+
+
+def binding_mismatch(binding, expected):
+    # Read only after the authoritative ID comparison has already failed.
+    facts = dict(capture_check='prepared_capture_id', discrepancy='unclassified')
+    if os.environ.get('MACSEED_CAPTURE_DIAGNOSTICS') == '1' and os.environ.get('TMPDIR'):
+        try:
+            previous = read_control(Path(os.environ['TMPDIR']).resolve() / CAPTURE_EVIDENCE)
+            if isinstance(previous, dict) and previous.get('prepared_id') == expected:
+                before = previous.get('parts')
+                current = binding_evidence(binding, expected)
+                if isinstance(before, dict) and before.keys() == current.keys() and all(
+                        isinstance(v, str) and re.fullmatch('[0-9a-f]{64}', v) for v in before.values()):
+                    for key, value in current.items():
+                        if before[key] != value:
+                            domain, discrepancy = key.split('/')
+                            if discrepancy == 'source':
+                                selection = binding['selection']
+                                selected = domain in selection['categories'] or domain in selection['items']
+                                discrepancy = 'selected_source' if selected else 'unselected_source'
+                            facts.update(domain=domain, discrepancy=discrepancy)
+                            break
+        except (ExternalSourceError, OSError, ValueError, RecursionError):
+            pass
+    return CaptureError('stale_prepared_capture', **facts)
 
 
 def run(root, command, environment, output=None, progress=None):
@@ -331,7 +396,8 @@ def prepared(stage, rows, secure, selection, private=None, shell_script_selectio
         if path.is_symlink():
             raise CaptureError('capture_inventory_invalid')
         if path.is_file():
-            fingerprints[str(path.relative_to(stage))] = bundle.digest(bundle.checked_file(path))
+            name = str(path.relative_to(stage))
+            fingerprints[name] = source_digest(name, bundle.checked_file(path))
     binding = {'schema': 1, 'inputs': fingerprints, 'inventory': rows, 'secure': secure, 'selection': canonical}
     if typed_ids:
         binding['shell_functions'] = function_observation.binding
@@ -348,6 +414,8 @@ def prepared(stage, rows, secure, selection, private=None, shell_script_selectio
     if duplicates:
         binding.update(effective_selection=effective, application_duplicates=duplicates)
     prepared_id = bundle.digest(json.dumps(binding, sort_keys=True, separators=(',', ':')).encode())
+    if private is not None:
+        private['binding'] = binding
     public_rows = []
     for row in rows:
         public_row = {**{k: v for k, v in row.items() if not k.startswith('_')},
@@ -490,12 +558,21 @@ def capture(root, operation, parameters, channel, event):
                         contract.recovery_contract().authorize_capture(shell, os.environ['HOME'], script_selection, private.get('shell_dependencies'), script_policy)
                     except (OSError, ValueError) as exc:
                         raise CaptureError('script_transfer_unsupported') from exc
+                if (parameters['selection'] is not None and os.environ.get('MACSEED_CAPTURE_DIAGNOSTICS') == '1'
+                        and os.environ.get('TMPDIR')):
+                    from restore_destinations import publish_control
+                    try:
+                        expected = result['prepared_capture_id']
+                        publish_control(CAPTURE_EVIDENCE, dict(prepared_id=expected,
+                                        parts=binding_evidence(private['binding'], expected)))
+                    except (SecureError, OSError, ValueError):
+                        pass  # Optional diagnostics can neither authorize nor block a save.
                 event('result', result)
                 event('completed')
                 return 0
             event('phase_started', {'phase': 'validation'})
             if parameters['expected_prepared_capture_id'] != result['prepared_capture_id']:
-                raise CaptureError('stale_prepared_capture')
+                raise binding_mismatch(private['binding'], parameters['expected_prepared_capture_id'])
             if identities and channel is None:
                 raise CaptureError('secure_bridge_required')
             if identities and not age_executable():
@@ -552,10 +629,12 @@ def capture(root, operation, parameters, channel, event):
             destination(parameters['destination'], parameters.get('replacement_sha256'))
             for identity in identities:
                 if identity.get('source') == 'manual' and external_pair(identity['_source_path'])[3] != identity['_stamp']:
-                    raise CaptureError('stale_prepared_capture')
+                    raise CaptureError('stale_prepared_capture', domain='ssh-identities',
+                                       capture_check='source_recheck', discrepancy='identity_observation')
             event('phase_started', {'phase': 'bundle_creation'})
             if typed is not None and functions.Observation(root, environment=environment_requested, settings=parameters.get('shell_settings', False), completion=parameters.get('shell_completion', False), brew_environment=parameters.get('homebrew_environment', False), starship=parameters.get('starship', False), integrations=parameters.get('shell_integrations', False)).binding != observed_functions.binding:
-                raise CaptureError('stale_prepared_capture')
+                raise CaptureError('stale_prepared_capture', domain='shell-zsh',
+                                   capture_check='source_recheck', discrepancy='shell_observation')
             if chosen.get('ssh-configuration'):
                 contract = bundle.ssh_contract()
                 snapshot = contract.read_snapshot(stage / 'generated/ssh/config.snapshot')
@@ -565,9 +644,11 @@ def capture(root, operation, parameters, channel, event):
                         home = os.environ['HOME']
                         current = contract.live_root(home)
                         if contract.source_projection(current, home)[-1] != graph:
-                            raise CaptureError('stale_prepared_capture')
+                            raise CaptureError('stale_prepared_capture', domain='ssh-configuration',
+                                               capture_check='source_recheck', discrepancy='selected_source')
                     except (OSError, ValueError):
-                        raise CaptureError('stale_prepared_capture') from None
+                        raise CaptureError('stale_prepared_capture', domain='ssh-configuration',
+                                           capture_check='source_recheck', discrepancy='observation_failed') from None
             previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
             try:
                 # Execute has freshly recomputed and checked the effective scope.
@@ -588,7 +669,7 @@ def capture(root, operation, parameters, channel, event):
             event('completed')
             return 0
     except CaptureError as exc:
-        event('failed', {'code': exc.code, 'publication_occurred': published})
+        event('failed', {'code': exc.code, 'publication_occurred': published, **exc.facts})
         return 2
     except ExternalSourceError as exc:
         raise CaptureError(exc.code) from None
