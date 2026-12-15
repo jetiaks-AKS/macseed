@@ -322,6 +322,7 @@ mandatory comprehensive Logging & Diagnostics Audit is next.
 
 ## Reports
 
+- [Mixed Native Rebuild acceptance, December 15, 2026](NATIVE-REBUILD-2026-12-15.md) records the verified formula and VS Code settings changes, Shell conformity, final Check and repeat Preview.
 - [Mixed Native SSH Configuration procedure](SSH-CONFIGURATION-NATIVE-PROCEDURE.md) covers the v3–v5 recovery deferred to Final Qualification and records the accepted operator Capture and read-only Check.
 
 - [B6B.3 fzf and zoxide](SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) records real-provider qualification, accepted full mixed Native recovery, guarded cleanup and ordinary Capture.
