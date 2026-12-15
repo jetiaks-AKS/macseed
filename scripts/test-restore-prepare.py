@@ -1003,6 +1003,85 @@ def write_file(directory, name, *args, **kwargs):
         self.assertFalse((self.home / 'Other').exists())
         self.assertIn('Other', (self.project / 'config/blueprint.conf').read_text())
 
+    def test_settings_cross_origin_replacement_and_metadata_failure_evidence(self):
+        self.allow_application_bootstrap()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', b'new')
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        backup = target.with_name('settings.json.bootstrap.bak')
+        for path in (target, backup):
+            path.write_bytes(b'old')
+            path.chmod(0o644)
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.macseed.fixture', 'preserve', str(target)], check=True)
+        old = target.stat()
+        saved = backup.stat()
+        self.pack()
+        # Model only xattr reads. APFS copy, descriptor rechecks, publication
+        # and the full application reporting chain operate on real fixtures.
+        helper = self.project / 'modules/vscode/settings.py'
+        original = helper.read_text()
+        injection = """
+_attrs = fs.attributes
+def origins(fd):
+    result = _attrs(fd)
+    if os.fstat(fd).st_ino == OLD_INODE:
+        result[b'com.apple.provenance'] = b'editor'
+    else:
+        result[b'com.apple.provenance'] = b'publisher'
+        if FORCE_MISMATCH and b'com.macseed.fixture' in result:
+            result[b'com.macseed.fixture'] = b'altered'
+    return result
+fs.attributes = origins
+"""
+        def inject(mismatch):
+            helper.write_text(original.replace("if __name__ == '__main__':",
+                injection.replace('OLD_INODE', str(old.st_ino)).replace('FORCE_MISMATCH', str(mismatch))
+                + "\nif __name__ == '__main__':"))
+        inject(True)
+        plan = self.plan_result()
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 2, events)
+        failures = [e['data'] for e in events if e['type'] == 'operation_record' and e['data']['domain'] == 'vscode-settings']
+        self.assertEqual([(r['action'], r['outcome'], r['reason']) for r in failures],
+                         [('replace_with_backup', 'failure', 'vscode_settings_staging_metadata_copy_mismatch')])
+        self.assertIn(failures[0], events[-1]['data']['verification']['details']['operation_records'])
+        pending, = target.parent.glob('.macseed-shell-pending-*')
+        self.assertEqual([p.name for p in pending.iterdir()], ['observed'])
+        self.assertEqual((pending / 'observed').read_bytes(), b'old')
+        self.assertTrue(os.path.samestat(old, target.stat()) and os.path.samestat(saved, backup.stat()))
+        inject(False)
+        blocked = self.plan_result()
+        row, = [r for r in blocked['plan'] if r['domain'] == 'vscode-settings']
+        self.assertEqual((row['disposition'], row['reason']), ('blocked', 'vscode_settings_recovery_pending'))
+        self.assertFalse(blocked['readiness']['ready'])
+        self.assertEqual((pending / 'observed').read_bytes(), b'old')
+        # Independent destination. Leave the failed attempt and its fence intact.
+        self.home = self.root.resolve() / 'clean-home'
+        self.environment['HOME'] = str(self.home)
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        backup = target.with_name('settings.json.bootstrap.bak')
+        target.parent.mkdir(parents=True)
+        for path in (target, backup):
+            path.write_bytes(b'old')
+            path.chmod(0o644)
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.macseed.fixture', 'preserve', str(target)], check=True)
+        old, saved = target.stat(), backup.stat()
+        inject(False)
+        plan = self.plan_result()
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'new', b'old'))
+        self.assertTrue(os.path.samestat(saved, backup.stat()))
+        displaced, = target.parent.glob('.macseed-shell-predecessor-*/swap')
+        self.assertTrue(os.path.samestat(old, displaced.stat()))
+        self.assertEqual(displaced.read_bytes(), b'old')
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', 'com.macseed.fixture', str(target)]).strip(), b'preserve')
+        self.assertEqual(list(target.parent.glob('.macseed-shell-pending-*')), [])
+        self.assertEqual((pending / 'observed').read_bytes(), b'old')
+        self.assertEqual(next(r for r in self.plan_result()['plan'] if r['domain'] == 'vscode-settings')['disposition'], 'satisfied')
+
     def test_settings_publication_retains_last_gap_edit_and_blocks_retry(self):
         path = self.home / 'Library/Application Support/Code/User/settings.json'
         path.parent.mkdir(parents=True)

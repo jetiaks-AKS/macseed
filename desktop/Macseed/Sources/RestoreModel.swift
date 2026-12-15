@@ -118,6 +118,12 @@ struct RestorePreviewPresentation {
                 reasonMessage = "Review the startup file for another setting, a conditional load or a dynamic command, then refresh."
             case "shell_source_prerequisite", "shell_startup_prerequisite": reasonMessage = "Source or path dependency unverified. Resolve it, then refresh."
             case "observation_failed": reasonMessage = "Current state could not be inspected reliably."
+            case "vscode_settings_recovery_pending":
+                reasonMessage = "A previous VS Code settings update left recovery files. Preserve the settings, backup and recovery files for review."
+            case "vscode_settings_unsafe_backup_permissions":
+                reasonMessage = "The existing backup has broader access than the current VS Code settings."
+            case "vscode_settings_unsupported_metadata":
+                reasonMessage = "The settings file or backup has metadata that cannot be preserved safely."
             case "target_conflict": reasonMessage = row.domain == "shell-zsh" && row.disposition == "blocked"
                 ? (ShellDefinitionPresentation.kind(row.itemID) ?? "Alias") + " cannot be added safely. Review its source and dependencies."
                 : row.domain == "shell-zsh" ? "Saved definition or dependency conflicts. Review existing files."

@@ -99,7 +99,7 @@ def observe(home, candidate, ignore=()):
         with os.scandir(directory) as entries:
             if any(row.name.startswith('.macseed-shell-pending-') and
                    (str(Path(*PARTS)), row.name) not in ignore for row in entries):
-                raise Invalid('publication_uncertain')
+                raise Invalid('recovery_pending')
         backup = None
         if current is None or current[0] != candidate:
             fs.swap_supported(directory)
@@ -195,8 +195,25 @@ def main(action, source, expected=''):
     return 0
 
 
+def diagnostic(exc):
+    """Only fixed codes cross the helper boundary, never exception or path text."""
+    if isinstance(exc, fs.base.PublicationUncertain):
+        mapped = fs.base.failure_diagnostic(exc)
+        if mapped in {'shell_staging_metadata_copy_failed', 'shell_staging_metadata_copy_mismatch',
+                      'shell_staging_target_changed', 'shell_verification_target_changed'}:
+            return 'vscode_settings_' + mapped.removeprefix('shell_')
+        return {'staging': 'vscode_settings_staging_uncertain', 'exchange': 'vscode_settings_exchange_uncertain',
+                'verification': 'vscode_settings_verification_uncertain'}.get(
+                    getattr(exc, 'phase', None), 'vscode_settings_publication_uncertain')
+    if isinstance(exc, Invalid) and str(exc) in {'recovery_pending', 'target_changed', 'unsafe_backup_permissions',
+                                                 'unsupported_metadata', 'publication_uncertain'}:
+        return 'vscode_settings_' + str(exc)
+    return 'target_conflict'
+
+
 if __name__ == '__main__':
     try:
         sys.exit(main(*sys.argv[1:]))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        print(diagnostic(exc))
         sys.exit(2)

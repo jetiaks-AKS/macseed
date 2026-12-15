@@ -1464,6 +1464,75 @@ class ShellParser(unittest.TestCase):
         dump.unlink()
         self.assertEqual(plan(default).rows[0][1], 'missing')
 
+    def test_matching_shell_after_selected_formula_adds_completion(self):
+        self.isolate_starship_startup()
+        if not self.enforcing():
+            self.skipTest('Requires enforcing parser')
+        home, ledger = self.observation_home(), self.observation_home()
+        temporary = tempfile.TemporaryDirectory(prefix='brew-mixed-', dir='/private/tmp')
+        self.addCleanup(temporary.cleanup)
+        prefix = Path(temporary.name)
+        helper = functions.client.Parser(package=self.package, manifest_sha256=self.manifest_sha256)
+        for directory in ('share/zsh/site-functions', 'Library/Homebrew', 'Cellar', 'sbin', 'share/man', 'share/info'):
+            (prefix / directory).mkdir(parents=True, exist_ok=True)
+        self.source_file(prefix, 'bin/brew', b'#!/bin/bash\nexit 99\n').chmod(0o700)
+        original = self.source_file(prefix, 'completions/zsh/_brew', b'#compdef brew\n')
+        site = prefix / 'share/zsh/site-functions'
+        (site / '_brew').symlink_to('../../../completions/zsh/_brew')
+        profile = self.source_file(home, '.zprofile', (state.environment.brew_environment_block(str(prefix)) + '\n').encode())
+        before = profile.read_bytes(), profile.stat().st_ino
+        stamp = functions.providers._stamp
+        def enrolled(path, evidence, **options):
+            return path.stat() if path in prefix.parents else stamp(path, evidence, **options)
+        with patch.object(functions.providers, '_prefixes', return_value=[prefix]), \
+                patch.object(functions.providers, '_stamp', enrolled):
+            saved = functions.observe.observe(str(home), helper, aliases=True, independent=True, environment=True,
+                settings=True, completion=True, brew_environment=True, starship=True, integrations=True).snapshot
+            preview = functions.plan(saved, str(home), helper=helper)
+            self.assertEqual([s for _, s, _ in preview.rows], ['matching'])
+            bound = preview.completion_observation(['htop', 'fastfetch', 'tree', 'wget'])
+            self.assertIsNotNone(bound)
+            def apply(observation=bound, **options):
+                return functions.publish(saved, str(home), helper=helper, expected=preview.evidence,
+                    completion_observation=observation, item_state=ledger, **options)
+            def application(expected_status, message):
+                environment = dict(HOME=str(home), MACSEED_SHELL_EXPECTED_EVIDENCE=preview.evidence,
+                    MACSEED_SHELL_COMPLETION_OBSERVATION=json.dumps(bound), MACSEED_ITEM_STATE_DIR=str(ledger))
+                with patch.dict(os.environ, environment), patch.object(functions, 'load', return_value=saved), \
+                        patch.object(functions.capture, 'parser', return_value=helper), \
+                        patch.object(functions.sys, 'argv', ['functions', 'apply', 'fixture']), patch('builtins.print') as output:
+                    self.assertEqual(functions.main(), expected_status)
+                    output.assert_called_once_with(message)
+            self.source_file(ledger, 'item-identities.json', b'{"formula:fastfetch":"formula:fastfetch"}')
+            failed = self.source_file(ledger, 'failed-items.json', b'["formula:fastfetch"]')
+            path = 'Cellar/fastfetch/2.72.0/share/zsh/site-functions/_fastfetch'
+            self.source_file(prefix, path, b'#compdef fastfetch\n')
+            (site / '_fastfetch').symlink_to('../../../' + path)
+            fresh = functions.plan(saved, str(home), helper=helper)
+            self.assertNotEqual(preview.evidence, fresh.evidence)
+            self.assertEqual([s for _, s, _ in fresh.report_rows(compare=True)], ['matching'])
+            self.assertIsNone(fresh.completion_observation(['fastfetch']))
+            with self.assertRaisesRegex(ValueError, 'target_changed'):
+                apply(None)
+            with self.assertRaisesRegex(ValueError, 'target_changed'):
+                apply(preview.completion_observation(['htop']))
+            with self.assertRaisesRegex(ValueError, 'target_changed'):
+                apply(dict(bound, expected='0' * 64))
+            application(2, 'diagnostic\tshell_preflight_completion_install_unverified')
+            failed.write_bytes(b'[]')
+            with patch.object(functions.sources, 'publish_content', side_effect=AssertionError('unexpected write')):
+                application(0, 'matching')
+                with self.assertRaisesRegex(ValueError, 'target_changed'):
+                    apply(approvals=['unexpected'])
+                extra = self.source_file(site, '_other', b'#compdef other\n')
+                application(2, 'diagnostic\tshell_preflight_target_changed')
+                extra.unlink()
+                original.write_bytes(b'#compdef brew\n# changed\n')
+                with self.assertRaisesRegex(ValueError, 'target_changed'):
+                    apply()
+            self.assertEqual((profile.read_bytes(), profile.stat().st_ino), before)
+            self.assertEqual(list(home.glob('.macseed-shell-*')), [])
+
     def test_homebrew_completion_capability_recovery(self):
         if not self.enforcing():
             self.skipTest('Requires enforcing parser')

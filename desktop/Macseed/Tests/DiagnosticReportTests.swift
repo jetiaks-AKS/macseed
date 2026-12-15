@@ -147,6 +147,8 @@ private actor ReportReadGate {
             for value in values { check(DiagnosticReportPrivacy.code(value, key: key) == value) }
         }
         let failures = ["shell_preflight_observation_failed", "shell_preflight_script_consent_required",
+            "shell_preflight_target_changed", "shell_preflight_completion_install_unverified",
+            "vscode_settings_staging_metadata_copy_mismatch", "vscode_settings_recovery_pending", "preview_observation_failed",
             "shell_staging_metadata_copy_mismatch", "shell_exchange_publication_uncertain", "shell_verification_publication_uncertain",
             "shell_publication_uncertain", "shell_tool_missing_prerequisite", "shell_tool_observation_prerequisite",
             "shell_dependency_missing_prerequisite", "shell_dependency_observation_prerequisite",
@@ -294,6 +296,7 @@ private actor ReportReadGate {
         let app = NSApplication.shared; app.setActivationPolicy(.accessory)
         Task { @MainActor in
             do {
+                if CommandLine.arguments.contains("--diagnostic-reliability-only") { try reliabilityChecks(); exit(0) }
                 contractChecks(); privacyChecks(); try reliabilityChecks(); try await storeAndSnapshotChecks(); try await performanceAndLifecycleChecks()
                 print("PASS: DiagnosticReportTests"); exit(0)
             } catch { print("FAIL: DiagnosticReportTests: \(type(of: error))"); exit(1) }

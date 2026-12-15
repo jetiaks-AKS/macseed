@@ -232,6 +232,10 @@ broader Git and macOS 27 gates below remain separate from that completed repair 
 
 - [ ] Qualify [Corrective A Core safety](docs/qualification/README.md#corrective-a-core-safety) in hosted CI separately from Stage 3C.
 - [ ] Qualify [Corrective B Native and Recovery](docs/qualification/README.md#corrective-b-native-and-recovery) in hosted CI.
+- [ ] Before Alpha, qualify [VS Code Settings recovery](docs/toolkit/CONFIGURATION.md#vs-code-settings-lifecycle)
+  when a failure before file exchange leaves only `observed` and no publication receipt.
+  Recovery currently cannot resolve this state. Verify that recovery preserves evidence,
+  refuses changed or ambiguous state and allows a fresh Preview after safe resolution.
 - [ ] Complete the mandatory comprehensive Logging & Diagnostics Audit next.
   Check diagnostic usefulness, privacy, completeness and performance across every
   supported domain, including incomplete and uncertain recovery.

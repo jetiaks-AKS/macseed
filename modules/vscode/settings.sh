@@ -21,12 +21,34 @@ inspect_vscode_settings() {
 
 }
 
+vscode_settings_failure_reason() {
+    case "${1##*$'\n'}" in
+        vscode_settings_recovery_pending|vscode_settings_target_changed|vscode_settings_unsafe_backup_permissions|\
+        vscode_settings_unsupported_metadata|vscode_settings_publication_uncertain|vscode_settings_staging_target_changed|\
+        vscode_settings_staging_metadata_copy_failed|vscode_settings_staging_metadata_copy_mismatch|\
+        vscode_settings_staging_uncertain|vscode_settings_exchange_uncertain|vscode_settings_verification_uncertain|\
+        vscode_settings_verification_target_changed) VSCODE_SETTINGS_REASON="${1##*$'\n'}" ;;
+        *) VSCODE_SETTINGS_REASON=target_conflict ;;
+    esac
+}
+
+vscode_settings_failure() {
+    error "$1 ($VSCODE_SETTINGS_REASON)"
+    if declare -F verification_application_operation_hook >/dev/null; then
+        verification_application_operation_hook vscode-settings settings.json replace_with_backup failure "$VSCODE_SETTINGS_REASON"
+    fi
+}
+
 # Require the descriptor-based qualification and byte comparison to agree.
 inspect_vscode_settings_target() {
     local source_file="$1" target_file="$2" expected="${3:-}" result
+    VSCODE_SETTINGS_REASON=target_conflict
     VSCODE_SETTINGS_OBSERVATION="$(python3 -B "$VSCODE_SETTINGS_HELPER" inspect "$source_file" "$expected")"
     result=$?
-    [[ $result -le 1 && "$VSCODE_SETTINGS_OBSERVATION" =~ ^[1-5]:[0-9a-f]{64}$ ]] || return 2
+    if [[ $result -gt 1 || ! "$VSCODE_SETTINGS_OBSERVATION" =~ ^[1-5]:[0-9a-f]{64}$ ]]; then
+        vscode_settings_failure_reason "$VSCODE_SETTINGS_OBSERVATION"
+        return 2
+    fi
     inspect_vscode_settings "$source_file" "$target_file"
     [[ $? -eq $result ]] || return 2
     return "$result"
@@ -78,7 +100,7 @@ apply_vscode_settings() {
         return 0
     fi
     if [[ $inspection_result -ne 1 ]]; then
-        error "Failed to inspect VS Code Settings"
+        vscode_settings_failure "Failed to inspect VS Code Settings"
         return 2
     fi
 
@@ -87,12 +109,14 @@ apply_vscode_settings() {
     # shellcheck disable=SC2034
     if [[ "$publication" == changed* ]]; then MODULE_CHANGED=true; fi
     if [[ $result -ne 0 || "$publication" != changed* ]]; then
-        error "VS Code Settings publication failed. Review settings, backup and retained recovery files."
+        vscode_settings_failure_reason "$publication"
+        vscode_settings_failure "VS Code Settings publication failed. Review settings, backup and retained recovery files."
         return 2
     fi
 
     if ! inspect_vscode_settings "$source_file" "$target_file"; then
-        error "Failed to verify VS Code Settings"
+        VSCODE_SETTINGS_REASON=vscode_settings_verification_uncertain
+        vscode_settings_failure "Failed to verify VS Code Settings"
         return 2
     fi
 
@@ -131,7 +155,7 @@ preview_vscode_settings() {
     case $inspection_result in
         0) preview_record vscode-settings settings.json none satisfied ;;
         1) preview_record vscode-settings settings.json replace_with_backup planned ;;
-        *) preview_record vscode-settings settings.json replace_with_backup blocked target_conflict ;;
+        *) preview_record vscode-settings settings.json replace_with_backup blocked "$VSCODE_SETTINGS_REASON" ;;
     esac
 
     case $inspection_result in
@@ -143,7 +167,7 @@ preview_vscode_settings() {
             return 0
             ;;
         *)
-            error "Failed to inspect VS Code Settings"
+            error "Failed to inspect VS Code Settings ($VSCODE_SETTINGS_REASON)"
             return 2
             ;;
     esac

@@ -1279,6 +1279,12 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         shell_environment['MACSEED_SHELL_INTEGRATION_PACKAGES'] = ' '.join(sorted(transitions))
                         if current_functions.awaiting_install and current_functions.install_observation:
                             shell_environment['MACSEED_STARSHIP_INSTALL_OBSERVATION'] = current_functions.install_observation
+                        completion = current_functions.completion_observation(
+                            row['item_id'] for row in plan['plan'] if row['domain'] == 'homebrew-packages'
+                            and row['action'] == 'install' and row['disposition'] == 'planned'
+                            and row['item_id'] in sections.get('homebrew-packages', ()))
+                        if completion:
+                            shell_environment['MACSEED_SHELL_COMPLETION_OBSERVATION'] = json.dumps(completion)
                         shell_environment['MACSEED_SHELL_EXPECTED_EVIDENCE'] = current_functions.evidence
                         shell_environment['MACSEED_SHELL_SCRIPT_APPROVALS'] = json.dumps(shell_script_ids)
                     shell_value = bundle.shell_load(stage / 'generated/shell/zshrc.snapshot')
@@ -1865,6 +1871,7 @@ def dispatch(version, channel=None):
                  "MACSEED_SHELL_SCRIPT_APPROVALS", "MACSEED_SHELL_EXPECTED_EVIDENCE",
                  "MACSEED_PREVIEW_INTEGRATION_PACKAGES", "MACSEED_SHELL_INTEGRATION_PACKAGES",
                  "MACSEED_SHELL_STARSHIP_APPROVALS", "MACSEED_STARSHIP_INSTALL_OBSERVATION",
+                 "MACSEED_SHELL_COMPLETION_OBSERVATION",
                  "MACSEED_CONFIG_FD", "MACSEED_TARGET_FD", "SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE",
                  "MACSEED_VSCODE_PREVIEW_EVIDENCE", "MACSEED_VSCODE_EXPECTED_EVIDENCE",
                  "MACSEED_GIT_PREVIEW_EVIDENCE", "MACSEED_GIT_EXPECTED_EVIDENCE", "MACSEED_GIT_SCOPE_RECEIPTS",

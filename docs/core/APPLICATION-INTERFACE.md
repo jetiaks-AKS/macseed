@@ -1358,6 +1358,13 @@ Comparison against local generated inputs holds shared locks while reading.
 A busy reference reports `reference_unavailable`. Bundle comparison uses private staging.
 The selected [VS Code Settings observation](../toolkit/CONFIGURATION.md#vs-code-settings-lifecycle)
 contributes to the prepared ID and remains private through Apply.
+An unfinished settings publication keeps the operation-wide
+`preview_observation_failed` gate and reports `vscode_settings_recovery_pending`
+on the blocked plan row. Apply failures carry a bounded reason on the
+`vscode-settings` / `replace_with_backup` operation record. Typed Shell failures
+also retain their qualified phase and reason. Desktop logs and diagnostic
+reports accept only reviewed codes. File contents, xattr bytes and exception text
+stay private. A failed operation can coexist with independently verified items.
 
 Restore Execute takes the exclusive private `ExternalProcesses/lifecycle.lock`
 and durably writes the new owner's `active.json` before Bundle publication or

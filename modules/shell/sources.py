@@ -691,7 +691,8 @@ def write_file(directory, name, raw, mode=0o600, gid=None, source=None, prepare=
             # Provenance is opaque OS-owned metadata on the NEW inode. A copy
             # across application origins may retain its OS-created value. Never
             # parse, set or remove it, or infer trust from it. Legacy copying
-            # remains exact; only qualified v5 source updates use this rule.
+            # remains exact. Qualified v5 source updates and opaque VS Code
+            # replacements can retain only the new inode's observed origin.
             created = attributes(stream.fileno())
             copied = dict(metadata)
             if source_update and b'com.apple.provenance' in created:
@@ -919,12 +920,13 @@ def publish_content(home, path, candidate, validate, mode=0o600, *, limit=base.M
             def recovery_check():
                 if base.stamp(os.stat(pending, dir_fd=directory, follow_symlinks=False))[:6] != recovery_identity:
                     raise base.Invalid('publication_uncertain')
+            allow_created_origin = tracked or (opaque and replace_original is not None)
             if old is not None:
                 write_file(recovery, 'observed', original, stat.S_IMODE(old.st_mode), old.st_gid,
-                           (directory, name, old, metadata), source_update=tracked)
+                           (directory, name, old, metadata), source_update=allow_created_origin)
             staged_metadata = write_file(recovery, 'swap', candidate, stat.S_IMODE(old.st_mode) if old else mode,
                        old.st_gid if old else None, (directory, name, old, metadata) if old else None, prepare,
-                       source_update=tracked)
+                       source_update=allow_created_origin)
             staged = os.stat('swap', dir_fd=recovery, follow_symlinks=False)
             staged_document = document_id(recovery, 'swap', staged) if document is not None else None
             if document is not None and staged_document == document:

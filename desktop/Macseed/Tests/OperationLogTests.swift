@@ -96,7 +96,19 @@ import Darwin
 
     static func diagnosticReliabilityTests() throws {
         var sanitizer = OperationLogSanitizer()
+        let blocked: CoreJSON = .object(["domain": .string("vscode-settings"), "disposition": .string("blocked"),
+            "reason": .string("vscode_settings_recovery_pending")])
+        let preview = sanitizer.event(try event(1, "result", ["plan": .array(Array(repeating: .object(
+            ["disposition": .string("satisfied")]), count: 139) + [blocked])]), at: Date())
+        check(preview.evidence?.first?.codes["reason"] == "vscode_settings_recovery_pending" && OperationLogSanitizer.valid(preview))
+        for reason in ["vscode_settings_staging_metadata_copy_mismatch", "vscode_settings_staging_target_changed",
+                       "vscode_settings_verification_uncertain", "vscode_settings_unsafe_backup_permissions"] {
+            let failure = sanitizer.event(try event(2, "operation_record", ["domain": .string("vscode-settings"),
+                "action": .string("replace_with_backup"), "outcome": .string("failure"), "reason": .string(reason)]), at: Date())
+            check(failure.facts?.codes["reason"] == reason && OperationLogSanitizer.valid(failure))
+        }
         let failures = ["shell_preflight_observation_failed", "shell_preflight_script_consent_required",
+            "shell_preflight_target_changed", "shell_preflight_completion_install_unverified", "shell_function_restore_blocked",
             "shell_staging_metadata_copy_failed", "shell_staging_metadata_copy_mismatch", "shell_staging_target_changed",
             "shell_exchange_publication_uncertain", "shell_verification_publication_uncertain", "shell_verification_verification_failed",
             "shell_publication_uncertain", "shell_managed_source_prerequisite", "shell_dependency_prerequisite",
@@ -425,6 +437,7 @@ import Darwin
     }
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
+        if CommandLine.arguments.contains("--diagnostic-reliability-only") { try diagnosticReliabilityTests(); return }
         let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("macseed-operation-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }

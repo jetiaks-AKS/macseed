@@ -347,6 +347,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Mixed Rebuilds recognize a verified formula's new completion when all Shell
+  requirements already match. VS Code settings updates preserve system-assigned
+  provenance and report retained recovery files separately from settings conflicts.
+
 * Rebuild counts macOS settings and the Screenshots folder separately. Process
   restarts no longer inflate totals, and restart failures remain visible. Each
   Preview task section can now expand and collapse independently.

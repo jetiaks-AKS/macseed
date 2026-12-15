@@ -283,6 +283,12 @@ the specified directory; other runtime fpath entries are outside the evidence.
 The saved requirement is a qualified search directory providing Homebrew completion.
 Formula upgrades can change function names or bytes between Capture and Restore.
 Each Preview binds the current target files, links and metadata through Execute.
+If every selected Shell requirement already matches, a preceding planned formula
+installation can add its own qualified completion link. Shell rechecks the entire
+selection and requires successful installation evidence from this operation.
+Only the added link, its protected keg path and the completion directory change
+time can differ. This permits a no-op only. Any Shell write still requires its
+original publication checks and approvals.
 Earlier v4 directory digests retain their original protected reader and exact
 content requirement. Older readers reject the new required contract. Core never
 creates substitute directories, transfers functions or transfers a completion dump.
@@ -1692,7 +1698,7 @@ For qualified v5 source appends, the existing atomic safe-save publisher support
 `UF_TRACKED` only with valid document IDs and filesystem support for document IDs
 and atomic exchange. It stages the exact original bytes plus the alias suffix,
 copies validated ownership/mode/xattr metadata and sets tracking on the staging file.
-For these v5 source updates only, opaque OS-created `com.apple.provenance` on a
+For these v5 source updates, opaque OS-created `com.apple.provenance` on a
 new staging inode may retain that inode's own OS-created value after `fcopyfile`.
 Macseed neither parses, sets nor removes it and makes no trust decision from its
 contents, following [Apple's guidance on OS-owned metadata](https://developer.apple.com/forums/thread/855525).
@@ -2810,6 +2816,13 @@ Create missing directories one component at a time. Save the observed original
 in `settings.json.bootstrap.bak` before updating the target. Verify the new
 bytes, metadata and displaced file after exchange. The shared publisher retains
 displaced inodes under private `.macseed-shell-predecessor-*` directories.
+For opaque settings and backup replacements, a new staging inode may retain
+its own OS-created `com.apple.provenance` value observed before the metadata
+copy. Other copied attributes must match exactly. Source and displaced metadata
+remain bound to the original, and published metadata must match staging.
+An interrupted staging step may leave only `observed` before any exchange.
+Preview reports `vscode_settings_recovery_pending` for retained pending evidence
+and blocks automatic publication even if the backup matches the current settings.
 If a competing save wins the last instant before exchange, the new settings
 may already be visible. The actual displaced edit remains in
 `.macseed-shell-pending-*/swap`. Apply reports failure and blocks automatic

@@ -236,6 +236,14 @@ class Plan:
         def fingerprint():
             return state.digest(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode())
         self.evidence = fingerprint()
+        # A mixed Rebuild can install a formula between this observation and
+        # Shell. Keep this proof separate from every write authorization.
+        self._matching_inputs = None
+        if (self.rows and not self.writes and not self.skipped and not self.awaiting_install
+                and not self.pending_dependencies and len(self.rows) == len(self._selected)
+                and {r['id'] for r, s, _ in self.rows if s == 'matching'} == self._selected
+                and 'completion_entries' in self.provider_evidence.get('homebrew-environment', {})):
+            self._matching_inputs = dict(inputs)
         if any(name + '-provider' in self.provider_evidence for name in self.packages):
             # The only permitted difference after installing the selected formula is
             # its previously absent keg and executable. Retain the checked layout,
@@ -245,6 +253,38 @@ class Plan:
                 {k: v for k, v in self.provider_evidence.items() if k not in transitioned},
                 self.awaiting_packages or self.packages)
             self.install_observation = fingerprint()
+
+    def completion_observation(self, formulae):
+        """Bind an already matching selection and only absent, planned completion names."""
+        if self._matching_inputs is None:
+            return None
+        entries = self.provider_evidence['homebrew-environment']['completion_entries']
+        eligible = sorted({name for name in formulae if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_+-]{0,79}', name)
+                           and '_' + name not in entries})
+        if eligible and len(eligible) <= 1024:
+            return dict(formulae=eligible, expected=self.evidence, baseline=self._completion_digest(()))
+
+    def _completion_digest(self, additions):
+        facts = providers.install_inputs(self.provider_evidence, additions)
+        remaining = facts['homebrew-environment']['completion_entries']
+        if any('_' + name in remaining for name in additions):
+            raise base.Invalid('target_changed')
+        inputs = dict(self._matching_inputs, providers=facts)
+        return state.digest(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode())
+
+    def check_matching_completions(self, observation, expected, item_state):
+        if (self._matching_inputs is None or not isinstance(observation, dict)
+                or observation.get('expected') != expected or not isinstance(observation.get('formulae'), list)
+                or not all(isinstance(name, str) for name in observation['formulae'])):
+            raise base.Invalid('target_changed')
+        entries = self.provider_evidence['homebrew-environment']['completion_entries']
+        added = {name for name in observation['formulae'] if '_' + name in entries}
+        if not added or self._completion_digest(added) != observation.get('baseline'):
+            raise base.Invalid('target_changed')
+        try:
+            providers.verified_install(item_state, added)
+        except (OSError, ValueError) as exc:
+            raise base.Invalid('completion_install_unverified') from exc
 
     def __repr__(self):
         return '<ShellFunctionPlan private>'
@@ -1870,7 +1910,8 @@ def plan(value, home, **options):
     return Plan(value, home, **options)
 
 
-def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(), install_observation=None, starship_package=False, packages=(), item_state=None):
+def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(),
+            install_observation=None, starship_package=False, packages=(), item_state=None, completion_observation=None):
     def recheck(*, helper=helper, ignore_pending=()):
         observed = plan(value, home, helper=helper, cancelled=cancelled, ignore_pending=ignore_pending,
                         starship_package=starship_package, packages=packages)
@@ -1884,7 +1925,11 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         if not current.packages or current.install_observation != install_observation:
             raise base.Invalid('target_changed')
     elif expected is not None and current.evidence != expected:
-        raise base.Invalid('target_changed')
+        if approvals or activation_approvals:
+            raise base.Invalid('target_changed')
+        current.check_matching_completions(completion_observation, expected, item_state)
+        # Both plans are entirely matching. Never enter any writer on this path.
+        return False
     skipped = current.skipped
     if any(s not in ('matching', 'missing') and r['id'] not in skipped for r, s, _ in current.rows):
         raise base.Invalid('target_conflict')
@@ -2010,15 +2055,19 @@ def main():
                               approvals=json.loads(os.environ.get('MACSEED_SHELL_SCRIPT_APPROVALS', '[]')),
                               activation_approvals=json.loads(os.environ.get('MACSEED_SHELL_STARSHIP_APPROVALS', '[]')),
                               install_observation=os.environ.get('MACSEED_STARSHIP_INSTALL_OBSERVATION'),
+                              completion_observation=json.loads(os.environ.get('MACSEED_SHELL_COMPLETION_OBSERVATION', 'null')),
                               packages=os.environ.get('MACSEED_SHELL_INTEGRATION_PACKAGES', '').split(),
                               item_state=os.environ.get('MACSEED_ITEM_STATE_DIR'))
             print('changed' if changed else 'matching')
             return 0
-        except base.PublicationUncertain:
-            print('changed\ndiagnostic\tshell_publication_uncertain')
+        except base.PublicationUncertain as exc:
+            print('changed\ndiagnostic\t' + base.failure_diagnostic(exc))
             return 2
-        except (OSError, ValueError):
-            print('diagnostic\tshell_function_restore_blocked')
+        except (OSError, ValueError) as exc:
+            diagnostic = ('shell_preflight_completion_install_unverified'
+                          if isinstance(exc, base.Invalid) and str(exc) == 'completion_install_unverified'
+                          else base.failure_diagnostic(exc))
+            print('diagnostic\t' + diagnostic)
             return 2
     return 2
 
