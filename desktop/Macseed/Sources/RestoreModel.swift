@@ -3,6 +3,11 @@ import Foundation
 
 enum RestoreFlowState { case choose, inspecting, preparing, review, preview, confirming, rebuilding, result, failed, cancelled }
 
+extension CoreRestorePreparation.Row {
+    static let restartAction = "restart_process"
+    var isAuxiliaryRestart: Bool { action == Self.restartAction }
+}
+
 struct RestorePreviewPresentation {
     let categories: [DisplayCategory]
     let summary: String
@@ -37,6 +42,9 @@ struct RestorePreviewPresentation {
         var identities: [String: String] = [:]
         var order: [String] = []
         for (index, row) in prepared.plan.enumerated() {
+            // Preview, Progress and Result share these requirement IDs. Keep the
+            // original plan offsets for receipts, including after a restart.
+            if row.isAuxiliaryRestart { continue }
             // Retained in Core evidence and category scope help, not an item or warning.
             if row.domain == "shell-zsh" && row.itemID == "scope" && row.action == "none"
                 && row.disposition == "information" && row.reason == "shell_activation_unknown" { continue }
@@ -76,7 +84,6 @@ struct RestorePreviewPresentation {
                 case "clone": message = "Will clone repository"
                 case "add_worktree": message = "Will add linked worktree"
                 case "switch_branch": message = row.headKind == "detached" ? "Will restore detached HEAD" : "Will switch branch"
-                case "restart_process": message = "Will restart affected process"
                 case "replace_with_backup": message = "Will replace with backup"
                 case "create_directory", "create", "create_workspace": message = "Will create"
                 case "set_setting", "set_preference": message = "Will restore setting"
@@ -221,8 +228,12 @@ struct RestoreProgressRow {
             guard !relevant.isEmpty else { return nil }
             var names: [String: [String: String]] = [:]
             for (index, entry) in plan.plan.enumerated() where rowDomains.contains(entry.domain) && entry.disposition != "satisfied" {
-                guard entry.itemID != "scope", !entry.itemID.hasPrefix("opaque:"),
-                      let item = preview.categories.flatMap(\.items).first(where: { $0.id == "restore-\(index)" }),
+                guard entry.itemID != "scope", !entry.itemID.hasPrefix("opaque:") else { continue }
+                if entry.isAuxiliaryRestart {
+                    names[entry.domain, default: [:]][entry.itemID] = "Restart " + entry.itemID
+                    continue
+                }
+                guard let item = preview.categories.flatMap(\.items).first(where: { $0.id == "restore-\(index)" }),
                       item.title != "Private item" else { continue }
                 names[entry.domain, default: [:]][entry.itemID] = item.title
             }
@@ -271,6 +282,9 @@ struct RestoreProgressRow {
                         case "install": verb = "Installing"
                         case "reinstall": verb = "Repairing"
                         case "set_setting", "set_preference": verb = "Restoring"
+                        case CoreRestorePreparation.Row.restartAction:
+                            active[target] = (itemID, name + "…")
+                            verb = nil
                         case "create", "create_directory", "create_workspace": verb = "Creating"
                         case "clone": verb = "Cloning"
                         case "add_worktree": verb = "Adding worktree"

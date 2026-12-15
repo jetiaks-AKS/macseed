@@ -377,8 +377,18 @@ enum RestorePreviewHierarchy {
     static func sections(_ domains: [TaskDomainPresentation]) -> [WorkspacePresentationTaxonomy.Projection<TaskDomainPresentation>] {
         CaptureHierarchy.project(WorkspacePresentationTaxonomy.project(domains.filter { $0.id != CoreRestorePreparation.secureDomain }).flatMap(\.rows))
     }
-    static func disclosureIDs(_ domains: [TaskDomainPresentation], settings: [TaskDomainPresentation], plannedShellScripts: [CoreShellScript] = []) -> Set<String> {
+    static func disclosureIDs(_ rows: [TaskDomainPresentation], settings: [TaskDomainPresentation],
+                              plannedShellScripts: [CoreShellScript] = [], scope: CaptureSelectionScope? = nil) -> Set<String> {
+        let domains = rows.filter { row in
+            switch scope {
+            case .ordinary: CaptureHierarchy.ordinaryGroups.contains(CaptureHierarchy.group(for: row.id))
+            case .advanced: DeveloperSelectionGroup.group(for: row.id) != nil
+            case nil: true
+            }
+        }
         var ids = TaskDomainList.disclosureIDs(domains, settings: settings)
+        // The aggregate macOS row renders as the section header itself.
+        ids.remove("macOS Settings")
         if let shell = domains.first(where: { $0.id == "shell-zsh" }) {
             let visible = RestorePreviewVisibility.items(shell.items)
             let settings = visible.filter { CoreCaptureInventoryRow.Item.isSettingID($0.sourceItemID ?? "") }
@@ -463,9 +473,9 @@ struct TaskDomainList: View {
     static func disclosureIDs(_ domains: [TaskDomainPresentation], settings: [TaskDomainPresentation]) -> Set<String> {
         Set(domains.map(\.id) + (domains.contains { ["macos-settings", "macOS Settings"].contains($0.id) } ? settings.map(\.id) : []))
     }
-    private var availableIDs: Set<String> {
-        restorePreviewHierarchy ? RestorePreviewHierarchy.disclosureIDs(domains, settings: settingsCategories, plannedShellScripts: plannedShellScripts)
-            : Self.disclosureIDs(domains, settings: settingsCategories)
+    private func previewControls(_ scope: CaptureSelectionScope, title: String) -> AnyView {
+        AnyView(CaptureExpandButton(ids: RestorePreviewHierarchy.disclosureIDs(domains, settings: settingsCategories,
+            plannedShellScripts: plannedShellScripts, scope: scope), title: title, expanded: treeExpansion))
     }
     private var treeExpansion: Binding<Set<String>> { Binding(get: { expandedIDs }, set: setExpanded) }
     private var expandedIDs: Set<String> { expansion?.wrappedValue ?? expanded }
@@ -489,9 +499,9 @@ struct TaskDomainList: View {
                     if restoreSettingsPreview && (restorePreviewHierarchy
                         ? RestorePreviewHierarchy.sections(domains).contains { CaptureHierarchy.ordinaryGroups.contains($0.group) }
                         : !domains.isEmpty) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        WorkspaceSectionHeader.row(controls: restorePreviewHierarchy
+                            ? previewControls(.ordinary, title: "Automatic Rebuild Tasks") : nil) {
                             WorkspaceSectionHeader(title: "Automatic Rebuild Tasks", prominent: true)
-                            if restorePreviewHierarchy { expandAllButton }
                         }
                     }
                     if restorePreviewHierarchy {
@@ -590,9 +600,8 @@ struct TaskDomainList: View {
         let developerGroups = DeveloperSelectionGroup.allCases.filter { group in domains.contains { DeveloperSelectionGroup.group(for: $0.id) == group } }
         if !developerGroups.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                WorkspaceSectionHeader.row(controls: previewControls(.advanced, title: "For Experienced Users")) {
                     WorkspaceSectionHeader(title: "For Experienced Users")
-                    if ordinary.isEmpty { expandAllButton }
                 }
                 VStack(spacing: 0) {
                     ForEach(developerGroups) { group in
@@ -792,6 +801,7 @@ struct TaskDomainList: View {
     }
 
     @ViewBuilder private var expandAllButton: some View {
+        let availableIDs = Self.disclosureIDs(domains, settings: settingsCategories)
         if !availableIDs.isEmpty {
             Button(WorkflowExpansion.allExpanded(expandedIDs, available: availableIDs) ? "Collapse All" : "Expand All") {
                 setExpanded(WorkflowExpansion.toggled(expandedIDs, available: availableIDs))

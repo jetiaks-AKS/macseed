@@ -585,9 +585,10 @@ prerequisite/manual-section cleanup await visual acceptance.
 **Automatic Rebuild** summary caption. The existing cards appear when their count
 is nonzero: green **Already Match**, blue **Changes Planned**, amber **Need Attention**.
 There is no additional inline matching summary or zero-count card.
-`RestorePreviewMetrics` counts automatic Core plan rows once; these are Preview
-observations/plans, not completed work or Verification. Manual App Store requirements
-are excluded from those metrics.
+`RestorePreviewMetrics` counts automatic requirements from the effective selection.
+Manual App Store requirements have separate metrics. Preview, Progress and Result
+omit auxiliary `restart_process` actions from requirement rows, counts and badges
+at every depth. The Core plan retains the actions and their execution order.
 
 The scrolling content orders attention-requiring **Prerequisites**, required
 **Manual Installation**, then nonempty **Automatic Rebuild Tasks** and
@@ -623,12 +624,13 @@ text when visible children explain it; final functional categories keep their st
 through disclosure. Independent warnings remain visible. Planned/Attention leaves
 use the existing accessible status icon without repeated generic text; specific
 Missing, Different, Unverified and Failed statuses and explanations remain explicit.
-Group totals aggregate original plan rows once.
-All expandable automatic rows have far-right chevrons. Expand All / Collapse
-All sits beside Automatic Rebuild Tasks (or For Experienced Users when it is the
-only visible group) and controls its group, VS Code, domain and
-macOS child disclosures together; it does not control Prerequisites or the manual
-screen. Detailed planned actions and unsupported/unavailable findings,
+Group totals count each displayed requirement once, including matching requirements
+in the summary. All expandable automatic rows have far-right chevrons.
+**Automatic Rebuild Tasks** and **For Experienced Users** each have an independent
+Expand All / Collapse All control. Each affects only its own groups and nested
+disclosures, including macOS and VS Code in the first section and Shell in the
+second. Prerequisites and Manual Installation remain separate.
+Detailed planned actions and unsupported/unavailable findings,
 diagnostic explanations and item checks keep their existing renderers.
 
 Preview has no selection or master checkboxes and no Capture-specific Ready to Save /
@@ -1299,8 +1301,8 @@ Preview puts one App Store card under **Manual Installation** only for missing o
 unverified requirements, after applicable Prerequisites and before **Automatic
 Rebuild Tasks**. A fully installed inventory and its review action are hidden here.
 There is no general Tasks
-heading. Expand All / Collapse All sits beside Automatic Rebuild Tasks and changes
-only its local automatic disclosure tree. Manual/automatic rows share status geometry;
+heading. The [Preview controls](#rebuild-preview) leave Manual Installation unchanged.
+Manual/automatic rows share status geometry;
 width references contain distinct status/disclosure combinations, not copies of the
 whole inventory per row. **Review App Store Apps** opens a dedicated screen without
 reloading the Bundle or changing selection.
@@ -1344,6 +1346,9 @@ that selected Bundle, full SIGTERM recovery and packaged qualification remain op
 The existing layout and [Bundle-only handoff](#bundle-handoff) are preserved.
 
 **Choose reference → Compare → Result** uses inline Domain → Items disclosures.
+For a complete match the green Match card follows the saved environment name
+directly. The Differences Found card also appears without a duplicate headline.
+Incomplete checks, unavailable results and empty scopes retain their explanations.
 The initial Choose Saved Environment card owns reference selection and its read-only
 notice. Normal Desktop selects an explicit `.mbt` through a native picker, displays
 the filename and clears old results without comparing automatically. Generated
@@ -1954,9 +1959,10 @@ neutral skips need an eligible reported reason. Not Run/unestablished rows are n
 failed/skipped and do not manufacture numeric outcomes. Coverage gaps and incomplete
 scope remain visible; global Mismatch/Unverified/Unresolved totals and terminal
 codes stay in model/log/report evidence without becoming extra workflow cards.
-Execution records must match both plan action and item. Unreported auxiliary restart
-rows are hidden/countless only when no specific or unexplained scope failure needs
-them; never infer Apply or Verification. Current failure/block/conflict takes
+Execution records must match the plan domain, action and item. Reported restart
+activity remains visible in Progress. A restart failure appears as an unnumbered
+category issue even when preferences verify. A module failure alone identifies
+only the affected category. Current failure/block/conflict takes
 priority over earlier Apply without discarding that fact.
 
 Confirmed user Stop/Force Stop intent is kept only for the current operation ID in

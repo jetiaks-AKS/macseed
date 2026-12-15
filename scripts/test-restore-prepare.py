@@ -1228,6 +1228,75 @@ shutil.copytree = overlap
         self.assertTrue(all(row['action'] == 'none' and row['disposition'] == 'satisfied' for row in rows), rows)
         self.assertFalse((self.root / 'mutations').exists())
 
+    def test_macos_restart_failures_preserve_preference_and_directory_evidence(self):
+        self.allow_application_bootstrap()
+        self.environment['PATH'] = str(self.root / 'bin') + ':/usr/bin:/bin:/usr/sbin:/sbin'
+        settings = {'finder': 'com.apple.finder|ShowPathbar|bool|true',
+                    'dock': 'com.apple.dock|autohide|bool|true',
+                    'screenshots': 'com.apple.screencapture|location|string|~/Screenshots'}
+        blueprint = self.stage / 'blueprint.conf'
+        text = blueprint.read_text()
+        for area, preference in settings.items():
+            text = text.replace(f'macos-{area}="false"', f'macos-{area}="true"')
+            bundle.write_file(self.stage / f'generated/macos/{area}.conf', (preference + '\n').encode())
+        blueprint.write_text(text)
+        (self.root / 'bin/sw_vers').write_text('#!/bin/bash\necho 26.7.1\n')
+        defaults = self.root / 'bin/defaults'
+        defaults.write_text('''#!/bin/bash
+case "$3" in
+    ShowPathbar|autohide) type=boolean; initial=false ;;
+    location) type=string; initial="$HOME/Downloads" ;;
+    location-screenshot|target-screenshot|target)
+        echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1 ;;
+    *) exit 2 ;;
+esac
+case "$1" in
+    read-type) echo "Type is $type" ;;
+    read) if [[ -f "$HOME/$3" ]]; then cat "$HOME/$3"; else echo "$initial"; fi ;;
+    write) echo "$5" > "$HOME/$3" ;;
+    *) exit 2 ;;
+esac
+''')
+        defaults.chmod(0o700)
+        restart = self.root / 'bin/killall'
+        restart.write_text('#!/bin/bash\necho "$1" >> "$HOME/restarts"\nexit 1\n')
+        restart.chmod(0o700)
+        self.pack()
+        selection = dict(categories=['macos-' + area for area in settings], items={})
+        plan = self.plan_result(selection=selection)
+        self.assertEqual({row['domain'] for row in plan['plan']}, set(selection['categories']))
+        processes = ['Finder', 'Dock', 'SystemUIServer']
+        self.assertEqual([row['item_id'] for row in plan['plan'] if row['action'] == 'restart_process'], processes)
+        # Check covers the full Bundle, including the unselected workspace folder.
+        request = dict(protocol_version=1, operation_id='settings-check', operation='environment_compare',
+                       parameters=dict(bundle_path=str(self.archive)))
+        check = subprocess.run(['bash', 'modules/core/application-interface/core.sh'], cwd=self.project,
+                               input=json.dumps(request).encode(), env=self.environment, capture_output=True, check=True)
+        comparison = next(event['data'] for event in map(json.loads, check.stdout.splitlines()) if event['type'] == 'result')
+        facts = comparison['comparison_records']
+        self.assertTrue(any(row['domain'] == 'workspace-folders' for row in facts))
+        compared = [(row['domain'], row['item_id']) for row in facts if row['domain'] in selection['categories']]
+        planned = [(row['domain'], row['item_id']) for row in plan['plan'] if row['action'] != 'restart_process']
+        self.assertCountEqual(compared, planned)
+        self.assertEqual(len(planned), 4)
+        self.assertFalse((self.home / 'restarts').exists())
+        result, events = self.execute(plan['prepared_plan_id'], selection=selection)
+        self.assertEqual(result.returncode, 2, events)
+        self.assertEqual((self.home / 'restarts').read_text().splitlines(), processes)
+        final = events[-1]['data']
+        self.assertEqual(final['code'], 'bootstrap_failed')
+        verification = final['verification']
+        self.assertEqual(verification['selected_count'], 4)
+        self.assertEqual(verification['verified_count'], 4)
+        details = verification['details']
+        self.assertEqual({row['domain'] for row in details['module_outcomes']
+                          if row['item_id'] == 'scope' and row['reason'] == 'module_failed'},
+                         set(selection['categories']))
+        self.assertEqual({(row['item_id'], row['predicate']) for row in details['verification_records']},
+                         {('com.apple.finder/ShowPathbar', 'stored_preference'),
+                          ('com.apple.dock/autohide', 'stored_preference'),
+                          ('com.apple.screencapture/location', 'stored_preference'), ('destination', 'directory')})
+
     def test_screenshot_desktop_preview_and_unqualified_target(self):
         blueprint = self.stage / 'blueprint.conf'
         blueprint.write_text(blueprint.read_text().replace('macos-screenshots="false"', 'macos-screenshots="true"'))

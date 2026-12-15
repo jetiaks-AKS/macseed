@@ -347,6 +347,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Rebuild counts macOS settings and the Screenshots folder separately. Process
+  restarts no longer inflate totals, and restart failures remain visible. Each
+  Preview task section can now expand and collapse independently.
+
 * Editing working files in a Git repository no longer interrupts Capture when
   the repository details needed for Rebuild stay the same. Failed and cancelled
   captures explain whether the environment was saved and when to inspect the file.

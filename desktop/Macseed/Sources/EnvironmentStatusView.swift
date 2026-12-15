@@ -40,7 +40,9 @@ struct EnvironmentStatusView: View {
             case .result:
                 referenceDetails
                 if let result = model.presentation {
-                    Text(result.headline).font(.title2.weight(.semibold))
+                    if EnvironmentComparisonView.showsHeadline(result) {
+                        Text(result.headline).font(.title2.weight(.semibold))
+                    }
                     EnvironmentComparisonView(result: result,
                         secureActions: model.showsSecureRecovery ? AnyView(EnvironmentSecureCheckStatus(
                             message: model.secureCoverageMessage ?? "SSH keys have not been checked.",
@@ -170,6 +172,11 @@ struct EnvironmentComparisonView: View {
     }
     static func summaryOutcomes(_ result: EnvironmentStatusPresentation) -> [ComparisonSummaryOutcome] {
         ComparisonSummaryOutcome.allCases.filter { $0 == .needsAttention ? result.needsAttention : ($0.count(result) ?? 0) > 0 }
+    }
+    static func showsHeadline(_ result: EnvironmentStatusPresentation) -> Bool {
+        let outcomes = summaryOutcomes(result)
+        if !result.needsAttention && outcomes.contains(.differences) { return false }
+        return outcomes != [.match] || result.counts["extra", default: 0] > 0
     }
     @Environment(\.workflowListViewport) private var pinnedList
     var body: some View {

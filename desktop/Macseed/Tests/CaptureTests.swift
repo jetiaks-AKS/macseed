@@ -3124,7 +3124,7 @@ import Vision
             let entry = plan.plan.first { $0.itemID.hasPrefix("shell-variable:") }!
             let unrelated: [String: CoreJSON] = ["domain": .string("shell-zsh"), "item_id": .string(entry.itemID),
                 "predicate": .string("script_file"), "conformity": .string("verified"), "support": .string("supported")]
-            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [entry], observations: [unrelated], operations: []))
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [entry], observations: [unrelated]))
             if render { try renderLifecycle(RestoreView(model: restore, runtime: runtime, categoryExpansion: .constant(true)), expected: "Variables & PATH") }
             restore.requestRebuild(); precondition(restore.state == .confirming)
             restore.cancelRebuildConfirmation(); precondition(restore.state == .preview)

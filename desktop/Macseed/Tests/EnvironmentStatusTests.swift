@@ -978,7 +978,9 @@ private struct StatusAnchorFrames: PreferenceKey {
         func show(_ name: String) throws {
             let result = model.presentation!
             try secureRender(VStack(alignment: .leading, spacing: 16) {
-                Text(result.headline).font(.title2.weight(.semibold))
+                if EnvironmentComparisonView.showsHeadline(result) {
+                    Text(result.headline).font(.title2.weight(.semibold))
+                }
                 EnvironmentComparisonView(result: result, secureActions: model.showsSecureRecovery ? AnyView(EnvironmentSecureCheckStatus(
                     message: model.secureCoverageMessage ?? "", available: model.canRetrySSHKeys,
                     customizable: model.canRetrySSHKeys, customize: model.customizeSSHKeys, check: model.checkSSHKeys)) : nil,
@@ -1252,8 +1254,120 @@ private struct StatusAnchorFrames: PreferenceKey {
         print("PASS: unified Check, one-use authentication, automatic all-key scope, scoped retry, truthful partial coverage, private decoding and light/dark production Views")
     }
 
+    static func installComparisonCore(_ core: URL) throws {
+        try FileManager.default.createDirectory(at: core.appendingPathComponent("modules/core/application-interface"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: core.appendingPathComponent("config"), withIntermediateDirectories: true)
+        for path in ["modules/core/application-interface/core.py", "config/toolkit.conf", "bootstrap.sh"] { try Data().write(to: core.appendingPathComponent(path)) }
+        try write("#!/bin/bash\nexec python3 -B fixture.py\n", core.appendingPathComponent("modules/core/application-interface/core.sh"))
+        try write("""
+        import json, sys, pathlib, signal, time, os
+        request = json.loads(sys.stdin.buffer.read())
+        assert request['operation'] in ('environment_compare', 'capabilities')
+        with open('requests.jsonl', 'a') as stream: stream.write(json.dumps(request) + '\\n')
+        mode = pathlib.Path('mode').read_text()
+        sequence = 0
+        def emit(kind, data=None):
+            global sequence
+            sequence += 1
+            event = dict(protocol_version=1, operation_id=request['operation_id'], sequence=sequence, type=kind)
+            if data is not None: event['data'] = data
+            print(json.dumps(event), flush=True)
+        def stop(signum, frame):
+            if mode in ('cancel_source_failure', 'cancel_cleanup_failure'):
+                emit('failed', dict(code='bundle_unavailable' if mode == 'cancel_source_failure' else 'comparison_unavailable', read_only=True))
+                sys.exit(2)
+            if mode == 'cancel_interrupt': os.kill(os.getpid(), signal.SIGKILL)
+            emit('cancelled', dict(read_only=True, publication_occurred=False, target_mutation_may_have_started=False))
+            sys.exit(130)
+        signal.signal(signal.SIGTERM, stop)
+        emit('started')
+        if request['operation'] == 'capabilities':
+            emit('result', dict(protocol_version=1, product_version='fixture', operations=['environment_compare'], features={'bundle_comparison': {'version': 1}}))
+            emit('completed'); sys.exit(0)
+        if mode in ('slow', 'slow_validation', 'slow_verification', 'cancel_source_failure', 'cancel_cleanup_failure', 'cancel_interrupt'):
+            emit('execution_event', dict(phase='bundle_validation' if mode == 'slow_validation' else 'verification', read_only=True))
+            while True: time.sleep(.05)
+        if mode == 'terminal_before_cancel':
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            emit('result', json.loads(pathlib.Path('response.json').read_text()))
+            emit('completed', dict(read_only=True))
+            time.sleep(.3); sys.exit(0)
+        if mode == 'interrupt': os.kill(os.getpid(), signal.SIGKILL)
+        if mode == 'protocol': print('not JSON', flush=True); sys.exit(0)
+        if mode == 'success' or mode == 'reference_invalid_after_result': emit('result', json.loads(pathlib.Path('response.json').read_text()))
+        if mode == 'success': emit('completed', dict(read_only=True)); sys.exit(0)
+        emit('failed', dict(code='reference_invalid' if mode == 'reference_invalid_after_result' else mode, read_only=True))
+        sys.exit(2)
+        """, core.appendingPathComponent("fixture.py"))
+    }
+
+    @MainActor static func matchingResultChecks() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-match-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let core = directory.appendingPathComponent("fake-core")
+        try installComparisonCore(core)
+        let bundle = directory.appendingPathComponent("Saved Environment.mbt")
+        try write("fixture", bundle)
+        try write("success", core.appendingPathComponent("mode"))
+        let location = CoreLocation(root: core, python: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                    home: directory, temporaryBase: directory, toolDirectories: [])
+        let runtime = CoreRuntime(operationLogs: nil)
+        runtime.start(CoreRequest(.capabilities), location: location)
+        await runtime.waitForCompletion()
+        let model = EnvironmentStatusModel(runtime: runtime, location: location)
+        model.selectBundle(bundle)
+        try data(payload([row(0, "matching")], verdict: "no_differences_detected")).write(to: core.appendingPathComponent("response.json"))
+        model.compare(); await model.waitForCompletion()
+        guard let result = model.presentation, model.state == .result else { preconditionFailure("Missing matching result") }
+        precondition(model.reference?.bundle == bundle && model.restoreReviewBundle == nil)
+        precondition(result.headline == "No differences detected" && result.summary == "1 matching")
+        precondition(result.categories[0].items[0].status == .matching)
+        precondition(!EnvironmentComparisonView.showsHeadline(result) && EnvironmentComparisonView.summaryOutcomes(result) == [.match])
+        for value in [payload([], verdict: "no_comparable_requirements"),
+                      payload([row(0, "unverified", reason: "observation_failed")], verdict: "incomplete"),
+                      payload([row(0, "missing"), row(1, "unverified", reason: "observation_failed")],
+                              verdict: "differences_detected", alsoIncomplete: true)] {
+            let other = try presentation(value)
+            precondition(EnvironmentComparisonView.showsHeadline(other) && !other.message.isEmpty)
+        }
+        for rows in [[row(0, "missing")], [row(0, "differing")], [row(0, "matching"), row(1, "missing"), row(2, "differing")]] {
+            let differences = try presentation(payload(rows, verdict: "differences_detected"))
+            precondition(differences.headline == "Differences Found" && !EnvironmentComparisonView.showsHeadline(differences))
+            precondition(EnvironmentComparisonView.summaryOutcomes(differences).contains(.differences))
+            precondition(ComparisonSummaryOutcome.differences.count(differences) == (rows.count == 1 ? 1 : 2))
+        }
+        _ = NSApplication.shared
+        let previous = NSApp.appearance
+        defer { NSApp.appearance = previous }
+        for dark in [false, true] {
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for width in [420, 580, 785, 985, 1200, 1385] {
+                let view = VStack(spacing: 0) {
+                    WorkflowContentViewport(pinned: true) {
+                        EnvironmentStatusView(model: model, runtime: runtime, showsActions: false)
+                            .modifier(WorkspaceContentGeometry())
+                    }
+                    Divider()
+                    EnvironmentStatusActions(model: model, runtime: runtime, reviewInRestore: {}).modifier(WorkspaceFooterPadding())
+                }.frame(width: CGFloat(width), height: 660).background(Color(nsColor: .windowBackgroundColor))
+                let host = NSHostingView(rootView: view)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 660), styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false; window.contentView = host
+                defer { window.close() }
+                host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let name = "Check-match-\(width)-\(dark ? "dark" : "light").png"
+                try bitmap.representation(using: .png, properties: [:])!.write(to: DesktopTestArtifacts.directory.appendingPathComponent(name))
+            }
+        }
+        print("PASS: matching and differences cards without redundant headings, incomplete and empty explanations, Light/Dark widths")
+    }
+
     @MainActor static func main() async throws {
         defer { DesktopTestArtifacts.finish() }
+        if CommandLine.arguments.contains("--matching-result-only") { try await matchingResultChecks(); return }
         if CommandLine.arguments.contains("--concise-messages-only") {
             try conciseMessageChecks()
             try await missingMessageChecks()
@@ -1440,7 +1554,7 @@ private struct StatusAnchorFrames: PreferenceKey {
 
         let clean = payload([row(0, "matching")], verdict: "no_differences_detected")
         let ready = try presentation(clean)
-        precondition(EnvironmentComparisonView.summaryOutcomes(ready) == [.match])
+        precondition(EnvironmentComparisonView.summaryOutcomes(ready) == [.match] && !EnvironmentComparisonView.showsHeadline(ready))
 
         precondition(ready.headline == "No differences detected" && !ready.needsAttention && ready.summary == "1 matching")
         precondition(ready.categories[0].items[0].status == .matching && !ready.categories[0].hasAttention)
@@ -1487,6 +1601,7 @@ private struct StatusAnchorFrames: PreferenceKey {
         precondition(observation.categories[0].items[0].action == "Couldn’t read the current state.")
         let empty = try presentation(payload([], verdict: "no_comparable_requirements"))
         precondition(empty.headline == "No comparable requirements" && empty.summary.isEmpty && !empty.needsAttention)
+        precondition(EnvironmentComparisonView.showsHeadline(empty) && EnvironmentComparisonView.showsHeadline(observation))
         print("PASS: Core verdicts/states, observation failure, mixed/unresolved and zero-count suppression")
 
         let unavailable: Object = ["domains": [["domain": "homebrew-casks", "status": "unavailable", "count": NSNull(),
@@ -1634,51 +1749,8 @@ private struct StatusAnchorFrames: PreferenceKey {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
         let core = directory.appendingPathComponent("fake-core")
-        try FileManager.default.createDirectory(at: core.appendingPathComponent("modules/core/application-interface"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: core.appendingPathComponent("config"), withIntermediateDirectories: true)
-        for path in ["modules/core/application-interface/core.py", "config/toolkit.conf", "bootstrap.sh"] { try Data().write(to: core.appendingPathComponent(path)) }
-        try write("#!/bin/bash\nexec python3 -B fixture.py\n", core.appendingPathComponent("modules/core/application-interface/core.sh"))
+        try installComparisonCore(core)
         let python = URL(fileURLWithPath: CommandLine.arguments[2])
-        try write("""
-        import json, sys, pathlib, signal, time, os
-        request = json.loads(sys.stdin.buffer.read())
-        assert request['operation'] in ('environment_compare', 'capabilities')
-        with open('requests.jsonl', 'a') as stream: stream.write(json.dumps(request) + '\\n')
-        mode = pathlib.Path('mode').read_text()
-        sequence = 0
-        def emit(kind, data=None):
-            global sequence
-            sequence += 1
-            event = dict(protocol_version=1, operation_id=request['operation_id'], sequence=sequence, type=kind)
-            if data is not None: event['data'] = data
-            print(json.dumps(event), flush=True)
-        def stop(signum, frame):
-            if mode in ('cancel_source_failure', 'cancel_cleanup_failure'):
-                emit('failed', dict(code='bundle_unavailable' if mode == 'cancel_source_failure' else 'comparison_unavailable', read_only=True))
-                sys.exit(2)
-            if mode == 'cancel_interrupt': os.kill(os.getpid(), signal.SIGKILL)
-            emit('cancelled', dict(read_only=True, publication_occurred=False, target_mutation_may_have_started=False))
-            sys.exit(130)
-        signal.signal(signal.SIGTERM, stop)
-        emit('started')
-        if request['operation'] == 'capabilities':
-            emit('result', dict(protocol_version=1, product_version='fixture', operations=['environment_compare'], features={'bundle_comparison': {'version': 1}}))
-            emit('completed'); sys.exit(0)
-        if mode in ('slow', 'slow_validation', 'slow_verification', 'cancel_source_failure', 'cancel_cleanup_failure', 'cancel_interrupt'):
-            emit('execution_event', dict(phase='bundle_validation' if mode == 'slow_validation' else 'verification', read_only=True))
-            while True: time.sleep(.05)
-        if mode == 'terminal_before_cancel':
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            emit('result', json.loads(pathlib.Path('response.json').read_text()))
-            emit('completed', dict(read_only=True))
-            time.sleep(.3); sys.exit(0)
-        if mode == 'interrupt': os.kill(os.getpid(), signal.SIGKILL)
-        if mode == 'protocol': print('not JSON', flush=True); sys.exit(0)
-        if mode == 'success' or mode == 'reference_invalid_after_result': emit('result', json.loads(pathlib.Path('response.json').read_text()))
-        if mode == 'success': emit('completed', dict(read_only=True)); sys.exit(0)
-        emit('failed', dict(code='reference_invalid' if mode == 'reference_invalid_after_result' else mode, read_only=True))
-        sys.exit(2)
-        """, core.appendingPathComponent("fixture.py"))
         try data(clean).write(to: core.appendingPathComponent("response.json"))
         try write("success", core.appendingPathComponent("mode"))
         let reference = directory.appendingPathComponent("generated")

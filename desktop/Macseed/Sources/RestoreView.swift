@@ -1220,7 +1220,7 @@ struct RestoreTrailingSample {
         var samples: [Self] = []
         func append(_ domain: TaskDomainPresentation) {
             samples.append(Self(title: RestoreResultDetails.title(domain), counts: RestoreFinalDomain.counts(domain)))
-            samples += domain.resultVisibleItems.flatMap { item in
+            samples += domain.items.flatMap { item in
                 RestoreResultDetails.labels(item).map { Self(title: $0, disclosure: false) }
             }
             (rebuildResult ? domain.rebuildResultChildren : domain.resultChildren).forEach(append)
@@ -1378,7 +1378,7 @@ struct RestoreFinalDomain: View {
         guard domain.resultCategoryIssue else { return nil }
         let message = domain.resultCategoryExplanation
         guard rebuildResult, message == "Some selected requirements in this category could not be resolved." else { return message }
-        let explainedScopes = Set(domain.resultVisibleItems.filter {
+        let explainedScopes = Set(domain.items.filter {
             $0.sourceItemID == "scope" && RestoreResultDetails.needsAttention($0)
         }.compactMap(\.sourceDomain))
         let problemScopes = domain.resultProblemDomains.isEmpty ? [domain.id] : domain.resultProblemDomains
@@ -1391,7 +1391,7 @@ struct RestoreFinalDomain: View {
         let shellResult = rebuildResult && DeveloperSelectionGroup.categoryGroup(for: domain.id) == .shell
         let shellRoot = shellResult && domain.id == "shell-zsh" ? DeveloperSelectionGroup.shell : nil
         let groupedIDs = Set(children.flatMap(\.items).map(\.id))
-        let directItems = children.isEmpty ? domain.resultVisibleItems : (shellResult ? domain.resultVisibleItems.filter { !groupedIDs.contains($0.id) } : [])
+        let directItems = children.isEmpty ? domain.items : (shellResult ? domain.items.filter { !groupedIDs.contains($0.id) } : [])
         let isExpanded = expansion?.wrappedValue ?? expanded
         let childScopes = Set(children.map(\.id)).union(children.flatMap(\.resultProblemDomains))
         let independentIssue = domain.resultCategoryIssue && (domain.resultProblemDomains.isEmpty
@@ -1784,7 +1784,7 @@ enum RestoreSettingsPresentation {
     }
     static func titles(_ plan: [CoreRestorePreparation.Row]) -> [String: String] {
         Dictionary(uniqueKeysWithValues: plan.enumerated().compactMap { index, row in
-            guard row.action != "restart_process", let title = WorkspaceSettingLabels.title(domain: row.domain, identity: row.itemID) else { return nil }
+            guard !row.isAuxiliaryRestart, let title = WorkspaceSettingLabels.title(domain: row.domain, identity: row.itemID) else { return nil }
             return ("restore-\(index)", title)
         })
     }

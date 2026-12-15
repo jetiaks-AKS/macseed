@@ -45,7 +45,6 @@ struct TaskItemPresentation: Identifiable {
     var captureRole: CaptureItemRole? = nil
     var resultLabels: [String] = []
     var resultTechnicalDetails: String? = nil
-    var auxiliaryCompletionUnreported = false
     var resultEvidenceAvailable: Bool? = nil
     var verificationEvidenceAvailable: Bool? = nil
     var resultVerificationComplete: Bool? = nil
@@ -105,15 +104,19 @@ struct TaskDomainPresentation: Identifiable {
         guard sharedObservationReason != nil else { return nil }
         return id.hasPrefix("homebrew-") ? "Couldn’t read Homebrew state." : "Couldn’t read the current state of this category."
     }
+    private var executionNeedsAttention: Bool {
+        (resultCategoryIssue && CaptureHierarchy.group(for: id) == .macOSSettings)
+            || confirmedFinalState == .attention || RestoreOperationSummary(domains: [self]).attention > 0
+    }
     var executionStatusTitle: String {
         if let activityTitle { return activityTitle }
-        if activityState == .working && (RestoreOperationSummary(domains: [self]).attention > 0 || confirmedFinalState == .attention) { return "Working · Needs Attention" }
+        if activityState == .working && executionNeedsAttention { return "Working · Needs Attention" }
         return executionStatus.rawValue
     }
     var executionStatus: TaskRowState {
         if confirmedFinalState == .notRun { return .notRun }
         if activityState == .working { return .working }
-        if RestoreOperationSummary(domains: [self]).attention > 0 || confirmedFinalState == .attention { return .attention }
+        if executionNeedsAttention { return .attention }
         if let confirmedFinalState, [.completed, .matching].contains(confirmedFinalState) { return confirmedFinalState }
         if state == .working { return .working }
         if let confirmedFinalState { return confirmedFinalState }
@@ -215,6 +218,7 @@ struct RestoreTaskPresentation {
         let operations = events.filter { $0.type == "operation_record" }.compactMap(\.data) + records("operation_records")
         let verification = events.filter { $0.type == "verification_record" }.compactMap(\.data) + records("verification_records")
         let lifecycle = events.filter { $0.type == "execution_event" }.compactMap(\.data) + records("module_outcomes")
+        let restarts = plan.plan.filter(\.isAuxiliaryRestart)
         // Core executes sequentially. A new activity replaces the previous one;
         // finishing an operation clears activity without claiming conformity.
         var currentActivity: (domain: String, itemID: String)?
@@ -360,9 +364,9 @@ struct RestoreTaskPresentation {
                 if conformities.contains("unresolved") { labels.append("Unresolved") }
                 if conformities.contains("unverified") { labels.append("Unverified") }
                 let confirmed = entry.map {
-                    Self.hasVerifiedRequirements(entries: [$0], observations: Array(predicates.values), operations: operations)
+                    Self.hasVerifiedRequirements(entries: [$0], observations: Array(predicates.values))
                 } ?? false
-                if entry?.action != "restart_process" && confirmed { labels.append("Verified") }
+                if confirmed { labels.append("Verified") }
                 if labels.isEmpty { labels = ["Unverified"] }
                 let technical = ([operation, activity?.data].compactMap { $0 } + Array(predicates.values))
                     .map { row in ["domain", "item_id", "action", "state", "outcome", "predicate", "conformity", "reason", "record_id"].compactMap { key in row[key]?.string.map { key + ": " + $0 } }.joined(separator: " · ") }
@@ -383,8 +387,6 @@ struct RestoreTaskPresentation {
                     technicalName: operationProgress ? entry.flatMap { $0.itemID.hasPrefix("opaque:") ? nil : "\($0.domain) / \($0.itemID)" } : nil,
                     executionAction: operationProgress ? entry?.action.replacingOccurrences(of: "_", with: " ").capitalized : nil,
                     resultLabels: labels, resultTechnicalDetails: technical.isEmpty ? nil : technical,
-                    auxiliaryCompletionUnreported: entry?.domain.hasPrefix("macos-") == true && entry?.action == "restart_process"
-                        && operation == nil && !completedActivity && activity == nil,
                     resultEvidenceAvailable: operation != nil || activity != nil || observed != nil,
                     verificationEvidenceAvailable: observed != nil,
                     resultVerificationComplete: result == nil ? nil : confirmed,
@@ -472,6 +474,15 @@ struct RestoreTaskPresentation {
                     .filter { domainScope.contains($0["domain"]?.string ?? "") }
                 let diagnostics = events.filter { $0.type == "diagnostic_record" }.compactMap(\.data) + records("diagnostics")
                 for scope in domainScope {
+                    // Attribute a restart only with action-specific evidence. A failed
+                    // module alone cannot tell us which step failed.
+                    let restartProblem = Self.restartProblem(in: scope, restarts: restarts, operations: operations, lifecycle: lifecycle)
+                    func explainsRestart(_ record: [String: CoreJSON]) -> Bool {
+                        guard let restartProblem else { return false }
+                        return record["item_id"]?.string == restartProblem.itemID
+                            && record["action"]?.string == CoreRestorePreparation.Row.restartAction
+                            && ["failure", "warning"].contains(record["outcome"]?.string ?? "")
+                    }
                     let scopedRecords = (operations + verification + coverage).filter { $0["domain"]?.string == scope }
                     let recordIDs = Set(scopedRecords.compactMap { $0["record_id"]?.string })
                     let scopeItems = items.filter { $0.sourceDomain == scope }
@@ -481,6 +492,7 @@ struct RestoreTaskPresentation {
                     })
                     let unexplainedOperation = operations.contains { record in
                         record["domain"]?.string == scope && ["failure", "warning"].contains(record["outcome"]?.string ?? "")
+                            && !explainsRestart(record)
                             && !entries.contains { $0.domain == scope && $0.itemID == record["item_id"]?.string && $0.action == record["action"]?.string }
                     }
                     let unresolvedCoverage = coverage.contains { $0["domain"]?.string == scope && $0["disposition"]?.string == "unresolved" }
@@ -489,6 +501,7 @@ struct RestoreTaskPresentation {
                               let owner = diagnostic["record_id"]?.string, recordIDs.contains(owner) else { return false }
                         let linked = scopedRecords.first { $0["record_id"]?.string == owner }
                         let code = diagnostic["code"]?.string ?? ""
+                        if code == "operation_failed", let linked, explainsRestart(linked) { return false }
                         let explainedCode = ["operation_failed", "confirmed_mismatch", "observation_failed", "unsupported_predicate", "prerequisite_unmet"].contains(code)
                         return !explainedCode || !explainedItemIDs.contains(linked?["item_id"]?.string ?? "")
                     }
@@ -497,14 +510,16 @@ struct RestoreTaskPresentation {
                         guard record["domain"]?.string == scope,
                               record["item_id"]?.string == "scope", ["failed", "blocked", "conflict", "warning"].contains(record["state"]?.string ?? "") else { return false }
                         return !Self.scopeProblemExplained(reason: record["reason"]?.string,
-                            hasItemProblems: !explainedItemIDs.isEmpty && (result == nil || evidence?["status"]?.string == "complete") && scopeItems.filter { !$0.auxiliaryCompletionUnreported }.allSatisfy { $0.resultGroup != nil }, independentProblem: unresolvedCoverage || unexplainedOperation || independentDiagnostic)
+                            hasItemProblems: !explainedItemIDs.isEmpty && (result == nil || evidence?["status"]?.string == "complete") && scopeItems.allSatisfy { $0.resultGroup != nil }, independentProblem: unresolvedCoverage || unexplainedOperation || independentDiagnostic)
                     }
-                    let hasProblem = unresolvedCoverage || unexplainedOperation || independentDiagnostic || unexplainedScope
+                    let hasProblem = unresolvedCoverage || unexplainedOperation || independentDiagnostic || unexplainedScope || restartProblem != nil
                     if hasProblem {
                         domain.resultProblemDomains.insert(scope)
-                        let message: String
-                        if unresolvedCoverage { message = "Some selected requirements in this category could not be resolved." }
+                        var messages = [String]()
+                        if let restartProblem { messages.append(restartProblem.message) }
+                        if unresolvedCoverage { messages.append("Some selected requirements in this category could not be resolved.") }
                         else if independentDiagnostic {
+                            let message: String
                             switch independentDiagnostics.first?["code"]?.string {
                             case "observation_failed": message = "This category's current state could not be inspected reliably."
                             case "input_invalid", "input_changed": message = "The selected input for this category could not be validated."
@@ -512,10 +527,13 @@ struct RestoreTaskPresentation {
                             case "unsupported_predicate": message = "Some requirements in this category cannot be verified."
                             default: message = "An additional problem needs review in this category."
                             }
+                            messages.append(message)
+                        } else if unexplainedOperation || restartProblem == nil {
+                            messages.append(unexplainedOperation
+                                ? "Category-level work needs attention; the exact item was not reported."
+                                : "The category operation did not complete; the exact failed step was not reported.")
                         }
-                        else if unexplainedOperation { message = "Category-level work needs attention; the exact item was not reported." }
-                        else { message = "The category operation did not complete; the exact failed step was not reported." }
-                        domain.resultProblemMessages[scope] = message
+                        domain.resultProblemMessages[scope] = messages.joined(separator: " ")
                     }
                 }
                 domain.resultCategoryIssue = !domain.resultProblemDomains.isEmpty
@@ -527,7 +545,7 @@ struct RestoreTaskPresentation {
                     && result?.outcome != .interrupted
                 let problem = latest.values.contains { $0["conformity"]?.string != "verified" }
                     || coverage.contains { $0["disposition"]?.string == "unresolved" }
-                let allVerified = entries.count == displayItems.count && Self.hasVerifiedRequirements(entries: entries, observations: Array(latest.values), operations: operations)
+                let allVerified = entries.count == displayItems.count && Self.hasVerifiedRequirements(entries: entries, observations: Array(latest.values))
                 let untouchedStalePlan = result?.outcome == .failedBeforeMutation
                     && result?.structuredEvidence?["code"]?.string == "stale_plan"
                     && result?.structuredEvidence?["execution_status"]?.string == "failed_before_mutation"
@@ -619,17 +637,31 @@ struct RestoreTaskPresentation {
     static func scopeProblemExplained(reason: String?, hasItemProblems: Bool, independentProblem: Bool) -> Bool {
         hasItemProblems && !independentProblem && ["module_failed", "module_warning"].contains(reason ?? "")
     }
-    static func hasVerifiedRequirements(entries: [CoreRestorePreparation.Row], observations: [[String: CoreJSON]], operations: [[String: CoreJSON]]) -> Bool {
-        !entries.isEmpty && entries.allSatisfy { entry in
-            if entry.action == "restart_process" && entry.domain.hasPrefix("macos-") {
-                // Restart is an execution step, not a selected final-state predicate.
-                // Core verifies the stored preferences and emits no restart receipt.
-                let preferences = entries.filter { $0.domain == entry.domain && $0.action != "restart_process" }
-                return !preferences.isEmpty && hasVerifiedRequirements(entries: preferences, observations: observations, operations: operations)
+    private static func restartProblem(in scope: String, restarts: [CoreRestorePreparation.Row],
+                                       operations: [[String: CoreJSON]], lifecycle: [[String: CoreJSON]]) -> (itemID: String, message: String)? {
+        for restart in restarts where restart.domain == scope {
+            func matches(_ record: [String: CoreJSON]) -> Bool {
+                record["domain"]?.string == scope && record["item_id"]?.string == restart.itemID
+                    && record["action"]?.string == restart.action
             }
-            if entry.action == "restart_process" {
-                return operations.contains { $0["domain"]?.string == entry.domain && $0["item_id"]?.string == entry.itemID && $0["action"]?.string == entry.action && $0["outcome"]?.string == "success" }
+            let receipts = operations.filter(matches)
+            let outcomes = receipts.compactMap { $0["outcome"]?.string }
+            let states = lifecycle.filter(matches).compactMap { $0["state"]?.string }
+            let name = restart.itemID.hasPrefix("opaque:") ? "the affected process" : restart.itemID
+            if outcomes.contains("failure") || states.contains("failed") { return (restart.itemID, "Failed to restart \(name).") }
+            let skipped = receipts.contains {
+                $0["outcome"]?.string == "skipped" && !["not_applicable", "not_selected", "no_requirement", "intentionally_skipped",
+                    "already_satisfied", "cancelled"].contains($0["reason"]?.string ?? "")
             }
+            if skipped || outcomes.contains("warning") || states.contains(where: { ["blocked", "conflict", "warning", "interrupted"].contains($0) }) {
+                return (restart.itemID, "Restarting \(name) needs attention.")
+            }
+        }
+        return nil
+    }
+    static func hasVerifiedRequirements(entries: [CoreRestorePreparation.Row], observations: [[String: CoreJSON]]) -> Bool {
+        let requirements = entries.filter { !$0.isAuxiliaryRestart }
+        return !requirements.isEmpty && requirements.allSatisfy { entry in
             let observed = observations.filter { $0["domain"]?.string == entry.domain && $0["item_id"]?.string == entry.itemID }
             if entry.domain == "shell-zsh", let predicate = CoreCaptureInventoryRow.Item.environmentPredicate(entry.itemID) {
                 return observed.count == 1 && observed[0]["predicate"]?.string == predicate && observed[0]["support"]?.string == "supported"
@@ -654,7 +686,6 @@ struct RestoreTaskPresentation {
     }
     private static func operationTitle(_ fallback: String, entry: CoreRestorePreparation.Row?) -> String {
         guard let entry, entry.domain.hasPrefix("macos-") else { return fallback }
-        if entry.action == "restart_process" { return "Restart " + entry.itemID }
         let parts = entry.itemID.split(separator: "/")
         guard let key = parts.last, parts.count == 2 else { return fallback }
         let labels = ["tilesize": "Icon Size", "location": "Save Location", "autohide": "Automatically Hide", "show-recents": "Recent Applications", "magnification": "Magnification", "largesize": "Magnified Icon Size", "mineffect": "Minimize Effect"]
@@ -677,7 +708,7 @@ struct RestoreTaskPresentation {
     }
 }
 
-// Counts operations, never Verification requirements or inferred category completion.
+// Count operation states for displayed requirements, independently of Verification.
 struct RestoreOperationSummary {
     let completed: Int
     let working: Int
@@ -835,7 +866,7 @@ extension TaskItemPresentation {
             if resultEvidenceAvailable == true { return "Needs Attention" }
         }
         if previewProblem != nil && labels.isDisjoint(with: ["Applied", "Already Matches", "Verified"]) { return "Needs Attention" }
-        if resultNotRun || auxiliaryCompletionUnreported { return nil }
+        if resultNotRun { return nil }
         if labels.contains("Skipped") {
             return ["not_applicable", "not_selected", "no_requirement", "intentionally_skipped"].contains(item.reason ?? "") ? "Skipped" : "Needs Attention"
         }
@@ -854,7 +885,6 @@ extension TaskItemPresentation {
             return "Needs Attention"
         }
         if resultNotRun { return "Not Run" }
-        if auxiliaryCompletionUnreported { return "Completion Not Reported" }
         if resultGroup == "Skipped" { return "Skipped" }
         if resultGroup == "Success" {
             if resultLabels.contains("Applied") { return resultLabels.contains("Verified") ? "Verified" : "Applied, not verified" }
@@ -931,7 +961,7 @@ enum RestoreResultDetails {
     static func wasPlanned(_ item: TaskItemPresentation) -> Bool {
         // RestorePreviewPresentation maps the authoritative planned disposition
         // to ready; this is the original Preview status, not execution state.
-        item.item.status == .ready && !item.auxiliaryCompletionUnreported
+        item.item.status == .ready
     }
     static func hasChange(_ item: TaskItemPresentation) -> Bool {
         item.assistedAppStore == nil && !item.resultNotRun && item.resultEvidenceAvailable != false
@@ -953,10 +983,7 @@ enum RestoreResultDetails {
         // Positive final conformity is sufficient to resolve the requirement,
         // but does not provide a mutation receipt.
         if verified(item) && !item.resultNotRun { return false }
-        if item.auxiliaryCompletionUnreported || item.resultGroup == "Skipped" || unchanged(item) { return false }
-        // A reported restart has no independent Verification predicate. Retain
-        // that limitation without inventing a failed check or an Apply receipt.
-        if hasChange(item) { return !verified(item) && item.executionAction != "Restart Process" }
+        if item.resultGroup == "Skipped" || unchanged(item) { return false }
         return true
     }
     static func isVisible(_ item: TaskItemPresentation) -> Bool {
@@ -1087,10 +1114,7 @@ struct RestoreResultSummary {
             guard count > 0 else { return nil }
             return Card(id: group, count: count, explanation: reasons.keys.sorted().map { "\(reasons[$0]!) \($0)" }.joined(separator: " · "))
         }
-        // Unreported auxiliary restarts are intentionally hidden, not unknown requirements.
-        uncounted = rows.values.filter {
-            !$0.auxiliaryCompletionUnreported && (notRun.contains($0.id) || $0.resultGroup == nil)
-        }.count
+        uncounted = rows.values.filter { notRun.contains($0.id) || $0.resultGroup == nil }.count
     }
 
     // Consolidate existing row/category/findings projections; Core outcomes stay authoritative.
@@ -1210,7 +1234,7 @@ struct RestoreResultSummary {
             && (!automatic.isEmpty || appStore?.items.isEmpty == false)
             && RestoreResultDetails.domains(automatic).isEmpty
             && automatic.flatMap(\.items).allSatisfy {
-                RestoreResultDetails.unchanged($0) || $0.auxiliaryCompletionUnreported || $0.resultGroup == "Skipped"
+                RestoreResultDetails.unchanged($0) || $0.resultGroup == "Skipped"
             }
     }
 }
@@ -1219,10 +1243,9 @@ extension TaskDomainPresentation {
     var resultTitle: String {
         if resultCategoryIssue || items.contains(where: { $0.resultGroup == "Needs Attention" }) { return "Needs Attention" }
         if confirmedFinalState == .notRun || (!items.isEmpty && items.allSatisfy(\.resultNotRun)) { return "Not Run" }
-        let requirements = items.filter { !$0.auxiliaryCompletionUnreported }
-        if requirements.contains(where: { $0.resultGroup == "Success" }) && requirements.contains(where: { $0.resultGroup == nil && !$0.resultNotRun }) { return "Partial" }
-        guard !requirements.isEmpty, requirements.allSatisfy({ $0.resultGroup == "Success" || $0.resultGroup == "Skipped" }) else { return "Outcome Unknown" }
-        if requirements.allSatisfy({ ($0.resultLabels.contains("Already Matches") || $0.item.status == .matching) && !$0.resultLabels.contains("Applied") }) { return "Already Matches" }
+        if items.contains(where: { $0.resultGroup == "Success" }) && items.contains(where: { $0.resultGroup == nil && !$0.resultNotRun }) { return "Partial" }
+        guard !items.isEmpty, items.allSatisfy({ $0.resultGroup == "Success" || $0.resultGroup == "Skipped" }) else { return "Outcome Unknown" }
+        if items.allSatisfy({ ($0.resultLabels.contains("Already Matches") || $0.item.status == .matching) && !$0.resultLabels.contains("Applied") }) { return "Already Matches" }
         return "Completed"
     }
     // Result disclosures partition the existing rows. Domain diagnostics stay with Shell.
@@ -1232,15 +1255,14 @@ extension TaskDomainPresentation {
         }
         switch id {
         case "shell-zsh", ShellCommandPresentation.commandsID:
-            let visible = resultVisibleItems
-            let aliases = visible.filter { ShellDefinitionPresentation.kind($0.sourceItemID ?? "") != nil }
-            let scripts = visible.filter { $0.sourceItemID?.hasPrefix("shell-script:") == true }
+            let aliases = items.filter { ShellDefinitionPresentation.kind($0.sourceItemID ?? "") != nil }
+            let scripts = items.filter { $0.sourceItemID?.hasPrefix("shell-script:") == true }
             if id == ShellCommandPresentation.commandsID {
                 return [child(ShellCommandPresentation.aliasesID, "Aliases & Functions", "terminal", aliases),
                         child(ShellCommandPresentation.scriptsID, "Scripts", "applescript", scripts)].compactMap { $0 }
             }
-            let declarations = visible.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.sourceItemID ?? "") }
-            let settings = visible.filter { item in
+            let declarations = items.filter { CoreCaptureInventoryRow.Item.isEnvironmentID($0.sourceItemID ?? "") }
+            let settings = items.filter { item in
                 guard let identity = item.sourceItemID else { return false }
                 return CoreCaptureInventoryRow.Item.isSettingID(identity)
                     || (title == DeveloperSelectionGroup.settingsTitle && (identity == ".zshrc" || identity.hasPrefix("opaque:")))
@@ -1253,10 +1275,10 @@ extension TaskDomainPresentation {
                     child(DeveloperSelectionGroup.integrationsID, DeveloperSelectionGroup.integrationsTitle, "terminal", integrations)].compactMap { $0 }
         case DeveloperSelectionGroup.integrationsID:
             return ShellIntegration.allCases.compactMap { provider in
-                child(provider.id, provider.rawValue, "terminal", resultVisibleItems.filter { ShellIntegration.provider($0.sourceItemID ?? "") == provider })
+                child(provider.id, provider.rawValue, "terminal", items.filter { ShellIntegration.provider($0.sourceItemID ?? "") == provider })
             }
         case DeveloperSelectionGroup.settingsID:
-            return ShellSettingGroup.sections(resultVisibleItems, by: \.item.shellSettingGroup).map { group, members in
+            return ShellSettingGroup.sections(items, by: \.item.shellSettingGroup).map { group, members in
                 TaskDomainPresentation(id: group.disclosureID, title: group.title, symbol: "list.bullet",
                     items: members.sorted { $0.item.title < $1.item.title })
             }
@@ -1279,9 +1301,6 @@ extension TaskDomainPresentation {
 }
 
 extension TaskDomainPresentation {
-    var resultVisibleItems: [TaskItemPresentation] {
-        items.filter { !$0.auxiliaryCompletionUnreported || resultCategoryIssue || $0.resultGroup == "Needs Attention" }
-    }
     var resultCategoryExplanation: String {
         if let resultCategoryMessage { return resultCategoryMessage }
         return id.hasPrefix("macos-") || id == "macOS Settings"

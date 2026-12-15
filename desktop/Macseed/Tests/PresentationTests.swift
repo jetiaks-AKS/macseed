@@ -2966,16 +2966,12 @@ private struct CaptureRefinementHost: View {
         }
         precondition(rejectedRequest.notice(operationID: "current", outcome: .stoppedAfterMutation, response: .accepted) == "Stopped by User")
         precondition(rejectedRequest.notice(operationID: "another", outcome: .stoppedAfterMutation, response: .accepted) == nil)
-        var restart = item("restart", ["Unverified"], state: .unverified, known: false)
-        restart.auxiliaryCompletionUnreported = true
-        var finder = TaskDomainPresentation(id: "macos-finder", title: "Finder", symbol: "finder", items: [applied, restart])
-        precondition(finder.resultVisibleItems.map(\.id) == [applied.id])
-        precondition(finder.items.count == 2 && restart.resultGroup == nil)
-        let completedWithRestart = RestoreResultSummary(domains: [finder])
-        precondition(completedWithRestart.uncounted == 0 && completedWithRestart.cards.map(\.count) == [1])
+        var finder = TaskDomainPresentation(id: "macos-finder", title: "Finder", symbol: "finder", items: [applied])
+        let finderSummary = RestoreResultSummary(domains: [finder])
+        precondition(finderSummary.uncounted == 0 && finderSummary.cards.map(\.count) == [1])
         let unsupportedOnly = TaskDomainPresentation(id: "unsupported", title: "", symbol: "", items: [fixtures[6].0])
         precondition(RestoreResultSummary(domains: [unsupportedOnly]).uncounted == 0)
-        let withUnknown = TaskDomainPresentation(id: "unknown", title: "", symbol: "", items: [applied, item("unknown-requirement", ["Unverified"], state: .unverified, known: false), untouched, restart])
+        let withUnknown = TaskDomainPresentation(id: "unknown", title: "", symbol: "", items: [applied, item("unknown-requirement", ["Unverified"], state: .unverified, known: false), untouched])
         precondition(RestoreResultSummary(domains: [withUnknown]).uncounted == 2)
         precondition(RestoreResultSummary(domains: [withUnknown]).cards.map(\.id) == ["Success"])
         let skippedOnly = TaskDomainPresentation(id: "skipped", title: "", symbol: "", items: [fixtures[7].0])
@@ -2986,11 +2982,9 @@ private struct CaptureRefinementHost: View {
         precondition(fixtures[0].0.resultTitle == "Verified" && fixtures[0].0.resultBreakdown == "verified")
 
         finder.resultCategoryIssue = true
-        precondition(finder.resultTitle == "Needs Attention" && finder.resultVisibleItems.count == 2)
+        precondition(finder.resultTitle == "Needs Attention" && finder.items.map(\.id) == [applied.id])
         precondition(finder.resultCategoryExplanation.contains("exact failed step"))
-        var failedRestart = restart
-        failedRestart.resultLabels = ["Failed"]; failedRestart.auxiliaryCompletionUnreported = false
-        precondition(TaskDomainPresentation(id: "macos-dock", title: "Dock", symbol: "dock", items: [failedRestart]).resultVisibleItems.count == 1)
+        precondition(RestoreResultSummary(domains: [finder]).cards.map(\.count) == [1])
         precondition(RestoreTaskPresentation.scopeProblemExplained(reason: "module_failed", hasItemProblems: true, independentProblem: false))
         precondition(!RestoreTaskPresentation.scopeProblemExplained(reason: "module_failed", hasItemProblems: true, independentProblem: true))
         precondition(!RestoreTaskPresentation.scopeProblemExplained(reason: "module_failed", hasItemProblems: false, independentProblem: false))
@@ -5017,7 +5011,10 @@ private struct CaptureRefinementHost: View {
             precondition(RestorePreviewMetrics.badges(row).map { "\($0.0):\($0.1)" } == RestorePreviewMetrics.badges(original).map { "\($0.0):\($0.1)" })
         }
         let allItems = domains.flatMap(\.items)
-        precondition(allItems.count == specification.filter { $0.0 != "app-store" }.count)
+        let automaticIDs = specification.indices.filter { specification[$0].0 != "app-store" && specification[$0].2 != "restart_process" }
+        precondition(allItems.count == automaticIDs.count && Set(allItems.map(\.id)) == Set(automaticIDs.map { "restore-\($0)" }))
+        precondition(plan.plan[6].action == "restart_process" && titles["restore-6"] == nil)
+        precondition(children[1].items.map(\.id) == ["restore-5"] && RestorePreviewMetrics.badges(children[1]).map(\.1) == [1])
         for section in sections {
             let summary = RestorePreviewHierarchy.summary(section.group, rows: section.rows)
             precondition(summary.items.map(\.id) == section.rows.flatMap(\.items).map(\.id))
@@ -5026,7 +5023,7 @@ private struct CaptureRefinementHost: View {
         let groupCounts = sections.map { RestorePreviewMetrics.counts([RestorePreviewHierarchy.summary($0.group, rows: $0.rows)]) }
         let total = RestorePreviewMetrics.counts(domains)
         precondition(groupCounts.map(\.matching) == [2, 1, 0, 2])
-        precondition(groupCounts.map(\.changes) == [2, 2, 2, 2])
+        precondition(groupCounts.map(\.changes) == [2, 1, 2, 2])
         precondition(groupCounts.map(\.attention) == [0, 0, 0, 3])
         precondition(groupCounts.reduce(0) { $0 + $1.matching } == total.matching
             && groupCounts.reduce(0) { $0 + $1.changes } == total.changes
@@ -5042,6 +5039,27 @@ private struct CaptureRefinementHost: View {
         let unknown = TaskDomainPresentation(id: "future-domain", title: "Future domain", symbol: "questionmark", items: [unknownItem], previewOnly: true)
         precondition(RestorePreviewHierarchy.sections([unknown]).first?.group == .otherFindings)
         precondition(RestorePreviewHierarchy.sections([unknown]).flatMap(\.rows).flatMap(\.items).first?.item == unknownItem.item)
+        let visible = domains.filter(RestorePreviewVisibility.includes)
+        let settings = children.filter(RestorePreviewVisibility.includes)
+        let ordinaryIDs = RestorePreviewHierarchy.disclosureIDs(visible, settings: settings, scope: .ordinary)
+        let advancedIDs = RestorePreviewHierarchy.disclosureIDs(visible, settings: settings, scope: .advanced)
+        precondition(ordinaryIDs.isDisjoint(with: advancedIDs))
+        precondition(ordinaryIDs.union(advancedIDs) == RestorePreviewHierarchy.disclosureIDs(visible, settings: settings))
+        precondition(ordinaryIDs.isSuperset(of: ["macos-settings", "macos-dock", CaptureHierarchy.Group.vscode.id,
+            CaptureHierarchy.sectionID(.vscode), "vscode-extensions", "vscode-settings"]))
+        precondition(!ordinaryIDs.contains("macos-finder") && !ordinaryIDs.contains("macOS Settings"))
+        precondition(advancedIDs.isSuperset(of: [DeveloperSelectionGroup.git.id, "git-repositories",
+            DeveloperSelectionGroup.workspace.id, "vscode-workspaces", DeveloperSelectionGroup.ssh.id, "ssh-configuration"]))
+        precondition(!advancedIDs.contains("git-configuration") && !advancedIDs.contains("shell-zsh"))
+        let scriptID = "shell-script:" + String(repeating: "a", count: 64)
+        let script = TaskItemPresentation(id: scriptID, item: DisplayItem(id: scriptID, title: "fixture.sh", status: .ready, action: ""),
+            state: .planned, sourceDomain: "shell-zsh", sourceItemID: scriptID)
+        let shell = TaskDomainPresentation(id: "shell-zsh", title: "Shell", symbol: "terminal", items: [script], previewOnly: true)
+        let nested = RestorePreviewHierarchy.disclosureIDs(visible + [shell, unknown], settings: settings, scope: .advanced)
+        precondition(nested == advancedIDs.union([DeveloperSelectionGroup.shell.id, ShellCommandPresentation.commandsID, ShellCommandPresentation.scriptsID]))
+        let partial: Set<String> = [DeveloperSelectionGroup.shell.id, "future-domain", "macos-settings"]
+        let opened = CaptureHierarchy.toggled(partial, ids: nested)
+        precondition(opened == nested.union(partial) && CaptureHierarchy.toggled(opened, ids: nested) == ["future-domain", "macos-settings"])
         let expandedIDs = RestorePreviewHierarchy.disclosureIDs(domains, settings: children)
         precondition(Set(children.map(\.id)).isSubset(of: expandedIDs))
         precondition(expandedIDs.contains(WorkspacePresentationTaxonomy.Group.vscode.id))
@@ -5049,7 +5067,7 @@ private struct CaptureRefinementHost: View {
         precondition(WorkflowExpansion.toggled(expandedIDs, available: expandedIDs).isEmpty)
         let prerequisites = RestorePrerequisiteSummaryPresentation(conditions: plan.readiness.conditions, ready: false)
         precondition(prerequisites.manualConditions.map(\.code) == ["vscode_cli_required", "ssh_configuration_not_ready"])
-        print("PASS: Preview grouping preserves exact effective plan rows, actions, statuses, counts, macOS details and manual App Store scope; sparse/developer-only/unknown plans retain evidence")
+        print("PASS: Preview grouping preserves requirement IDs, actions, statuses, counts, macOS details and manual App Store scope; sparse/developer-only/unknown plans retain evidence")
 
         var actionCalls = 0
         func flush(_ host: NSView) {
@@ -5058,18 +5076,24 @@ private struct CaptureRefinementHost: View {
         }
         func scrolls(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls) }
         func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        func elements(_ value: AnyObject, depth: Int = 0) -> [AnyObject] {
+            guard depth < 40 else { return [] }
+            return [value] + (value.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
+        }
         for width: CGFloat in [785, 985] {
-            let state = PreviewExpansionState()
             let height: CGFloat = width == 985 ? 1200 : 950
             var footerFrame = CGRect.zero
-            let content = PreviewExpansionHost(state: state) { binding in AnyView(VStack(spacing: 0) {
+            let content = VStack(spacing: 0) {
                 WorkflowContentViewport(pinned: true) {
                     VStack(alignment: .leading, spacing: 20) {
                         WorkspaceHeader(title: ProductTask.restore.title, subtitle: ProductTask.restore.subtitle, symbol: ProductTask.restore.symbol)
                         HStack { Label("sample.mbt", systemImage: "shippingbox").font(.headline); Spacer(); Button("Change…") { actionCalls += 1 } }
                         RestorePreviewContent(title: "Needs Attention", state: .attention, domains: domains, alreadyMatches: false,
                             prerequisites: prerequisites, areas: catalog.inventory, settingsCategories: children, itemTitles: titles,
-                            categoryExpansion: Binding(get: { !binding.wrappedValue.isEmpty }, set: { binding.wrappedValue = $0 ? expandedIDs : [] }),
                             appStore: tasks.appStore, reviewAppStore: { actionCalls += 1 }, showsActions: false)
                     }.padding(28)
                 }
@@ -5078,7 +5102,7 @@ private struct CaptureRefinementHost: View {
                     .modifier(WorkspaceFooterPadding())
                     .background(GeometryReader { proxy in Color.clear.preference(key: WorkflowAnchorFrames.self, value: ["footer": proxy.frame(in: .named("preview-grouping"))]) })
             }.frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor))
-                .coordinateSpace(name: "preview-grouping").onPreferenceChange(WorkflowAnchorFrames.self) { footerFrame = $0["footer"] ?? .zero }) }
+                .coordinateSpace(name: "preview-grouping").onPreferenceChange(WorkflowAnchorFrames.self) { footerFrame = $0["footer"] ?? .zero }
             let host = NSHostingView(rootView: content)
             let window = fixtureWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil); flush(host)
@@ -5097,18 +5121,32 @@ private struct CaptureRefinementHost: View {
             }
             snapshot("collapsed")
             snapshot("collapsed-automatic", fraction: 1)
-            // Same state transition as the existing Expand All button, followed
-            // by native layout/display (as in previewExpansionPerformanceChecks).
-            state.ids = WorkflowExpansion.toggled(state.ids, available: expandedIDs)
-            flush(host)
-            precondition(state.ids == expandedIDs && scroll.documentView!.frame.height > collapsedHeight + 500,
-                "Expanded IDs: \(state.ids); document: \(scroll.documentView!.frame.height), collapsed: \(collapsedHeight)")
+            let automatic = " Automatic Rebuild Tasks", experienced = " For Experienced Users"
+            func button(_ title: String) -> AnyObject? {
+                elements(host).first { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == title }
+            }
+            func press(_ title: String) {
+                precondition(button(title)?.accessibilityPerformPress?() == true, title)
+                flush(host)
+                precondition(footerFrame == fixedFooter)
+            }
+            precondition(button("Expand All" + automatic) != nil && button("Expand All" + experienced) != nil)
+            press("Expand All" + experienced)
+            let advancedHeight = scroll.documentView!.frame.height
+            precondition(advancedHeight > collapsedHeight && button("Expand All" + automatic) != nil)
+            press("Expand All" + automatic)
+            precondition(button("Collapse All" + experienced) != nil && button("Collapse All" + automatic) != nil)
+            precondition(scroll.documentView!.frame.height > collapsedHeight + 500)
             snapshot("prerequisites-manual")
             snapshot("ordinary", fraction: 0.27)
             snapshot("vscode", fraction: 0.53)
             snapshot("advanced", fraction: 1)
-            state.ids = WorkflowExpansion.toggled(state.ids, available: expandedIDs); flush(host)
-            precondition(state.ids.isEmpty)
+            press("Collapse All" + automatic)
+            precondition(abs(scroll.documentView!.frame.height - advancedHeight) < 2 && button("Collapse All" + experienced) != nil)
+            press("Expand All" + automatic)
+            press("Collapse All" + experienced)
+            precondition(button("Collapse All" + automatic) != nil && button("Expand All" + experienced) != nil)
+            press("Collapse All" + automatic)
             precondition(abs(scroll.documentView!.frame.height - collapsedHeight) < 2)
             precondition(actionCalls == 0, "Disclosure cannot invoke any workflow action")
             window.close()
@@ -8093,7 +8131,7 @@ private struct CaptureRefinementHost: View {
         let destination = plan.plan[0]
         for (id, predicate) in [(location, "directory"), ("destination", "stored_preference")] {
             let wrong = try JSONDecoder().decode([String: CoreJSON].self, from: JSONEncoder().encode(fact(screenshots, id, predicate, "verified")))
-            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [destination], observations: [wrong], operations: []))
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [destination], observations: [wrong]))
         }
         print("PASS: mixed Shell restore counts all four integration requirements and independently verifies screenshot preference and directory")
     }
@@ -8373,6 +8411,8 @@ private struct CaptureRefinementHost: View {
         if CommandLine.arguments.contains("--environment-selection-summary-only") { environmentSelectionSummaryChecks(); return }
         if CommandLine.arguments.contains("--shell-declaration-check-only") { try! shellDeclarationCheckInfoChecks(); return }
         if CommandLine.arguments.contains("--shell-skips-only") { try! shellSkipProtocolChecks(); return }
+        if CommandLine.arguments.contains("--restore-preview-grouping-only") { restorePreviewGroupingChecks(); return }
+        if CommandLine.arguments.contains("--restore-result-summary-only") { restoreResultSummaryChecks(); return }
         if CommandLine.arguments.contains("--shell-progress-only") { try! await shellProgressChecks(); return }
         developerIconChecks()
         if CommandLine.arguments.contains("--capture-result-actions-only") { captureResultActionsChecks(); try! await cleanShellCaptureResultChecks(); return }
@@ -8448,7 +8488,6 @@ private struct CaptureRefinementHost: View {
             try! await restoreActualChangesChecks(); restoreResultSummaryChecks(); resultCleanupChecks(); return
         }
         if CommandLine.arguments.contains("--restore-flat-categories-only") { restoreFlatCategoryChecks(); executionVisualChecks(); appStoreVisualChecks(); return }
-        if CommandLine.arguments.contains("--restore-preview-grouping-only") { restorePreviewGroupingChecks(); return }
         if CommandLine.arguments.contains("--restore-selection-only") { restoreSelectionAccordionChecks(); return }
         topologyPreviewChecks()
         if CommandLine.arguments.contains("--topology-preview-only") { return }
@@ -8879,18 +8918,27 @@ private struct CaptureRefinementHost: View {
         // Views may reference the operation type for logs, but only the model
         // constructs Execute requests and starts the Core operation.
         precondition(!restoreView.contains(".restoreExecute(") && !restoreView.contains("runtime.start("))
-        let confirmRebuild = restoreModel.components(separatedBy: "func confirmRebuild()")[1]
-            .components(separatedBy: "func requestStop()")[0]
+        precondition(restoreView.contains("rebuild: model.confirmRebuild)") && restoreView.contains("Button(\"Rebuild\", action: rebuild)")
+            && restoreView.contains("scriptConsentReady: model.shellScriptConsentReady"),
+            "The confirmation sheet must use the model's consent state and Rebuild action")
+        // Check the model's bindings once, wherever it builds the request.
+        // RestoreTests exercises oversized requests before confirmation and the
+        // actual selection, comparison and consent sent on confirmed Execute.
         let executePattern = #"CoreRequest\s*\(\s*\.restoreExecute\s*\(\s*path\s*:\s*source\.path\s*,\s*disabledGroups\s*:\s*\[\s*\]\s*,"#
             + #"\s*includeSecure\s*:\s*includeSecure\s*,\s*preparedID\s*:\s*plan\.preparedPlanID\s*,"#
             + #"\s*selection\s*:\s*selection\s*,\s*secureComparison\s*:\s*plan\.secureComparison\s*\)\s*,\s*restoreDestinations\s*:\s*privateDestinations\s*,"#
             + #"\s*sshApprovals\s*:\s*privateSSHApprovals\s*,\s*shellScriptIDs\s*:\s*\(plan\.shellScripts\s*\?\?\s*\[\]\)\.map\(\\\.id\)\s*,"#
             + #"\s*shellScriptSelection\s*:\s*shellScriptSelection\s*,\s*starshipActivationIDs\s*:\s*plan\.starshipActivationIDs\s*\?\?\s*\[\]\s*\)"#
-        precondition(restoreView.contains("rebuild: model.confirmRebuild)") && restoreView.contains("Button(\"Rebuild\", action: rebuild)")
-            && confirmRebuild.range(of: executePattern, options: .regularExpression) != nil
-            && confirmRebuild.contains("runtime.start(request, location: location)"),
-            "Confirmed Rebuild must dispatch the selected scope, prepared secure comparison and explicit SSH approvals through the model")
-        let executeGuard = confirmRebuild.components(separatedBy: "let request =")[0].filter { !$0.isWhitespace }
+        let modelCode = restoreModel.filter { !$0.isWhitespace }
+        precondition(modelCode.components(separatedBy: ".restoreExecute(").count == 2
+            && restoreModel.range(of: executePattern, options: .regularExpression) != nil,
+            "The model must bind Execute to the selected scope, prepared comparison, destinations and explicit approvals")
+        let methods = restoreModel.components(separatedBy: "func ").dropFirst()
+        guard let confirmRebuild = methods.first(where: { $0.hasPrefix("confirmRebuild(") })?.filter({ !$0.isWhitespace }),
+              let dispatch = confirmRebuild.range(of: "runtime.start(request,location:location)") else {
+            preconditionFailure("Confirmed Rebuild must dispatch the request through the model")
+        }
+        let executeGuard = confirmRebuild[..<dispatch.lowerBound]
         precondition(executeGuard.contains("guardstate==.confirming,shellScriptConsentReady,!runtime.isActive")
             && executeGuard.contains("plan.selection==canonicalSelection,plan.includeSecure==includeSecure")
             && executeGuard.contains("plan.sshDependenciesReady")
@@ -8902,6 +8950,10 @@ private struct CaptureRefinementHost: View {
         defaultRestore.selectSecureTransfer(true)
         precondition(!defaultRestore.includeSecure && defaultRestoreRuntime.state == .idle,
             "Secure Transfer cannot be enabled before reviewing an inspected secure bundle")
+        defaultRestore.requestRebuild()
+        defaultRestore.confirmRebuild()
+        precondition(defaultRestore.state == .choose && defaultRestore.operationID == nil && defaultRestoreRuntime.state == .idle,
+            "Rebuild cannot enter confirmation or launch without an executable Preview")
         print("PASS: Model-owned Execute, default-off Secure Transfer, explicit selection and prepared comparison guards")
         precondition(!restoreModel.contains("areas selected ·") && !restoreModel.contains("items selected"))
         precondition(restoreModel.contains("Everything selected") && restoreModel.contains("Some items excluded") && restoreModel.contains("Nothing selected"))
@@ -8929,7 +8981,7 @@ private struct CaptureRefinementHost: View {
             "Both viewport modes keep prerequisites before manual and automatic tasks inside the scrolling list")
         precondition(restoreView.contains("Rebuild this Mac?") && restoreView.contains("Stop rebuilding?") && restoreView.contains("Stopping it may leave some changes already applied to this Mac."))
         precondition(restoreView.contains("model.confirmStop()") && restoreView.contains("model.checkCurrentState()"))
-        precondition(restoreModel.contains("plan.preparedPlanID, selection: selection") && restoreModel.contains("invalidate(); state = .result"))
+        precondition(restoreModel.contains("invalidate(); state = .result"))
         precondition(!restoreView.contains("Button(\"Resume\")") && !restoreView.contains("ProgressView(value:"))
         precondition(!restoreModel.contains("CaptureCategory.title") && !restoreModel.contains("RestoreSelection.groups"))
         precondition(restoreModel.contains("supportsRestoreSelection") && restoreModel.contains("selection: selection"))

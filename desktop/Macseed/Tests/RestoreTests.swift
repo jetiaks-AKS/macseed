@@ -155,7 +155,7 @@ import CryptoKit
         let scriptID = "shell-script:" + script.id
         precondition(subgroups[0].items.map(\.sourceItemID) == [alias] && subgroups[1].items.map(\.sourceItemID) == [scriptID])
         precondition(subgroups.flatMap(\.items).allSatisfy(RestoreResultDetails.verified))
-        precondition(shellResult.resultVisibleItems.compactMap(\.sourceItemID).sorted() == [alias, scriptID, "scope"].sorted())
+        precondition(shellResult.items.compactMap(\.sourceItemID).sorted() == [alias, scriptID, "scope"].sorted())
         precondition(RestoreExecutionCategories.disclosureIDs(resultDomains) == ["shell-zsh", ShellCommandPresentation.commandsID,
             ShellCommandPresentation.aliasesID, ShellCommandPresentation.scriptsID])
         let status = EnvironmentStatusModel(runtime: runtime, location: location)
@@ -2573,6 +2573,143 @@ import CryptoKit
             window.close()
         }
     }
+    @MainActor static func macOSRequirementChecks() throws {
+        let domains = CaptureMacOSSettingsGroup.domainIDs
+        let catalog = CoreRestoreInspection.Inventory(groups: [.init(id: "macOS Settings", domains: domains)],
+            inventory: domains.map { .init(domain: $0, label: CaptureCategory.title(for: $0), selectionMode: "category", availability: "available", reason: nil, items: []) })
+        let rows = [
+            ("macos-finder", "com.apple.finder/ShowPathbar", "set_preference"),
+            ("macos-finder", "Finder", "restart_process"),
+            ("macos-dock", "com.apple.dock/tilesize", "set_preference"),
+            ("macos-dock", "Dock", "restart_process"),
+            ("macos-windows", "NSGlobalDomain/AppleActionOnDoubleClick", "set_preference"),
+            ("macos-keyboard", "NSGlobalDomain/KeyRepeat", "none"),
+            ("macos-trackpad", "com.apple.AppleMultitouchTrackpad/Clicking", "none"),
+            ("macos-screenshots", "destination", "create_directory"),
+            ("macos-screenshots", "com.apple.screencapture/location", "set_preference"),
+            ("macos-screenshots", "SystemUIServer", "restart_process"),
+            ("macos-screenshots", "com.apple.screencapture/show-thumbnail", "set_preference")]
+        let planID = String(repeating: "a", count: 64)
+        let raw: [String: Any] = ["prepared_plan_id": planID, "selection": ["categories": domains, "items": [:]],
+            "selected_groups": ["macOS Settings"], "selected_categories": domains, "selected_item_counts": [:],
+            "include_secure": false, "secure_restore_status": "not_selected", "has_planned_changes": true,
+            "readiness": ["ready": true, "ready_scope": "environment", "conditions": [], "reentry": "restore_prepare"],
+            "warning_count": 0, "error_count": 0, "plan": rows.map {
+                ["domain": $0.0, "item_id": $0.1, "action": $0.2, "disposition": $0.2 == "none" ? "satisfied" : "planned"]
+            }]
+        let plan = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: raw))
+        try plan.validate(expected: .init(categories: domains, items: [:]), catalog: catalog)
+        let preview = RestorePreviewPresentation(plan, catalog: catalog)
+        let tasks = RestoreTaskPresentation(preview: preview, plan: plan)
+        let children = RestoreSettingsPresentation.children(tasks.domains, categories: preview.categories)
+        let parent = tasks.domains[0]
+        precondition(plan.plan.count == 11 && plan.hasComparedExecutableChanges && tasks.domains.count == 1)
+        precondition(parent.items.map(\.id) == [0, 2, 4, 5, 6, 7, 8, 10].map { "restore-\($0)" })
+        precondition(preview.summary == RestorePreviewPresentation.summary(changes: 6, matches: 2, attention: 0))
+        precondition(children.map(\.id) == domains && children.map { $0.items.count } == [1, 1, 1, 1, 1, 3])
+        precondition(children.map { RestorePreviewMetrics.counts([$0]).changes } == [1, 1, 1, 0, 0, 3])
+        precondition(Dictionary(uniqueKeysWithValues: RestorePreviewMetrics.badges(parent)) == ["Planned": 6])
+        precondition(children.last!.items.compactMap(\.sourceItemID) == ["destination", rows[8].1, rows[10].1])
+
+        let requirements = plan.plan.filter { $0.action != "restart_process" }
+        let facts: [[String: CoreJSON]] = requirements.enumerated().map { index, row in
+            ["record_id": .string("v:\(index)"), "domain": .string(row.domain), "item_id": .string(row.itemID),
+             "predicate": .string(row.itemID == "destination" ? "directory" : "stored_preference"),
+             "support": .string("supported"), "conformity": .string("verified")]
+        }
+        precondition(RestoreTaskPresentation.hasVerifiedRequirements(entries: plan.plan, observations: facts))
+        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: [plan.plan[1]], observations: facts))
+        for index in facts.indices {
+            var missing = facts
+            missing.remove(at: index)
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: plan.plan, observations: missing))
+            var wrong = facts
+            wrong[index]["predicate"] = .string("other")
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: plan.plan, observations: wrong))
+            var unsupported = facts
+            unsupported[index]["support"] = .string("unsupported")
+            precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: plan.plan, observations: unsupported))
+        }
+        func event(_ index: Int, _ type: String, _ key: String, _ value: String, action: String? = nil,
+                   item: String? = nil, fields: [String: String] = [:]) throws -> CoreEvent {
+            let row = rows[index]
+            let data = ["domain": row.0, "item_id": item ?? row.1, "action": action ?? row.2, key: value].merging(fields) { _, value in value }
+            return try CoreEvent(line: JSONSerialization.data(withJSONObject: ["protocol_version": 1, "operation_id": "settings",
+                "sequence": index + 1, "type": type, "data": data]))
+        }
+        func progress(_ events: [CoreEvent]) -> TaskDomainPresentation {
+            RestoreTaskPresentation(preview: preview, plan: plan, events: events, executing: true, operationProgress: true).domains[0]
+        }
+        let phase = try CoreEvent(line: JSONSerialization.data(withJSONObject: ["protocol_version": 1, "operation_id": "settings",
+            "sequence": 12, "type": "execution_event", "data": ["domain": "verification", "item_id": "scope", "state": "started"]]))
+        let missing = progress([try event(8, "verification_record", "conformity", "verified"), phase])
+        precondition(missing.items.count == 8 && missing.state == .unverified && missing.executionStatus == .awaitingVerification)
+        precondition(missing.executionMessages.isEmpty && RestoreOperationSummary(domains: [missing]).completed == 0)
+        let wrongAction = try event(2, "operation_record", "outcome", "success", action: "verify")
+        precondition(RestoreOperationSummary(domains: [progress([wrongAction])]).completed == 0)
+        let frozen = RestoreProgressRow.freeze(preview: preview, plan: plan)
+        let receipts = try [0, 2, 4, 7, 8, 10].map { try event($0, "operation_record", "outcome", "success") }
+        for index in [1, 3, 9] {
+            let (domain, name, _) = rows[index]
+            let active = try event(index, "execution_event", "state", "applying")
+            precondition(RestoreProgressRow.activity(events: [active], rows: frozen, mutationPossible: true) == "Restart \(name)…")
+            precondition(progress([active]).executionStatus == .working)
+            precondition(RestoreOperationSummary(domains: [progress([active])]).working == 0)
+            let success = try event(index, "operation_record", "outcome", "success")
+            let completed = progress(receipts + [success])
+            precondition(RestoreOperationSummary(domains: [completed]).completed == 6 && !completed.resultCategoryIssue)
+            let skipped = try event(index, "operation_record", "outcome", "skipped", fields: ["reason": "not_applicable"])
+            precondition(!progress(receipts + [skipped]).resultCategoryIssue)
+            let blocked = try event(index, "operation_record", "outcome", "skipped", fields: ["reason": "dependency_failed"])
+            precondition(progress(receipts + [blocked]).resultCategoryExplanation == "Restarting \(name) needs attention.")
+            let failure = try event(index, "operation_record", "outcome", "failure", fields: ["record_id": "action"])
+            let diagnostic = try event(index, "diagnostic_record", "code", "operation_failed", fields: ["record_id": "action", "severity": "error"])
+            precondition(progress(receipts + [failure, diagnostic]).resultCategoryExplanation == "Failed to restart \(name).")
+            let independent = try event(index, "diagnostic_record", "code", "observation_failed", fields: ["record_id": "action", "severity": "error"])
+            let explanation = progress(receipts + [failure, diagnostic, independent]).resultCategoryExplanation
+            precondition(explanation.contains("Failed to restart \(name).") && explanation.contains("could not be inspected"))
+            for problem in [try event(index, "operation_record", "outcome", "failure"),
+                            try event(index, "execution_event", "state", "failed"),
+                            try event(index, "execution_event", "state", "failed", action: "restore", item: "scope", fields: ["reason": "module_failed"])] {
+                let failed = progress(receipts + [problem])
+                precondition(failed.executionStatus == .attention && failed.resultProblemDomains == [domain])
+                precondition(failed.resultCategoryExplanation.contains(name) == (problem.data?["item_id"]?.string == name))
+                precondition(RestoreOperationSummary(domains: [failed]).attention == 0)
+            }
+        }
+        let operations = receipts.compactMap(\.data)
+        let failures = try [1, 3, 9].map { try event($0, "operation_record", "outcome", "failure").data! }
+        let scopes = try [1, 3, 9].map { try event($0, "execution_event", "state", "failed", action: "restore", item: "scope").data! }
+        let successes = try [1, 3, 9].map { try event($0, "operation_record", "outcome", "success").data! }
+        let scenarios: [([[String: CoreJSON]], [[String: CoreJSON]])] = [([], []), (failures, []), ([], scopes), (successes, [])]
+        for (extra, lifecycle) in scenarios {
+            let details: [String: CoreJSON] = ["status": .string("complete"), "verification_records": .array(facts.map(CoreJSON.object)),
+                "operation_records": .array((operations + extra).map(CoreJSON.object)), "module_outcomes": .array(lifecycle.map(CoreJSON.object))]
+            let payload: [String: CoreJSON] = ["prepared_plan_id": .string(planID), "target_mutation_may_have_started": .bool(true),
+                "verification": .object(["status": .string("complete"), "verdict": .string("selected_requirements_verified"),
+                    "selected_count": .integer(8), "verified_count": .integer(8), "mismatch_count": .integer(0),
+                    "unverified_count": .integer(0), "unresolved_count": .integer(0), "warning_count": .integer(0),
+                    "error_count": .integer(0), "details": .object(details)])]
+            let result = RestoreExecutionPresentation(runtime: CoreRuntime(operationLogs: nil), payload: payload, expectedID: planID, catalog: catalog)
+            let final = RestoreTaskPresentation(preview: preview, plan: plan, result: result, executing: true, operationProgress: true)
+            let summary = RestoreResultSummary(domains: final.domains, result: result, appStore: nil)
+            precondition(summary.appliedCount == 6 && summary.verifiedAppliedCount == 6 && summary.verifiedRestorationCount == 6)
+            precondition(summary.uncounted == 0 && summary.cards.map(\.count) == [8])
+            let visible = RestoreResultDetails.domains(final.domains)[0]
+            precondition(Dictionary(uniqueKeysWithValues: RestoreFinalDomain.counts(visible)) == ["Success": 6])
+            precondition(visible.resultChildren.map { RestoreFinalDomain.counts($0).first!.1 } == [1, 1, 1, 3])
+            let failed = !lifecycle.isEmpty || extra.contains { $0["outcome"]?.string == "failure" }
+            let verification = RestoreVerificationSummary(payload: payload)
+            precondition(verification.selectionVerified && verification.executionConsistent == !failed)
+            precondition(visible.resultCategoryIssue == failed && visible.resultChildren.filter(\.resultCategoryIssue).count == (failed ? 3 : 0))
+            if failed {
+                precondition(summary.issues.count == 3 && summary.issues.allSatisfy { $0.count == nil })
+                precondition(RestoreResultDetails.title(visible) == "Needs Attention")
+            }
+        }
+        print("PASS: macOS Preview, Progress, Result and nested badges retain requirements, actions and independent restart failures")
+    }
+
     @MainActor static func taskPresentationChecks() throws {
         let casks = ["firefox", "iina", "keka"] + (4...16).map { "cask-\($0)" }
         let packages = ["firefox"] + (2...21).map { "formula-\($0)" }
@@ -2706,50 +2843,8 @@ import CryptoKit
         let many = RestoreTaskPresentation(preview: manyPreview, plan: manyPlan, executing: true, operationProgress: true)
         precondition(many.domains.count == 2 && many.domains.flatMap(\.items).count == 120)
         precondition(RestoreOperationSummary(domains: many.domains).completed == 0)
-        let macDomains = ["macos-dock", "macos-screenshots"]
-        let macCatalog = CoreRestoreInspection.Inventory(groups: [.init(id: "macOS Settings", domains: macDomains)],
-            inventory: macDomains.map { .init(domain: $0, label: $0, selectionMode: "category", availability: "available", reason: nil, items: []) })
-        var macRaw = raw
-        macRaw["plan"] = [
-            ["domain": macDomains[0], "item_id": "com.apple.dock/tilesize", "action": "set_preference", "disposition": "planned"],
-            ["domain": macDomains[1], "item_id": "com.apple.screencapture/location", "action": "set_preference", "disposition": "planned"],
-            ["domain": macDomains[1], "item_id": "SystemUIServer", "action": "restart_process", "disposition": "planned"]]
-        let macPlan = try JSONDecoder().decode(CoreRestorePreparation.self, from: JSONSerialization.data(withJSONObject: macRaw))
-        let macPreview = RestorePreviewPresentation(macPlan, catalog: macCatalog)
-        let preferenceEvidence: [[String: CoreJSON]] = macPlan.plan.filter { $0.action != "restart_process" }.map {
-            ["domain": .string($0.domain), "item_id": .string($0.itemID), "predicate": .string("stored_preference"), "conformity": .string("verified")]
-        }
-        precondition(RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: preferenceEvidence, operations: []))
-        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: Array(preferenceEvidence.prefix(1)), operations: []))
-        var wrongPredicate = preferenceEvidence
-        wrongPredicate[1]["predicate"] = .string("other")
-        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: wrongPredicate, operations: []))
-        var unsupported = preferenceEvidence
-        unsupported[0]["support"] = .string("unsupported")
-        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: macPlan.plan, observations: unsupported, operations: []))
-
-        func macTasks(_ evidence: [CoreEvent]) -> RestoreTaskPresentation {
-            RestoreTaskPresentation(preview: macPreview, plan: macPlan, events: evidence, executing: true, operationProgress: true)
-        }
-        let macVerified = try event("verification_record", macDomains[1], "com.apple.screencapture/location", "conformity", "verified", action: "set_preference")
-        let missing = macTasks([macVerified, phase])
-        precondition(missing.domains.flatMap(\.items).count == 3)
-        let restart = missing.domains.flatMap(\.items).first { $0.id == "restore-2" }!
-        precondition(restart.auxiliaryCompletionUnreported)
-        precondition(RestoreFinalDomain.group(restart) == nil)
-        precondition(RestoreFinalDomain.visibleLabels(restart) == ["Unverified"])
-        precondition(!RestoreFinalDomain.showsItemDetails(restart))
-        precondition(!restart.resultLabels.contains("Applied") && !restart.resultLabels.contains("Verified"))
-
-        precondition(missing.domains.allSatisfy { $0.state == .unverified })
-        precondition(RestoreOperationSummary(domains: missing.domains).completed == 0)
-        precondition(RestoreOperationSummary(domains: missing.domains).attention == 0)
-        let macReceipt = try event("operation_record", macDomains[0], "com.apple.dock/tilesize", "outcome", "success", action: "set_preference")
-        precondition(RestoreOperationSummary(domains: macTasks([macReceipt]).domains).completed == 1)
-        let macWrongAction = try event("operation_record", macDomains[0], "com.apple.dock/tilesize", "outcome", "success", action: "verify")
-        precondition(RestoreOperationSummary(domains: macTasks([macWrongAction]).domains).completed == 0)
+        try macOSRequirementChecks()
         precondition(emptyProgress.domains.allSatisfy { $0.executionStatus == .waiting })
-        precondition(missing.domains.allSatisfy { $0.executionStatus == .awaitingVerification && $0.executionMessages.isEmpty })
         precondition(projected.domains[0].executionStatus == .attention)
         precondition(projected.domains[1].executionStatus == .working)
         let warning = try event("operation_record", domains[0], "firefox", "outcome", "warning", action: "reinstall")
@@ -3109,10 +3204,10 @@ import CryptoKit
         }
         let dockEvidence = try dockRecords.map { try json($0) }
         let dockEntries = plan.plan.filter { $0.domain == "macos-dock" }
-        precondition(RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: dockEvidence, operations: []))
-        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: Array(dockEvidence.prefix(1)), operations: []))
+        precondition(RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: dockEvidence))
+        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: Array(dockEvidence.prefix(1))))
         var mismatchEvidence = dockEvidence; mismatchEvidence[1]["conformity"] = .string("mismatch")
-        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: mismatchEvidence, operations: []))
+        precondition(!RestoreTaskPresentation.hasVerifiedRequirements(entries: dockEntries, observations: mismatchEvidence))
         // A runtime without a terminal receipt cannot certify a final outcome.
         let runtime = CoreRuntime()
         func finalRows(_ observations: [[String: Any]]) throws -> RestoreTaskPresentation {
@@ -4379,6 +4474,7 @@ import CryptoKit
     }
     @MainActor static func main() async throws {
         defer { DesktopTestArtifacts.finish() }
+        if CommandLine.arguments.contains("--macos-requirements-only") { try macOSRequirementChecks(); return }
         try completionContracts()
         if CommandLine.arguments.contains("--completion-contracts-only") { return }
         if CommandLine.arguments.contains("--shell-recovery-core-only") || CommandLine.arguments.contains("--shell-closure-review-only") {
