@@ -2671,9 +2671,9 @@ import Vision
                 print("PASS: Check, Confirmation parent and children, Preview subgroups and action visibility at \(width) pt in \(dark ? "Dark" : "Light")")
             }
         }
-        try await settingsDisclosureChecks(confirmation(items))
-        try await settingsDisclosureChecks(TaskDomainList(domains: planned, restoreSettingsPreview: true, restorePreviewHierarchy: true), nested: true)
-        try await settingsDisclosureChecks(RestoreExecutionCategories(domains: [settingsResult], resultStatuses: true), nested: true)
+        try await settingsDisclosureChecks(confirmation(items), in: .confirmation)
+        try await settingsDisclosureChecks(TaskDomainList(domains: planned, restoreSettingsPreview: true, restorePreviewHierarchy: true), in: .preview)
+        try await settingsDisclosureChecks(RestoreExecutionCategories(domains: [settingsResult], resultStatuses: true), in: .result)
         print("PASS: flat Settings-only and mixed Progress, Settings-only and mixed Result, original requirement IDs and outcome counts")
         let manualText = try lifecycleText(EnvironmentComparisonView(result: checked, categoryExpansion: .constant(manual)), width: 985)
         let collapsed = try lifecycleText(EnvironmentComparisonView(result: checked), width: 985)
@@ -2682,7 +2682,9 @@ import Vision
         print("PASS: Settings identities, badges 2/2/1/1, shared selection status, default/manual/all disclosures")
     }
 
-    @MainActor static func settingsDisclosureChecks<V: View>(_ list: V, nested: Bool = false) async throws {
+    enum SettingsDisclosureSurface { case confirmation, preview, result }
+
+    @MainActor static func settingsDisclosureChecks<V: View>(_ list: V, in surface: SettingsDisclosureSurface) async throws {
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previous = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
@@ -2719,22 +2721,27 @@ import Vision
         let rows = ["Shell Options", "History", "Key Bindings", "Completion"]
         let chips = [["Automatic directory change", "Terminal bell"], ["History in memory", "Saved history limit"], ["Editing mode"], ["Initialize"]]
         try await Task.sleep(for: .milliseconds(100))
-        if nested {
-            try await press("Expand All")
+        if surface != .confirmation {
+            // Preview scopes Shell to For Experienced Users. Result has one control for all categories.
+            let expand = surface == .preview ? "Expand All For Experienced Users" : "Expand All"
+            let collapse = surface == .preview ? "Collapse All For Experienced Users" : "Collapse All"
+            try await press(expand)
             for (title, members) in zip(rows, chips) {
                 precondition(chips.joined().allSatisfy(visible))
                 try await press(title)
                 for group in chips { precondition(group.allSatisfy { visible($0) == (group != members) }) }
                 try await press(title)
             }
-            try await press("Collapse All")
+            try await press(collapse)
             precondition(!visible("Shell Options") && !chips.joined().contains(where: visible))
             try await press("Shell")
             try await press("Shell Settings")
             for title in rows { try await press(title) }
-            try await press("Collapse All")
-            precondition(!visible("Shell Options"))
-            print("PASS: Expand All, individual Shell Settings disclosures and Collapse All")
+            precondition(chips.joined().allSatisfy(visible))
+            try await press(collapse)
+            precondition(!visible("Shell Options") && !chips.joined().contains(where: visible))
+            precondition(button(expand).accessibilityLabel?() == expand)
+            print("PASS: \(surface) Shell Settings, individual nested disclosures and \(collapse)")
             return
         }
         try await press("Shell")

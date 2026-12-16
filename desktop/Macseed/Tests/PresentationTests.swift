@@ -715,7 +715,8 @@ private struct CaptureRefinementHost: View {
 
     static func bundledAgeErrorChecks() throws {
         let capture = CaptureFailure.runtime(.coreFailure("age_unavailable"))
-        precondition(capture.technicalReason == "age_unavailable" && capture.message.contains("bundled") && capture.message.contains("reinstall Macseed"))
+        precondition(capture.technicalReason == "age_unavailable")
+        precondition(capture.presentationMessage == "Secure Transfer is unavailable. Reinstall Macseed, then try again.")
         let condition = CoreRestorePreparation.Condition(domain: CoreRestorePreparation.secureDomain, code: "age_unavailable",
             status: "external_action_required", selectedItemIndex: nil, scope: "operation")
         let prerequisite = RestorePrerequisiteView(condition: condition, label: "Secure Transfer")
@@ -723,7 +724,7 @@ private struct CaptureRefinementHost: View {
         precondition(!capture.message.contains("Homebrew") && !prerequisite.message.contains("Homebrew"))
         let source = try String(contentsOfFile: "Sources/RestoreModel.swift", encoding: .utf8)
         precondition(source.contains("case \"secure_comparison_unavailable\": message = \"Secure comparison could not use the bundled tool"))
-        print("PASS: existing Capture failure and Rebuild prerequisite/error surfaces explain missing/damaged bundled tool without external-install advice")
+        print("PASS: Capture directs the user to reinstall Macseed and Rebuild identifies the bundled tool without external-install advice")
     }
 
     static func secureStartupErrorChecks() throws {
@@ -1553,9 +1554,22 @@ private struct CaptureRefinementHost: View {
     @MainActor static func captureResultActionsChecks() {
         let source = try! String(contentsOfFile: "Sources/CaptureView.swift")
         let failure = source.components(separatedBy: "            case .failed, .cancelled:")[1]
-        precondition(failure.contains("if model.savingAttempted {") && failure.contains("switch model.publicationEvidence"))
-        precondition(failure.range(of: "if model.savingAttempted {")!.lowerBound < failure.range(of: "switch model.publicationEvidence")!.lowerBound)
-        precondition(source.contains("if model.canReviewSelection {") && source.contains("Button(\"Review Selection\") { model.editSelection() }"))
+        // The view gates the message on a save attempt. The evidence owns its wording and path visibility.
+        let body = failure.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        precondition(body.contains("if model.savingAttempted { Text(model.publicationEvidence.outcomeMessage)"))
+        guard let inspection = body.range(of: "if model.publicationEvidence.requiresInspection, let destination = model.destination {"),
+              let path = body.range(of: "Text(destination.path)") else {
+            preconditionFailure("Capture must gate the destination on inspection and an available path")
+        }
+        precondition(inspection.upperBound <= path.lowerBound && body[..<inspection.lowerBound].contains("model.publicationEvidence.outcomeMessage"))
+        let publicationCases: [(CapturePublicationEvidence, String, Bool)] = [
+            (.notOccurred, "Your environment was not saved.", false),
+            (.occurred, "Your environment was saved. Check the file before using it or saving again.", true),
+            (.unknown, "Macseed could not confirm whether your environment was saved. Check the destination before saving again.", true)
+        ]
+        for (evidence, message, inspect) in publicationCases {
+            precondition(evidence.outcomeMessage == message && evidence.requiresInspection == inspect)
+        }
         let result = source.components(separatedBy: "            case .result:")[1]
             .components(separatedBy: "            case .failed, .cancelled:")[0]
         precondition(result.contains("model.resultPresentation") && result.contains("CaptureResultContent(result: result, expansion: treeExpansion)"))
@@ -1575,6 +1589,11 @@ private struct CaptureRefinementHost: View {
         precondition(location.range(of: "Text(destination.path)")!.lowerBound < location.range(of: "Button(\"Reveal in Finder\")")!.lowerBound)
         precondition(location.contains("activateFileViewerSelecting([destination])"))
         let actions = source.components(separatedBy: "struct CaptureActionsView: View {")[1]
+        let recovery = actions.components(separatedBy: "case .failed, .cancelled:")[1].components(separatedBy: "case .idle:")[0]
+        precondition(recovery.contains("if model.publicationEvidence == .occurred, let destination = model.destination {")
+            && recovery.contains("Button(\"Reveal Saved Bundle\") { NSWorkspace.shared.activateFileViewerSelecting([destination]) }"))
+        precondition(recovery.contains("if model.canReviewSelection {") && recovery.contains("Button(\"Review Selection\") { model.editSelection() }"))
+        precondition(recovery.contains("Button(\"Scan Again\") { model.scan() }"))
         let footer = actions.components(separatedBy: "            case .result:")[1]
             .components(separatedBy: "            case .failed, .cancelled:")[0]
         precondition(!footer.contains("Reveal in Finder"))
@@ -5122,6 +5141,19 @@ private struct CaptureRefinementHost: View {
             snapshot("collapsed")
             snapshot("collapsed-automatic", fraction: 1)
             let automatic = " Automatic Rebuild Tasks", experienced = " For Experienced Users"
+            func checkLeaves(automatic: Bool, experienced: Bool) {
+                let labels = elements(host).flatMap { element -> [String] in
+                    var values = [element.accessibilityLabel?() ?? ""]
+                    let selector = NSSelectorFromString("accessibilityValue")
+                    if let object = element as? NSObject, object.responds(to: selector),
+                       let value = object.perform(selector)?.takeUnretainedValue() as? String { values.append(value) }
+                    return values
+                }
+                for (leaf, expected) in [("ms-python.python", automatic), ("settings.json", automatic),
+                                         ("Feature worktree", experienced), ("Development.code-workspace", experienced)] {
+                    precondition(labels.contains { $0.contains(leaf) } == expected, "Unexpected disclosure for \(leaf) at \(width) pt")
+                }
+            }
             func button(_ title: String) -> AnyObject? {
                 elements(host).first { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == title }
             }
@@ -5131,10 +5163,13 @@ private struct CaptureRefinementHost: View {
                 precondition(footerFrame == fixedFooter)
             }
             precondition(button("Expand All" + automatic) != nil && button("Expand All" + experienced) != nil)
+            checkLeaves(automatic: false, experienced: false)
             press("Expand All" + experienced)
+            checkLeaves(automatic: false, experienced: true)
             let advancedHeight = scroll.documentView!.frame.height
             precondition(advancedHeight > collapsedHeight && button("Expand All" + automatic) != nil)
             press("Expand All" + automatic)
+            checkLeaves(automatic: true, experienced: true)
             precondition(button("Collapse All" + experienced) != nil && button("Collapse All" + automatic) != nil)
             precondition(scroll.documentView!.frame.height > collapsedHeight + 500)
             snapshot("prerequisites-manual")
@@ -5142,11 +5177,14 @@ private struct CaptureRefinementHost: View {
             snapshot("vscode", fraction: 0.53)
             snapshot("advanced", fraction: 1)
             press("Collapse All" + automatic)
+            checkLeaves(automatic: false, experienced: true)
             precondition(abs(scroll.documentView!.frame.height - advancedHeight) < 2 && button("Collapse All" + experienced) != nil)
             press("Expand All" + automatic)
             press("Collapse All" + experienced)
+            checkLeaves(automatic: true, experienced: false)
             precondition(button("Collapse All" + automatic) != nil && button("Expand All" + experienced) != nil)
             press("Collapse All" + automatic)
+            checkLeaves(automatic: false, experienced: false)
             precondition(abs(scroll.documentView!.frame.height - collapsedHeight) < 2)
             precondition(actionCalls == 0, "Disclosure cannot invoke any workflow action")
             window.close()

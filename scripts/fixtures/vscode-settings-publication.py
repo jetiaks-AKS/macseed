@@ -48,5 +48,6 @@ def exchange(a, source, b, destination, flag):
 os.mkdir, settings.fs.write_file, settings.fs.rename = directory, stage, exchange
 try:
     sys.exit(settings.main(*args))
-except (OSError, ValueError):
+except (OSError, ValueError) as exc:
+    print(settings.diagnostic(exc))
     sys.exit(2)

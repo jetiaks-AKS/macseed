@@ -89,6 +89,12 @@ The consolidated evidence assessment is accepted; no repair task remains from
 those failures. Run additional canonical validation for identified gaps or changes,
 without weakening assertions, skipping tests or changing workflows merely to obtain PASS.
 
+- [ ] Investigate intermittent Shell Settings pixel comparisons in
+  `CaptureTests --settings-presentation-only`. During local CI #206 repair,
+  the History icon differed in Light mode and a diagnostic run found a
+  selection header mismatch. The same strict checks later passed. The cause
+  remains unknown. Preserve exact pixel equality for both comparisons.
+
 - [ ] Stabilize Secure Restore test runtime after [CI #153](https://github.com/jetiaks-AKS/macseed/actions/runs/42480406327).
   The suite exceeded its approximately 750-second deadline (752.009s including termination),
   independently of the stale capabilities assertion. Inspect per-case timing and

@@ -1095,21 +1095,23 @@ source modules/vscode/settings.sh
 python3() { command python3 -B "$INJECT" "$MODE" "$CALLS" "$@"; }
 error() { :; }
 success() { exit 99; }
+verification_application_operation_hook() { printf '%s\n' "$*" >&2; }
 MODULE_CHANGED=false
 apply_vscode_settings
 echo "$? $MODULE_CHANGED"
 """
-        def run(mode):
+        def run(mode, reason):
             result = subprocess.run(['bash', '-c', command], cwd=self.project, capture_output=True,
                 env=dict(self.environment, INJECT=str(fixture), MODE=mode, CALLS=str(self.root / 'calls')))
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, f'vscode-settings settings.json replace_with_backup failure {reason}\n'.encode())
             return result.stdout
-        self.assertEqual(run('concurrent-save'), b'2 true\n')
+        self.assertEqual(run('concurrent-save', 'vscode_settings_verification_uncertain'), b'2 true\n')
         self.assertEqual(path.read_bytes(), source.read_bytes())
         self.assertEqual(Path(str(path) + '.bootstrap.bak').read_bytes(), b'old settings\n')
         displaced, = path.parent.glob('.macseed-shell-pending-*/swap')
         self.assertEqual(displaced.read_bytes(), b'user edit')
-        self.assertEqual(run('normal'), b'2 false\n')
+        self.assertEqual(run('normal', 'vscode_settings_recovery_pending'), b'2 false\n')
         self.assertEqual(displaced.read_bytes(), b'user edit')
 
     def test_settings_opaque_replacement_backup_metadata_symlink_and_stale_plan(self):
