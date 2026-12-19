@@ -139,7 +139,8 @@ if [[ "$run_tests" == true ]]; then
     for source_file in Sources/*.swift; do
         if [[ "$source_file" != Sources/MacseedApp.swift ]]; then presentation_sources+=("$source_file"); fi
     done
-    test_compiler_options=("${compiler_options[@]}")
+    # Test executables and their shared support module must never use live history.
+    test_compiler_options=(-D MACSEED_TESTS "${compiler_options[@]}")
     # Retain Debug assertions, debug symbols and -Onone semantics while
     # avoiding repeated frontend work within each compilation.
     if [[ "$configuration" == Debug ]]; then test_compiler_options+=(-whole-module-optimization); fi

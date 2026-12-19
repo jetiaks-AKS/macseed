@@ -260,8 +260,17 @@ The format is based on the principles of **Keep a Changelog**.
   delivery, acceptance, refusal and handled stop; Force Stop is a separate confirmed
   emergency action. Controlled Early Cancelled/Partial Stopped cases are accepted;
   broader installer quiescence and ordinary-Cask durable recovery remain open.
-* Private Desktop Operation Logs with bounded retention, restart history,
-  Important/All viewing and safe inactive-log clearing. Diagnostic Report supplies
+* Private Desktop Operation Logs with bounded retention, restart history and
+  safe inactive-log clearing. Collapsible days, daily failure counts and
+  operation filters help locate past runs. Switching runs preserves each
+  journal’s event filters and reading position.
+  Settings can keep up to 100, 250 or 500 operations (default 500), subject
+  to automatic cleanup after 90 days or above 256 MiB. Reductions that would
+  remove older logs require confirmation. Open Operation Logs returns to the
+  existing window. History stays visible when resizing unless explicitly hidden.
+  Summary links a confirmed repeated module finding to both source events
+  and describes recorded effects in plain language. Desktop tests use isolated
+  history and retention settings. Diagnostic Report supplies
   an independent privacy allowlist and immutable UTF-8 preview/copy/save snapshot,
   explicit refresh and honest incomplete/unavailable evidence. Core logs stay separate.
 * Windows wallpaper-click, edge/top tiling and tiled-window margins, plus Screenshot

@@ -789,6 +789,26 @@ import CryptoKit
             print("PASS: Secure Restore \(phase), native layout/scroll/fixed actions at \(Int(width))pt \(dark ? "Dark" : "Light")")
         } }
     }
+    // Check the actual writer descriptor, even if a different store's
+    // history could otherwise produce the same operation names.
+    private final class JournalTrace: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths = Set<String>()
+
+        func sync(_ fd: Int32) -> Int32 {
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            precondition(fcntl(fd, F_GETPATH, &path) == 0)
+            lock.withLock { _ = paths.insert(String(cString: path)) }
+            return Darwin.fsync(fd)
+        }
+
+        func verify(_ history: [OperationLogHistory], in directory: URL) {
+            let expected = Set(history.map { directory.appendingPathComponent($0.id.uuidString + ".jsonl").path })
+            precondition(!expected.isEmpty && lock.withLock { paths == expected })
+            print("PASS: all \(expected.count) journal writer paths match the isolated Restore fixture")
+        }
+    }
+
     private final class SecureClock: @unchecked Sendable {
         private let lock = NSLock()
         private var offset: TimeInterval = 0
@@ -4578,7 +4598,9 @@ import CryptoKit
         }
         let repo = URL(fileURLWithPath: CommandLine.arguments[1])
         let python = URL(fileURLWithPath: CommandLine.arguments[2])
-        let root = (shellUIOnly ? FileManager.default.temporaryDirectory : URL(fileURLWithPath: "/private/tmp"))
+        let assistedOnly = CommandLine.arguments.contains("--assisted-appstore-only")
+        let fixtureBase = assistedOnly ? secureFixtureBase : URL(fileURLWithPath: "/private/tmp")
+        let root = (shellUIOnly ? FileManager.default.temporaryDirectory : fixtureBase)
             .appendingPathComponent("macseed-desktop-restore-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -5020,7 +5042,11 @@ import CryptoKit
         let inspection: [String: Any] = ["format_version": 1, "selected_categories": sshHostOnly ? ["ssh-configuration", "macos-finder"] : macOS + ["ssh-configuration"], "selected_item_counts": [:], "secure_component": !Self.finalUXFixtures,
                                         "restore_selection": ["groups": groups, "inventory": inventory]]
         try JSONSerialization.data(withJSONObject: inspection).write(to: core.appendingPathComponent("inspection.json"))
-        let runtime = CoreRuntime(operationLogs: refreshCancellationOnly || secureUIOnly || sshHostOnly ? nil : .shared)
+        let logDirectory = root.appendingPathComponent("restore-test-logs", isDirectory: true)
+        let trace = JournalTrace()
+        let testLogs: OperationLogStore? = refreshCancellationOnly || secureUIOnly || sshHostOnly ? nil :
+            OperationLogStore(directory: logDirectory, syncFinishBody: { trace.sync($0) })
+        let runtime = CoreRuntime(operationLogs: testLogs)
         let location = CoreLocation(root: core, python: python, home: root, temporaryBase: root, toolDirectories: [])
         let model = RestoreModel(runtime: runtime, location: location)
         let source = root.appendingPathComponent("sample.mbt")
@@ -5381,6 +5407,13 @@ import CryptoKit
             model.selectArea("homebrew-casks", included: false)
             model.refreshPreview(); await model.waitForCompletion()
             precondition(model.preparation?.effectiveSelection == nil && model.appStorePresentation.items.count == 4)
+            await runtime.waitForCompletion()
+            precondition(testLogs != nil && runtime.operationLogStore === testLogs)
+            let fixtureHistory = try await runtime.operationLogHistory()
+            precondition(fixtureHistory.contains { $0.header.operation == .restorePrepare })
+            precondition(fixtureHistory.contains { $0.header.operation == .restoreExecute })
+            trace.verify(fixtureHistory, in: logDirectory)
+            print("PASS: Preview and Execute recorded in the disposable Restore history")
             print("PASS: Result Refresh preserves requested IDs and effective App Store scope; App Store-only restores the full scope")
             print("PASS: Dedicated App Store navigation, refresh, independent automatic outcomes, truthful verification and failed recheck")
             return
@@ -6338,7 +6371,9 @@ import CryptoKit
         let home = root.appendingPathComponent("real-home")
         let core = root.appendingPathComponent("real-core")
         let original = try Data(contentsOf: root.appendingPathComponent("real.mbt"))
-        let runtime = CoreRuntime(operationLogs: sshHosts ? nil : .shared)
+        let testLogs: OperationLogStore? = sshHosts ? nil :
+            OperationLogStore(directory: root.appendingPathComponent("prepare-test-logs", isDirectory: true))
+        let runtime = CoreRuntime(operationLogs: testLogs)
         let model = RestoreModel(runtime: runtime, location: CoreLocation(root: core, python: python, home: home, temporaryBase: root, toolDirectories: [root.appendingPathComponent("tools")]))
         model.choose(root.appendingPathComponent("real.mbt")); await model.waitForCompletion()
         precondition(model.state == .review, "Real inspection failed: \(model.failure ?? "")")

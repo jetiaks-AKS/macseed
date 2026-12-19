@@ -14,6 +14,186 @@ private actor DelayedLogPage {
     func release() { released = true; continuation?.resume(); continuation = nil }
 }
 
+// Deterministic legacy journals, independent of the clock and operator history.
+enum LogUXFixture {
+    static func records(failure: Bool) -> [OperationLogRecord] {
+        let start = Date(timeIntervalSince1970: failure ? 1_800_000_000 : 1_800_086_400)
+        let id = UUID(uuidString: failure ? "50000000-0000-4000-8000-000000000001" : "50000000-0000-4000-8000-000000000002")!
+        var header = OperationLogRecord(.header, time: start)
+        header.storageID = id; header.operationID = id; header.operation = .restoreExecute
+        var rows = [header]
+        let end = failure ? 472 : 459
+        for n in 1...end {
+            let time = start.addingTimeInterval(Double(n) / 2)
+            if n == 3 || n == 4 {
+                var skip = OperationLogRecord(.client, time: time)
+                skip.client = .eventSkipped; skip.omitted = true; rows.append(skip); continue
+            }
+            var row = OperationLogRecord(.event, time: time)
+            row.sequence = n
+            row.eventType = "execution_event"
+            func fact(_ domain: String, _ codes: [String: String], owner: Int? = nil) -> OperationLogFacts {
+                var value = OperationLogFacts(codes: codes)
+                value.codes["domain"] = domain
+                value.references["record_id"] = "anon-" + String(format: "%024x", owner ?? n)
+                return value
+            }
+            switch n {
+            case 1: row.eventType = "started"
+            case 2, 5:
+                row.eventType = n == 2 ? "phase_started" : "phase_completed"
+                row.facts = .init(codes: ["phase": "secure_import"])
+            case 53...63 where failure, 53:
+                let actions = [("homebrew-packages", "install"), ("homebrew-casks", "reinstall"),
+                    ("vscode-extensions", "install"), ("git-repositories", "clone"), ("workspace-folders", "create_directory")]
+                let action = actions[n < 57 ? 0 : n < 59 ? 1 : n < 62 ? 2 : n - 59]
+                row.eventType = "operation_record"; row.facts = fact(action.0, ["action": action.1, "outcome": "success"])
+            case 74: row.facts = fact("homebrew-packages", ["state": "changed"])
+            case 103 where failure:
+                row.eventType = "operation_record"
+                row.facts = fact("app-store", ["action": "install", "outcome": "skipped", "reason": "manual_installation_required"])
+            case 116 where failure: row.facts = fact("app-store", ["state": "warning"])
+            case 137 where !failure: row.facts = fact("vscode-settings", ["state": "changed"])
+            case 147 where failure:
+                row.eventType = "operation_record"
+                row.facts = fact("vscode-settings", ["action": "restore", "outcome": "failure"])
+            case 149...151 where failure:
+                row.eventType = n == 149 ? "operation_record" : n == 150 ? "diagnostic_record" : "execution_event"
+                row.facts = n == 149 ? fact("shell-zsh", ["action": "restore", "outcome": "failure"]) :
+                    n == 150 ? fact("shell-zsh", ["code": "operation_failed", "severity": "error"], owner: 149) :
+                    fact("shell-zsh", ["state": "failed"])
+            case 154...155 where failure:
+                row.eventType = n == 154 ? "operation_record" : "diagnostic_record"
+                row.facts = fact("orchestration", n == 154 ? ["action": "execute", "outcome": "failure"] :
+                    ["code": "operation_failed", "severity": "error"], owner: 154)
+            case 288, 390:
+                row.eventType = "diagnostic_record"
+                row.facts = fact(n == 288 ? "app-store" : "vscode-settings", ["severity": failure ? "warning" : "info"], owner: n - 1)
+            case 339:
+                row.eventType = "diagnostic_record"
+                row.facts = fact("shell-zsh", ["severity": "info", "code": "shell_activation_unknown"])
+            case 237...395:
+                row.eventType = "verification_record"
+                let domain = n == 237 ? "secure-ssh-identities" : n == 287 ? "app-store" :
+                    (300...318).contains(n) ? "shell-zsh" : n == (failure ? 389 : 375) ? "vscode-settings" : "macos-finder"
+                let predicate = n == 237 ? "identity_set_matches_package" : domain == "vscode-settings" ? "file_content" : "setting_declaration"
+                var codes = ["conformity": failure && [287,389].contains(n) ? "mismatch" : "verified"]
+                if (300...303).contains(n) { row.omitted = true } else { codes["predicate"] = predicate }
+                row.facts = fact(domain, codes)
+            case end where !failure: row.eventType = "completed"
+            case end where failure, end - 1 where !failure:
+                row.eventType = failure ? "failed" : "result"
+                row.facts = .init(codes: failure ? ["code": "bootstrap_failed"] : [:],
+                    counts: ["error_count": failure ? 2 : 0, "warning_count": failure ? 1 : 0],
+                    flags: ["publication_occurred": true])
+                row.evidence = [.init(codes: ["section": "verification", "status": "complete",
+                    "verdict": failure ? "differences_detected" : "selected_requirements_verified"],
+                    counts: ["verified_count": failure ? 153 : 155, "selected_count": 155, "mismatch_count": failure ? 2 : 0,
+                        "unverified_count": 0, "unresolved_count": 0, "error_count": failure ? 2 : 0, "warning_count": failure ? 2 : 0]),
+                    .init(codes: ["section": "verification_details", "status": "complete"])]
+            default: row.facts = .init(codes: ["state": "running"])
+            }
+            rows.append(row)
+        }
+        var finish = OperationLogRecord(.finish, time: start.addingTimeInterval(Double(end + 1) / 2))
+        finish.eventType = failure ? "failed" : "completed"; finish.exitCode = failure ? 2 : 0
+        finish.terminalValid = true; finish.incomplete = true; finish.droppedEvents = 0
+        finish.verificationStatus = "complete"; finish.detailStatus = "complete"
+        rows.append(finish)
+        return rows
+    }
+
+    static func capture() -> [OperationLogRecord] {
+        let start = Date(timeIntervalSince1970: 1_799_913_600.125)
+        let id = UUID(uuidString: "50000000-0000-4000-8000-000000000003")!
+        var header = OperationLogRecord(.header, time: start)
+        header.operation = .captureExecute; header.storageID = id; header.operationID = id
+        var rows = [header]
+        for n in 1...22 {
+            var row = OperationLogRecord(.event, time: start.addingTimeInterval(Double(n) / 3))
+            row.sequence = n
+            switch n {
+            case 1: row.eventType = "started"
+            case 2, 20, 21:
+                row.eventType = n == 20 ? "phase_completed" : "phase_started"
+                row.facts = .init(codes: ["phase": n == 21 ? "validation" : "discovery"])
+            case 18, 19:
+                row.eventType = "capture_category"
+                row.facts = .init(codes: ["domain": n == 18 ? "vscode-workspaces" : "shell-zsh",
+                    "code": n == 18 ? "no_supported_items" : "source_partial", "severity": "info"])
+            case 22:
+                row.eventType = "failed"
+                row.facts = .init(codes: ["code": "stale_prepared_capture"], flags: ["publication_occurred": false])
+            default: row.eventType = "capture_category"
+            }
+            rows.append(row)
+        }
+        var finish = OperationLogRecord(.finish, time: start.addingTimeInterval(8))
+        finish.eventType = "failed"; finish.exitCode = 2; finish.terminalValid = true
+        finish.incomplete = false; finish.droppedEvents = 0
+        rows.append(finish)
+        return rows
+    }
+
+    // Same typed owners recur in the terminal evidence. A display link to
+    // that record is sufficient, but all 134 safe fields must remain reachable.
+    static func rebuild(_ failure: Bool) -> [OperationLogRecord] {
+        var rows = records(failure: failure)
+        guard failure else { return rows }
+        let actions = [55, 61, 73, 76, 84, 90, 125, 141, 143, 32, 40]
+        let originals = rows
+        for n in 53...63 {
+            rows[n].eventType = "execution_event"
+            rows[n].facts = .init(codes: ["state": "running"])
+        }
+        for (i, n) in actions.enumerated() {
+            rows[n].eventType = "operation_record"
+            rows[n].facts = originals[53 + i].facts
+        }
+        rows[74].facts = .init(codes: ["state": "running"])
+        for (n, domain) in [(21, "git-repositories"), (30, "workspace-folders"), (42, "workspace"),
+                            (79, "homebrew-packages"), (98, "homebrew-casks"), (145, "vscode-extensions")] {
+            rows[n].facts = .init(codes: ["domain": domain, "state": "changed"])
+        }
+        for n in [103, 116, 147, 149, 150, 151, 154, 155, 287, 288, 389, 390] {
+            var fact = rows[n].facts!
+            fact.codes["phase"] = n >= 287 ? "verification" : "bootstrap"
+            fact.references["item_id"] = "anon-" + String(format: "%024x", n + 1000)
+            rows[n].facts = fact
+            switch rows[n].eventType {
+            case "diagnostic_record": fact.codes["section"] = "diagnostics"
+            case "execution_event": fact.codes["section"] = "module_outcomes"
+            case "verification_record": fact.codes["section"] = "verification_records"
+            default: fact.codes["section"] = "operation_records"
+            }
+            rows[472].evidence?.append(fact)
+        }
+        for n in 240...245 {
+            var fact = rows[n].facts!
+            fact.references["item_id"] = "anon-" + String(format: "%024x", n + 1000)
+            fact.codes["section"] = "verification_records"
+            rows[472].evidence?.append(fact)
+        }
+        return rows
+    }
+
+    static func write(_ rows: [OperationLogRecord], to directory: URL) throws -> UUID {
+        let id = rows[0].storageID!
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        encoder.outputFormatting = [.sortedKeys]
+        var bytes = Data()
+        for row in rows {
+            precondition(OperationLogSanitizer.valid(row), "Invalid fixture at \(row.sequence ?? -1)")
+            bytes.append(try encoder.encode(row)); bytes.append(10)
+        }
+        let url = directory.appendingPathComponent(id.uuidString + ".jsonl")
+        try bytes.write(to: url, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return id
+    }
+}
+
 @main struct OperationLogViewTests {
     static func check(_ value: Bool, file: StaticString = #file, line: UInt = #line) { precondition(value, file: file, line: line) }
     static func event(_ sequence: Int, _ type: String, id: String, data: [String: CoreJSON] = [:]) throws -> CoreEvent {
@@ -220,7 +400,21 @@ private actor DelayedLogPage {
         let nativeWindow = coordinator.window!
         check(nativeWindow.sheetParent == nil && nativeWindow.styleMask.contains(.resizable))
         check(nativeWindow.styleMask.contains(.closable) && nativeWindow.styleMask.contains(.miniaturizable))
-        check(nativeWindow.contentMinSize == NSSize(width: 680, height: 480))
+        check(nativeWindow.contentMinSize == NSSize(width: 800, height: 480))
+        let restored = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 520),
+                                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        restored.isReleasedWhenClosed = false
+        OperationLogWindowController.enforceMinimumSize(restored)
+        let repaired = restored.contentRect(forFrameRect: restored.frame)
+        check(repaired.width >= 800 && repaired.height == 520)
+        restored.setContentSize(NSSize(width: 940, height: 560))
+        OperationLogWindowController.enforceMinimumSize(restored)
+        check(restored.contentRect(forFrameRect: restored.frame).size == NSSize(width: 940, height: 560))
+        restored.setContentSize(NSSize(width: 720, height: 420))
+        OperationLogWindowController.enforceMinimumSize(restored)
+        check(restored.contentMinSize == NSSize(width: 800, height: 480))
+        check(restored.contentRect(forFrameRect: restored.frame).size == restored.contentMinSize)
+        restored.close()
         nativeWindow.setContentSize(NSSize(width: 940, height: 720))
         check(nativeWindow.contentLayoutRect.width >= 940)
         coordinator.open(runtime: runtime, target: UUID())
@@ -256,14 +450,21 @@ private actor DelayedLogPage {
         // async main is not an equivalent host for native table transactions.
         application.run()
     }
-    static func diagnosticReportIntegrationChecks() {
+    @MainActor static func diagnosticReportIntegrationChecks() {
         causalIdentityChecks()
         supportChecks()
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let viewer = try! String(contentsOf: sources.appendingPathComponent("OperationLogView.swift"))
-        let action = viewer.components(separatedBy: "Button(\"Diagnostic Report\")")[1].components(separatedBy: "Spacer()")[0]
-        check(action.contains("DiagnosticReportRequest(id: selectedID)") && action.contains("disabled(selectedID == nil)"))
-        check(!action.contains("activeID") && !action.contains("latestOperationLog"))
+        // Exercise selection independently of the action's spelling and AppKit hosting.
+        let selected = UUID()
+        let model = OperationLogViewerModel(store: nil, target: nil)
+        model.openReport()
+        check(model.diagnosticRequest == nil)
+        model.select(selected)
+        model.openReport()
+        model.select(UUID())
+        check(model.diagnosticRequest?.id == selected)
+        model.close()
         check(viewer.contains("DiagnosticReportView(id: request.id, store: runtime.operationLogStore)"))
         let report = try! String(contentsOf: sources.appendingPathComponent("DiagnosticReport.swift"))
         check(report.contains("DiagnosticReportText(utf8: snapshot.utf8)"))
@@ -365,6 +566,23 @@ private actor DelayedLogPage {
     }
 
     @MainActor static func runChecks() async throws {
+        if CommandLine.arguments.contains("--history-days-only") {
+            try await historyDaysChecks()
+            return
+        }
+        if CommandLine.arguments.contains("--one-window-only") {
+            try await oneWindowChecks()
+            return
+        }
+        if CommandLine.arguments.contains("--minimal-v21-only") {
+            try await revisionChecks()
+            return
+        }
+        if CommandLine.arguments.contains("--minimal-ux-only") {
+            try await minimalChecks()
+            try await largeDetailsChecks()
+            return
+        }
         if CommandLine.arguments.contains("--diagnostic-report-only") {
             diagnosticReportIntegrationChecks(); presentationUXChecks(); closeUXChecks()
             try await fullHistoryReportChecks(); try await storeChecks()
@@ -414,6 +632,10 @@ private actor DelayedLogPage {
             return
         }
         try await fullHistoryReportChecks()
+        try await minimalChecks()
+        try await revisionChecks()
+        try await oneWindowChecks()
+        try await historyDaysChecks()
         presentationUXChecks(); closeUXChecks(); summaryPolishChecks()
         try await switchingChecks()
         try await largeDetailsChecks()
@@ -459,6 +681,1906 @@ private actor DelayedLogPage {
         precondition(OperationLogPresentation.operation(.environmentCompare) == "Check")
         print("PASS: compact operation labels and newest-first history")
         try await storeChecks()
+    }
+
+    static func overviewChecks() {
+        func overview(_ operation: CoreOperation, _ evidence: [OperationLogFacts], active: Bool = false,
+                      status: String? = nil, damaged: Bool = false) -> LogOverview {
+            var header = OperationLogRecord(.header)
+            header.storageID = UUID(); header.operation = operation
+            var report = OperationLogReport()
+            report.receive(header)
+            for (index, fact) in evidence.enumerated() {
+                var event = OperationLogRecord(.event)
+                event.eventType = "operation_record"; event.sequence = index + 1; event.facts = fact
+                report.receive(event)
+            }
+            if !active {
+                var finish = OperationLogRecord(.finish)
+                finish.eventType = "completed"; finish.exitCode = 0; finish.incomplete = false
+                finish.terminalValid = true; finish.verificationStatus = status
+                report.receive(finish)
+            }
+            report.loading = false
+            report.damaged = damaged
+            return LogOverview(report: report, active: active)
+        }
+        let possible = OperationLogFacts(flags: ["target_mutation_may_have_started": true])
+        let unknown = OperationLogFacts(flags: ["unknown_consequences": true])
+        let partial = overview(.restoreExecute, [possible, unknown], status: "partial")
+        check(!partial.consequence.contains("applied") && partial.consequence.contains("may have started"))
+        check(partial.consequence.contains("unknown") && partial.matched == nil && partial.warnings.contains("Verification: Partial."))
+        let conflict = overview(.secureRestoreCompare, [.init(codes: ["decision": "conflict"])])
+        check(conflict.areas.count == 1 && conflict.areas[0].summary.contains("conflict"))
+        let changed = OperationLogFacts(codes: ["state": "changed"])
+        for operation in [CoreOperation.restorePrepare, .environmentCompare, .secureRestoreCompare, .capturePrepare] {
+            let item = overview(operation, [possible, changed], active: true)
+            check(item.headline.contains("in progress") && item.consequence.isEmpty && item.matched == nil)
+        }
+        let published = OperationLogFacts(codes: ["effect_scope": "bundle", "effect_status": "committed"])
+        let capture = overview(.captureExecute, [published])
+        check(capture.consequence == "Bundle published." && capture.operation == .captureExecute)
+        let damaged = overview(.captureExecute, [published], damaged: true)
+        check(damaged.finish == nil && !damaged.consequence.contains("published") && damaged.invalid)
+        let warning = overview(.environmentCompare, [.init(codes: ["severity": "warning"])])
+        check(warning.headline.contains("completed with issues") && warning.areas.first?.id == "")
+        check(!warning.limited && warning.limitations == ["This legacy format has no integrity check. This alone does not indicate data loss."])
+        var first = OperationLogFacts(codes: ["domain": "shell-zsh", "outcome": "failure", "action": "restore"])
+        first.references["record_id"] = "anon-" + String(repeating: "1", count: 24)
+        var second = first
+        second.references["record_id"] = "anon-" + String(repeating: "2", count: 24)
+        var other = first
+        other.references["item_id"] = "anon-" + String(repeating: "3", count: 24)
+        var orphan = first
+        orphan.references = [:]
+        let independent = overview(.restoreExecute, [first, first, second, other, orphan, orphan])
+        check(independent.areas.count == 1 && independent.areas[0].issues.count == 5)
+        check(independent.areas[0].issues.first?.locations.compactMap(\.sequence) == [1, 2])
+        let inspect = overview(.restoreExecute, [.init(codes: ["domain": "shell-zsh", "action": "inspect", "outcome": "failure"])])
+        check(inspect.areas.first?.summary == "An action failed.")
+        for outcome in ["noop", "skipped", "not_run"] {
+            let item = OperationLogFacts(codes: ["action": "install", "outcome": outcome], flags: ["changed": true])
+            check(overview(.restoreExecute, [item]).activity.receipts.isEmpty)
+        }
+        let verified = OperationLogFacts(codes: ["action": "verify", "effect_status": "verified"], flags: ["changed": true])
+        check(overview(.restoreExecute, [verified]).activity.receipts.isEmpty)
+        var coverage = OperationLogRecord(.event)
+        coverage.eventType = "coverage_record"; coverage.sequence = 4
+        coverage.facts = .init(codes: ["domain": "shell-zsh", "scope": "item", "support": "supported"])
+        let title = LogEventQuery.title(coverage)
+        check(title == "Shell (Zsh) · Scope coverage · Item · Supported")
+        coverage.facts?.codes["scope"] = "operation"
+        check(LogEventQuery.title(coverage) != title && LogEventQuery(text: "Supported").matches(coverage, operation: .restoreExecute))
+        let backup = OperationLogFacts(codes: ["domain": "vscode-settings", "effect_scope": "target",
+            "effect_status": "not_committed"], flags: ["backup_published": true])
+        let change = overview(.restoreExecute, [backup])
+        check(!change.activity.published && change.activity.receipts.first?.text == "Backup saved · Target not replaced")
+        check(LogLabels.duration(Date(timeIntervalSince1970: 2), Date(timeIntervalSince1970: 1)) == nil)
+        print("PASS: typed consequences, distinct owners, missing evidence, active operations, warnings, SSH conflict and damage")
+    }
+
+    @MainActor static func minimalChecks() async throws {
+        overviewChecks()
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
+            .appendingPathComponent("log-ux-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OperationLogStore(directory: root)
+        let failure = try LogUXFixture.write(LogUXFixture.records(failure: true), to: root)
+        let success = try LogUXFixture.write(LogUXFixture.records(failure: false), to: root)
+        let model = OperationLogViewerModel(store: store, target: failure)
+        defer { model.close() }
+        await model.refreshHistory()
+        check(model.selectedID == failure && model.history.first?.id == success)
+        check(model.history.allSatisfy { $0.needsInspection && $0.finish == nil })
+        await model.inspectHistory(model.history[0])
+        check(model.history[0].finish?.exitCode == 0 && model.selectedID == failure)
+        // Exercise keyboard routing before the last preview closes and AppKit relinquishes focus.
+        try await renderChecks(store, failure: failure, success: success)
+        for id in [failure, success] {
+            let failed = id == failure
+            model.select(id)
+            await model.waitForReport()
+            let overview = LogOverview(report: model.report, active: false)
+            let source = try await store.read(id)
+            check(!source.damaged && overview.activity.count == (failed ? 474 : 461))
+            check(source.records.filter { $0.eventType == "verification_record" }.count == 156)
+            check(overview.matched == (failed ? "153 of 155 requirements matched. Two mismatches." : "155 of 155 requirements matched."))
+            check(overview.limited && overview.activity.missingPredicates == 4 && overview.activity.skipped == 2)
+            check(overview.limitations.contains("Dropped events: 0") && !overview.report.truncated)
+            check(overview.consequence == (failed ? "Configuration published. Some changes were applied." :
+                "Configuration published. Changes confirmed in Homebrew and VS Code Settings."))
+            check(overview.finish?.exitCode == (failed ? 2 : 0) && overview.finish?.terminalValid == true)
+            check(overview.totals.counts["verification"]?["warning_count"] == (failed ? 2 : 0))
+            check(overview.totals.counts["execution"]?["warning_count"] == (failed ? 1 : 0))
+            check(overview.totals.counts["execution"]?["error_count"] == (failed ? 2 : 0))
+            if failed {
+                check(overview.headline == "Rebuild failed")
+                check(overview.areas.map(\.title) == ["VS Code Settings", "Shell (Zsh)", "App Store"])
+                check(overview.areas.map(\.summary) == ["Restore failed. File contents differ.",
+                    "Apply failed. All 19 checks passed.", "One app requires manual installation."])
+                check(LogEventQuery.title(source.records.first { $0.sequence == 147 }!) == "VS Code Settings · Restore · Failed")
+                let links = overview.areas.flatMap(\.issues).flatMap(\.locations).compactMap(\.sequence)
+                check(Set(links) == [103,116,147,149,150,151,287,288,389,390])
+                check(Set(overview.overall.flatMap(\.locations).compactMap(\.sequence)) == [154,155,472])
+                check(overview.activity.receipts.filter { !$0.module }.count == 11)
+            } else {
+                check(overview.areas.isEmpty && overview.headline == "Rebuild completed")
+                check(overview.activity.receipts.compactMap { $0.position.sequence } == [53,74,137])
+                check(overview.activity.receipts.filter { !$0.module }.count == 1)
+                check(overview.activity.settingsCheck?.sequence == 375)
+            }
+            let export = DiagnosticReportModel(id: id, store: store)
+            await export.refresh()
+            let snapshot = export.snapshot!
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            var index = LogEventIndex(id: id, generation: model.generation, query: LogEventQuery())
+            try await index.extend(through: model.report, readPage: model.eventReader)
+            var seen = 0
+            for number in 0...index.last {
+                let rows = try await index.page(number, report: model.report, readPage: model.eventReader)
+                check(rows.count <= LogEventIndex.pageSize)
+                for row in rows {
+                    let before = source.records[seen]
+                    check(row.id.ordinal == seen && row.id.operation == id)
+                    check(try encoder.encode(row.record) == encoder.encode(before))
+                    check(OperationLogPresentation.details(row.record) == OperationLogPresentation.details(before))
+                    seen += 1
+                }
+            }
+            check(seen == source.records.count && index.count == seen)
+            let queries = [LogEventQuery(text: "#53"), LogEventQuery(text: "VS Code Settings", type: "Verification record"),
+                LogEventQuery(text: "file_content"), LogEventQuery(text: "nonexistent"), LogEventQuery(focus: .gaps),
+                LogEventQuery(domain: "shell-zsh", focus: .issues), LogEventQuery(focus: .changes)]
+            for (query, expected) in zip(queries, [1, 1, 1, 0, 6, failed ? 3 : 0, failed ? 13 : 4]) {
+                var filtered = LogEventIndex(id: id, generation: model.generation, query: query)
+                try await filtered.extend(through: model.report, readPage: model.eventReader)
+                precondition(filtered.count == expected, "\(query) got \(filtered.count), expected \(expected)")
+            }
+            model.openReport()
+            check(model.diagnosticRequest?.id == id)
+            model.diagnosticRequest = nil
+            model.select(id == failure ? success : failure)
+            await model.waitForReport()
+            try await snapshotChecks(export, snapshot: snapshot, id: id, root: root)
+        }
+        print("PASS: both legacy histories, exact saved order, detail fields, issue links, change evidence, filter counts and immutable report bytes")
+        try await longSearch(store, other: success)
+    }
+
+    @MainActor static func longSearch(_ store: OperationLogStore, other: UUID) async throws {
+        let request = CoreRequest(.environmentCompareBundle(path: "/private/fixture"))
+        let session = store.begin(request, coreVersion: nil)
+        let model = OperationLogViewerModel(store: store, target: session.id)
+        defer { model.close() }
+        let browser = LogEventBrowser()
+        let gate = DelayedLogPage()
+        let read = model.eventReader
+        session.receive(try event(1, "started", id: request.operationID))
+        for i in 2...850 {
+            let problem = i == 7 || i == 843
+            session.receive(try event(i, problem ? "diagnostic_record" : "verification_record", id: request.operationID,
+                data: problem ? ["severity": .string("error"), "code": .string(i == 7 ? "observation_failed" : "internal_error")] :
+                    ["conformity": .string("verified")]))
+            if i % 40 == 0 { _ = try await store.page(session.id) }
+        }
+        await model.waitForReport()
+        func search(_ query: LogEventQuery, _ target: LogPosition? = nil) -> LogEventRequest {
+            LogEventRequest(generation: model.generation, query: query, number: target.map { $0.ordinal / LogEventIndex.pageSize },
+                count: model.report.activity.count, damaged: false, target: target)
+        }
+        let early = model.report.issues.first!.locations[0]
+        check(early.sequence == 7 && model.report.issues.last?.locations.first?.sequence == 843)
+        let original = search(LogEventQuery(text: "observation_failed"))
+        let oldReport = model.report
+        let stale = Task { await browser.load(original, id: session.id, report: oldReport) { id, cursor in
+            await gate.pause()
+            return try await read(id, cursor)
+        } }
+        while !(await gate.waiting) { await Task.yield() }
+        model.select(other); model.select(session.id)
+        await model.waitForReport()
+        await browser.load(search(LogEventQuery(), early), id: session.id, report: model.report, readPage: read)
+        await gate.release(); await stale.value
+        check(browser.result?.index.generation == model.generation && model.generation != original.generation)
+        check(browser.result?.rows.contains { $0.record.sequence == 7 } == true && browser.result?.missing == false)
+        let query = LogEventQuery(text: "observation_failed")
+        await browser.load(search(query), id: session.id, report: model.report, readPage: read)
+        check(browser.result?.index.count == 1 && browser.result?.rows.first?.record.sequence == 7)
+        session.receive(try event(851, "diagnostic_record", id: request.operationID,
+            data: ["severity": .string("error"), "code": .string("observation_failed")]))
+        session.receive(try event(852, "result", id: request.operationID))
+        let terminal = try event(853, "completed", id: request.operationID)
+        session.receive(terminal)
+        _ = await session.finish(outcome(terminal), error: nil)
+        await model.waitForReport()
+        await browser.load(search(query), id: session.id, report: model.report, readPage: read)
+        check(browser.result?.rows.compactMap { $0.record.sequence } == [7,851] && !browser.failed)
+        check(model.report.checkedFinish?.schema == 2)
+        check(LogOverview(report: model.report, active: false).limitations.isEmpty)
+        let missing = OperationLogViewerModel(store: store, target: UUID())
+        await missing.refreshHistory(); await missing.waitForReport()
+        check(missing.report.unavailable && missing.selectedID != other)
+        missing.close()
+        print("PASS: bounded search across 850+ events, isolated A-B-A, early link, active growth, schema 2 finish, missing history")
+    }
+
+    @MainActor static func snapshotChecks(_ export: DiagnosticReportModel, snapshot: DiagnosticReportSnapshot,
+                                           id: UUID, root: URL) async throws {
+        // The preview, clipboard and file must all use these same bytes after
+        // the list was filtered and a different operation became current.
+        let preview = NSHostingView(rootView: DiagnosticReportText(utf8: snapshot.utf8))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = preview
+        window.orderFront(nil)
+        defer { window.close() }
+        func textView(_ view: NSView) -> NSTextView? {
+            (view as? NSTextView) ?? view.subviews.lazy.compactMap(textView).first
+        }
+        preview.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        guard let text = textView(preview) else { preconditionFailure("Missing report preview") }
+        check(!text.isEditable && text.isSelectable && Data(text.string.utf8) == snapshot.utf8)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        check(export.copy(to: board) && board.data(forType: .string) == snapshot.utf8)
+        let destination = root.appendingPathComponent("report-\(id).txt")
+        await export.save(to: nil)
+        check(!FileManager.default.fileExists(atPath: destination.path))
+        await export.save(to: root.appendingPathComponent("missing/report.txt"))
+        check(export.saveFailed && export.snapshot?.utf8 == snapshot.utf8)
+        await export.save(to: destination)
+        check(!export.saveFailed)
+        check(try Data(contentsOf: destination) == snapshot.utf8)
+        check(export.snapshot?.utf8 == snapshot.utf8 && export.snapshot?.operationID == id)
+        export.close()
+    }
+
+    static func historyEntry(_ operation: CoreOperation, _ start: Date, _ outcome: String = "completed",
+                             incomplete: Bool = false, duration: TimeInterval = 25) -> OperationLogHistory {
+        var header = OperationLogRecord(.header, time: start)
+        let id = UUID()
+        header.operation = operation
+        header.storageID = id
+        var end = OperationLogRecord(.finish, time: start.addingTimeInterval(duration))
+        end.eventType = outcome
+        end.exitCode = outcome == "failed" ? 2 : outcome == "cancelled" ? 130 : 0
+        end.terminalValid = true
+        end.incomplete = incomplete
+        return OperationLogHistory(id: id, header: header, finish: end, incomplete: incomplete)
+    }
+
+    @MainActor static func dayModelChecks() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+        let now = date(2026, 3, 9)
+        let start = date(2026, 3, 8, 23, 59)
+        let values = [historyEntry(.restoreExecute, start, "failed", duration: 200),
+            historyEntry(.captureExecute, start, "failed"),
+            historyEntry(.restorePrepare, start, incomplete: true),
+            historyEntry(.secureCheckCompare, start, "cancelled"),
+            historyEntry(.capturePrepare, start),
+            historyEntry(.secureCheckInventory, start)]
+        let selected = values[0].id, live = values[4].id
+        let browser = LogHistoryBrowser()
+        browser.changeCalendar(calendar, now: now, selected: selected)
+        let rows = OperationLogHistoryList.sorted(values + [values[0]])
+        browser.update(rows, selected: selected, active: live, refresh: true)
+        check(browser.days.count == 1 && browser.days[0].title == "Yesterday")
+        check(browser.days[0].rows.count == 6 && browser.days[0].failures == 2)
+        check(rows.map(\.id) == values.map(\.id).sorted { $0.uuidString < $1.uuidString })
+        check(rows.allSatisfy { $0.header.operationID == nil })
+        check(LogDay(date(2026, 3, 8), calendar: calendar).title(now: now, calendar: calendar) == "Yesterday")
+        check(LogDay(now, calendar: calendar).title(now: now, calendar: calendar) == "Today")
+        check(LogDay.unknown.title(now: now, calendar: calendar) == "Unknown date")
+        let current = LogDay(date(2026, 1, 1), calendar: calendar)
+        let previous = LogDay(date(2025, 1, 1), calendar: calendar)
+        check(current != previous && previous.title(now: now, calendar: calendar).contains("2025"))
+        check(LogDay(date(2025, 12, 31), calendar: calendar).title(now: date(2026, 1, 1), calendar: calendar).contains("2025"))
+        let day = browser.days[0].id
+        browser.toggle(day)
+        check(browser.expanded.isEmpty && browser.day(of: selected) == day)
+        browser.update(rows, selected: selected, active: live, refresh: true)
+        check(browser.expanded.isEmpty)
+        browser.setFilter(.init(failedOnly: true), selected: selected)
+        check(browser.count == 2 && browser.expanded == [day])
+        browser.setFilter(.init(kind: .rebuild, failedOnly: true), selected: selected)
+        check(browser.countText == "1 of 6" && browser.visible == [selected])
+        browser.setFilter(.init(kind: .check, failedOnly: true), selected: selected)
+        check(browser.days.isEmpty && browser.hidden(selected))
+        browser.setFilter(.init(kind: .check), selected: selected)
+        check(browser.count == 2 && browser.days.first?.failures == 0)
+        browser.setFilter(.init(kind: .capture), selected: selected)
+        check(browser.count == 2 && browser.days.first?.failures == 1)
+        browser.setFilter(.init(), selected: selected)
+        check(browser.expanded.isEmpty)
+        browser.setFilter(.init(kind: .capture), selected: selected)
+        browser.setFilter(.init(), selected: values[1].id)
+        check(browser.expanded == [day] && browser.anchor == .row(values[1].id))
+        var utc = calendar
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        browser.changeCalendar(utc, now: now, selected: selected)
+        check(browser.days[0].title == "Today" && browser.expanded == [browser.days[0].id])
+        browser.changeCalendar(utc, now: now.addingTimeInterval(24 * 3600), selected: selected)
+        check(browser.days[0].title == "Yesterday")
+        let midnight = historyEntry(.captureExecute, now)
+        browser.changeCalendar(calendar, now: now, selected: selected)
+        browser.update([midnight] + rows, selected: selected, active: live, refresh: true)
+        check(browser.days.map(\.title) == ["Today", "Yesterday"] && browser.day(of: selected) == day)
+        let kinds: [LogHistoryKind: Set<CoreOperation>] = [
+            .capture: [.capturePrepare, .captureExecute, .captureScriptInspect, .captureIdentityInspect],
+            .rebuild: [.bundleInspect, .restorePrepare, .restoreExecute, .secureRestoreCompare, .secureRestoreInventory, .sshRestoreReview],
+            .check: [.environmentCompare, .secureCheckInventory, .secureCheckCompare],
+            .all: Set(CoreOperation.allCases)]
+        for (kind, expected) in kinds {
+            check(Set(CoreOperation.allCases.filter { kind.includes($0) }) == expected)
+        }
+        var interrupted = values[0].finish!
+        interrupted.exitCode = 130
+        let stopped = OperationLogHistory(id: selected, header: values[0].header, finish: interrupted, incomplete: true)
+        browser.update([stopped], selected: selected, active: nil, refresh: true)
+        check(browser.days.first?.failures == 0)
+        browser.setFilter(.init(failedOnly: true), selected: selected)
+        browser.update([values[0]], selected: selected, active: selected, refresh: true)
+        check(browser.count == 0)
+        browser.update([values[0]], selected: selected, active: nil, refresh: true)
+        check(browser.visible == [selected])
+        print("PASS: storage IDs, operation matrix, six outcomes, calendar rollover, DST, time zone and live completion")
+    }
+
+    @MainActor static func historyDaysChecks() async throws {
+        dayModelChecks()
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
+            .appendingPathComponent("log-days-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let calendar = Calendar.current
+        let a = LogUXFixture.rebuild(true)
+        let liveTime = calendar.date(byAdding: .day, value: -6, to: a[0].time)!
+        let store = OperationLogStore(directory: root, now: { liveTime })
+        let selected = try LogUXFixture.write(a, to: root)
+        let success = try LogUXFixture.write(LogUXFixture.rebuild(false), to: root)
+        let capture = try LogUXFixture.write(LogUXFixture.capture(), to: root)
+        let start = a[0].time
+        func write(_ item: OperationLogHistory) throws {
+            let finish = item.finish!
+            let types = finish.eventType == "failed" ? ["started", "failed"] : ["started", "result", "completed"]
+            let events = types.enumerated().map { index, type in
+                var event = OperationLogRecord(.event, time: item.header.time)
+                event.sequence = index + 1
+                event.eventType = type
+                return event
+            }
+            _ = try LogUXFixture.write([item.header] + events + [finish], to: root)
+        }
+        try write(historyEntry(.secureRestoreCompare, start.addingTimeInterval(350), incomplete: true, duration: 50))
+        try write(historyEntry(.restorePrepare, start.addingTimeInterval(314), incomplete: true, duration: 37))
+        try write(historyEntry(.secureCheckInventory, start.addingTimeInterval(-1110), duration: 0.7))
+        try write(historyEntry(.environmentCompare, start.addingTimeInterval(-1170)))
+        for (day, count) in [(1, 11), (-1, 12), (-2, 10), (-3, 10), (-4, 11), (-5, 17), (-6, 21)] {
+            let time = calendar.date(byAdding: .day, value: day, to: start)!
+            for n in 0..<count {
+                let operation: CoreOperation = [.capturePrepare, .environmentCompare, .bundleInspect, .secureCheckCompare][n % 4]
+                let failed = (n == 0 && [-1, -3, -5].contains(day)) || (n == 2 && day == -3)
+                try write(historyEntry(operation, time.addingTimeInterval(Double(n) + 60), failed ? "failed" : "completed"))
+            }
+        }
+        let request = CoreRequest(.capturePrepare(selection: nil))
+        let active = store.begin(request, coreVersion: nil)
+        active.receive(try event(1, "started", id: request.operationID))
+        check(try await store.page(active.id).active)
+        let all = try await store.history(previewsOnly: true)
+        check(all.count == 100 && Set(all.map(\.id)).count == 100)
+        try await renderChecks(store, failure: selected, success: success, capture: capture, oneWindow: true, activeFixture: active)
+        let terminal = try event(2, "failed", id: request.operationID, data: ["code": .string("cancelled")])
+        active.receive(terminal)
+        _ = await active.finish(outcome(terminal), error: nil)
+
+        let single = root.appendingPathComponent("single")
+        try FileManager.default.createDirectory(at: single, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let singleStore = OperationLogStore(directory: single)
+        for n in 0..<100 {
+            let item = historyEntry(.restoreExecute, start.addingTimeInterval(Double(n / 2)), n == 0 ? "failed" : "completed")
+            _ = try LogUXFixture.write([item.header, item.finish!], to: single)
+        }
+        let reader = OperationLogViewerModel(store: singleStore, target: nil)
+        await reader.refreshHistory(); await reader.waitForReport()
+        let browser = reader.historyBrowser
+        check(browser.days.count == 1 && browser.visible.count == 100 && browser.days[0].failures == 1)
+        check(Set(browser.timeLabels.values).count == 100)
+        let last = reader.history.last!.id
+        browser.setAll(false)
+        check(browser.visible.isEmpty && browser.count == 100)
+        browser.setAll(true)
+        reader.pick(last); await reader.waitForReport()
+        check(reader.canReport && reader.report.activity.header?.storageID == last)
+        try await pinnedDayCheck(reader, store: singleStore)
+
+        // Deferred results arrive through the real bounded inspection queue.
+        // No matches in the first batch must not hide the rest of the history.
+        let sorted = OperationLogHistoryList.sorted(try await singleStore.history())
+        let delayed = sorted.filter { $0.finish?.eventType == "completed" }.prefix(4)
+            + sorted.filter { $0.finish?.eventType == "failed" }
+        let headers = delayed.map { OperationLogHistory(id: $0.id, header: $0.header, finish: nil, incomplete: true, needsInspection: true) }
+        let pending = OperationLogViewerModel(store: singleStore, target: headers.first!.id, readHistory: { headers })
+        defer { pending.close() }
+        await pending.refreshHistory()
+        let filtered = pending.historyBrowser
+        filtered.setFilter(.init(failedOnly: true), selected: pending.selectedID)
+        check(filtered.partial && filtered.count == 0 && filtered.pending.count == 5 && filtered.countText.contains("loaded"))
+        for entry in filtered.pending.prefix(4) { pending.scheduleInspection(entry) }
+        for _ in 0..<60 where filtered.pending.count > 1 { try await Task.sleep(for: .milliseconds(30)) }
+        check(filtered.pending.count == 1 && filtered.partial && filtered.days.isEmpty)
+        pending.scheduleInspection(filtered.pending[0])
+        for _ in 0..<60 where filtered.partial { try await Task.sleep(for: .milliseconds(30)) }
+        check(!filtered.partial && filtered.countText == "1 of 5" && filtered.visible == [delayed.last!.id])
+        print("PASS: one-day 100 entries, distinct tied timestamps, empty first result batch and later match")
+        for days in [1, 5] { try await capacityChecks(root, days: days) }
+    }
+
+    @MainActor static func capacityChecks(_ root: URL, days: Int) async throws {
+        let suite = "macseed.history.capacity." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let folder = root.appendingPathComponent("capacity-\(days)")
+        let calendar = Calendar.current
+        let noon = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000)).addingTimeInterval(43200)
+        let store = OperationLogStore(directory: folder, historyPreferences: preferences, now: { noon })
+        let request = CoreRequest(.restoreExecute(path: "/private/fixture", disabledGroups: [], includeSecure: false, preparedID: "fixture"))
+        let oldest = store.begin(request, coreVersion: nil)
+        oldest.receive(try event(1, "started", id: request.operationID))
+        oldest.receive(try event(2, "result", id: request.operationID))
+        let end = try event(3, "completed", id: request.operationID)
+        oldest.receive(end)
+        check(await oldest.finish(outcome(end), error: nil) == .complete)
+        var failed: UUID?
+        for n in 1..<500 {
+            let day = calendar.date(byAdding: .day, value: n * days / 500, to: noon)!
+            var header = historyEntry(.restoreExecute, day.addingTimeInterval(Double(n))).header
+            if (1...5).contains(n) {
+                var large = LogUXFixture.rebuild(n == 1)
+                large[0] = header
+                let id = try LogUXFixture.write(large, to: folder)
+                if n == 1 { failed = id }
+            } else {
+                header.schema = 2
+                _ = try LogUXFixture.write([header], to: folder)
+            }
+        }
+        let model = OperationLogViewerModel(store: store, target: oldest.id)
+        defer { model.close() }
+        await model.refreshHistory(); await model.waitForReport()
+        let browser = model.historyBrowser
+        check(browser.countText == "500 operations" && browser.days.count == days)
+        browser.setAll(true)
+        check(browser.visible.count == 500 && browser.visible.last == oldest.id)
+        check(model.canReport && model.report.checkedFinish?.terminalValid == true)
+        browser.setFilter(.init(failedOnly: true), selected: oldest.id)
+        check(browser.count == 0 && browser.pending.count == 5 && browser.pending.last?.id == failed)
+        for entry in browser.pending.prefix(4) { model.scheduleInspection(entry) }
+        for _ in 0..<100 where browser.pending.count > 1 { try await Task.sleep(for: .milliseconds(30)) }
+        check(browser.partial && browser.pending.count == 1 && browser.countText == "0 of 499 loaded")
+        model.scheduleInspection(browser.pending[0])
+        for _ in 0..<100 where browser.partial { try await Task.sleep(for: .milliseconds(30)) }
+        check(browser.countText == "1 of 500" && browser.day(of: failed) != nil)
+        check(browser.hidden(oldest.id) && model.canReport)
+        browser.setFilter(.init(), selected: oldest.id)
+        try await pinnedDayCheck(model, store: store)
+        // The native host closes its reader on disappearance. Reopen with
+        // a fresh reader and exercise a real removal while Report is open.
+        let selected = OperationLogViewerModel(store: store, target: oldest.id)
+        defer { selected.close() }
+        await selected.refreshHistory(); await selected.waitForReport()
+        selected.openReport()
+        check(selected.canReport && selected.diagnosticRequest?.id == oldest.id)
+        check(try await store.setHistoryLimit(250) == .needsConfirmation)
+        check(try await store.setHistoryLimit(250, confirmed: true) == .saved)
+        check(try await store.read(oldest.id).checkedFinish != nil)
+        await selected.refreshHistory()
+        check(selected.history.count == 250 && selected.selectedID == oldest.id && selected.report.unavailable)
+        check(!selected.canReport && selected.diagnosticRequest == nil && selected.report.activity.header == nil)
+        check(!selected.history.contains { $0.id == oldest.id })
+        print("PASS: 500 operations across \(days) day(s), oldest accessible, deferred 4+1, rotation invalidates selected Report")
+    }
+
+    @MainActor static func pinnedDayCheck(_ model: OperationLogViewerModel, store: OperationLogStore) async throws {
+        let runtime = CoreRuntime(operationLogs: store)
+        let host = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: model.selectedID, model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host; window.isReleasedWhenClosed = false; window.orderFront(nil)
+        defer { window.close() }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(300))
+            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap(scrolls)
+        }
+        try await settle()
+        let browser = model.historyBrowser
+        let day = browser.days.last!.id
+        let history = scrolls(host).min { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }!
+        let last = model.history.last!.id
+        browser.setAll(false)
+        try await settle()
+        check(browser.expanded.isEmpty)
+        browser.reveal(last)
+        try await settle()
+        check(history.contentView.bounds.minY > 0)
+        guard let header = browser.frames[.day(day)], let selected = browser.frames[.row(last)] else {
+            preconditionFailure("Missing pinned header or last row")
+        }
+        check(abs(header.minY) <= 1 && selected.minY >= header.maxY - 1)
+        check(selected.maxY <= history.contentView.bounds.height + 1)
+        let mid = history.contentView.bounds.minY / 2
+        history.contentView.scroll(to: NSPoint(x: 0, y: mid))
+        history.reflectScrolledClipView(history.contentView)
+        try await settle()
+        check(abs(browser.frames[.day(day)]!.minY) <= 1)
+        let previous = browser.anchor
+        browser.setFilter(.init(kind: .check), selected: last)
+        try await settle()
+        check(browser.count == 0 && browser.hidden(last) && model.canReport)
+        browser.setFilter(.init(), selected: last)
+        try await settle()
+        check(previous != nil && previous == browser.anchor && model.selectedID == last)
+        print("PASS: pinned day, last row after Collapse All, no occlusion and anchor restored after reset")
+    }
+
+    @MainActor static func oneWindowChecks() async throws {
+        var layout = LogHistoryLayout()
+        check(!layout.hidden && layout.button == "Hide History")
+        layout.toggle()
+        check(layout.hidden && layout.button == "Show History")
+        layout.toggle()
+        check(!layout.hidden && layout.button == "Hide History")
+        check(LogHistoryLayout.sidebarWidth(800) > 0 && LogHistoryLayout.sidebarWidth(940) > 0)
+        print("PASS: explicit History visibility and persistent sidebar")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
+            .appendingPathComponent("log-single-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OperationLogStore(directory: root)
+        let ids = try [LogUXFixture.capture(), LogUXFixture.rebuild(true), LogUXFixture.rebuild(false)].map {
+            try LogUXFixture.write($0, to: root)
+        }
+        try await renderChecks(store, failure: ids[1], success: ids[2], capture: ids[0], oneWindow: true)
+        try await historyLifecycleChecks(ids, store: store, root: root)
+    }
+
+    @MainActor static func historyLifecycleChecks(_ ids: [UUID], store: OperationLogStore, root: URL) async throws {
+        let a = ids[1], b = ids[2]
+        let runtime = CoreRuntime(operationLogs: store)
+        let controller = OperationLogWindowController()
+        controller.open(runtime: runtime, target: a)
+        guard let window = controller.window as? OperationLogWindow, let viewer = window.viewer else {
+            preconditionFailure("Missing shared log window")
+        }
+        await viewer.refreshHistory(); await viewer.waitForReport()
+        check(viewer.selectedID == a && viewer.report.activity.count == 474)
+        viewer.reading.visit.summary.details = true
+        let first = viewer.generation
+        let sidebar = viewer.historyBrowser
+        sidebar.setFilter(.init(kind: .capture), selected: a)
+        sidebar.setAll(false)
+        let position = sidebar.anchor
+        let epoch = viewer.historyEpoch
+        for minimize in [false, true] {
+            if minimize {
+                window.miniaturize(nil)
+                for _ in 0..<30 where !window.isMiniaturized { try await Task.sleep(for: .milliseconds(30)) }
+                check(window.isMiniaturized)
+            }
+            controller.open(runtime: runtime, target: nil)
+            for _ in 0..<30 where window.isMiniaturized { try await Task.sleep(for: .milliseconds(30)) }
+            check(controller.window === window && window.isVisible && !window.isMiniaturized)
+            check(viewer.selectedID == a && viewer.generation == first && viewer.historyEpoch == epoch)
+            check(viewer.reading.visit.summary.details && viewer.canReport && sidebar.filter.kind == .capture)
+            check(sidebar.expanded.isEmpty && sidebar.anchor == position)
+        }
+        print("PASS: visible and minimized Settings re-entry preserves window, hidden selection, disclosures, filter and anchor")
+        let point = LogPosition(LogUXFixture.rebuild(true)[472], 472)
+        controller.open(runtime: runtime, target: a, events: .init(active: false, target: point))
+        check(viewer.reading.visit.events.number == 7 && viewer.reading.visit.events.target == point)
+        controller.open(runtime: runtime, target: b)
+        check(viewer.report.loading && !viewer.canReport && viewer.report.activity.count == 0)
+        check(viewer.rows.isEmpty && !viewer.reading.visit.all && !viewer.reading.visit.summary.details)
+        await viewer.waitForReport()
+        check(viewer.canReport && viewer.report.activity.count == 461)
+        viewer.openReport()
+        controller.open(runtime: runtime, target: a, events: .init(active: false, filter: .issues))
+        check(viewer.diagnosticRequest?.id == b)
+        viewer.diagnosticRequest = nil
+        await viewer.waitForReport()
+        check(viewer.reading.visit.all && viewer.reading.visit.events.query.focus == .issues)
+        check(viewer.reading.visit.events.target == nil && viewer.reading.visit.summary.details)
+        let missing = UUID()
+        controller.open(runtime: runtime, target: missing)
+        await viewer.refreshHistory(); await viewer.waitForReport()
+        check(viewer.selectedID == missing && viewer.report.unavailable && !viewer.canReport && viewer.rows.isEmpty)
+        check(viewer.report.activity.header == nil && viewer.report.issues.isEmpty)
+        controller.open(runtime: runtime, target: ids[0])
+        await viewer.waitForReport()
+        check(viewer.report.activity.header?.storageID == ids[0] && controller.window === window)
+        check(!viewer.layout.hidden)
+        viewer.toggleHistory()
+        window.setContentSize(NSSize(width: 940, height: 720))
+        controller.open(runtime: runtime, target: nil)
+        check(viewer.layout.hidden && controller.window === window)
+        window.close()
+        check(!viewer.canReport && runtime.state == .idle)
+        // Simulate the old saved frame on this closed window, without using autosave.
+        window.contentMinSize = NSSize(width: 680, height: 480)
+        window.setContentSize(NSSize(width: 680, height: 520))
+        check(window.contentRect(forFrameRect: window.frame).width == 680)
+        controller.open(runtime: runtime, target: a)
+        let repaired = window.contentRect(forFrameRect: window.frame)
+        check(window.contentMinSize == NSSize(width: 800, height: 480) && repaired.width >= 800 && repaired.height >= 520)
+        guard let reopened = window.viewer else { preconditionFailure("Missing reopened viewer") }
+        await reopened.refreshHistory(); await reopened.waitForReport()
+        check(controller.window === window && reopened.layout.hidden && reopened.selectedID == a && reopened.canReport)
+        window.setContentSize(NSSize(width: 800, height: 480))
+        check(reopened.layout.hidden && reopened.layout.button == "Show History")
+        reopened.toggleHistory()
+        check(!reopened.layout.hidden && reopened.layout.button == "Hide History" && reopened.selectedID == a)
+        window.close()
+        print("PASS: Hide History, resize, Settings, close, direct reopen and Show History")
+        print("PASS: Settings, View Log, explicit event and filter priority, missing ID, reuse and Report binding")
+
+        let gate = DelayedLogPage()
+        let staleHistory = try await store.history(previewsOnly: true)
+        var firstRead = true
+        let model = OperationLogViewerModel(store: store, target: a, readHistory: {
+            if firstRead { firstRead = false; await gate.pause(); return staleHistory }
+            return try await store.history(previewsOnly: true)
+        })
+        defer { model.close() }
+        let delayed = Task { await model.refreshHistory() }
+        while !(await gate.waiting) { await Task.yield() }
+        func client(_ time: Date) throws -> UUID {
+            var header = OperationLogRecord(.header, time: time)
+            header.storageID = UUID(); header.operation = .captureScriptInspect
+            var end = OperationLogRecord(.finish, time: time.addingTimeInterval(0.1))
+            end.runtimeError = "request_too_large"; end.terminalValid = false
+            end.verificationStatus = "not_run"; end.detailStatus = "not_run"
+            end.processLaunched = false; end.incomplete = true
+            return try LogUXFixture.write([header, end], to: root)
+        }
+        let day = Date(timeIntervalSince1970: 1_800_100_000)
+        let left = try client(day), right = try client(day)
+        for n in 1...42 { _ = try client(day.addingTimeInterval(Double(n))) }
+        await model.refreshHistory()
+        await gate.release(); await delayed.value
+        await model.waitForReport()
+        check(model.history.count == 47 && model.history.last?.id == ids[0] && model.selectedID == a)
+        let same = model.history.filter { $0.header.time == day }
+        check(same.map(\.id) == [left, right].sorted { $0.uuidString < $1.uuidString })
+        check(same.allSatisfy { $0.header.operationID == nil })
+        let labels = OperationLogHistoryList.timeLabels(same)
+        check(labels.count == 2 && labels[left] != labels[right])
+        model.pick(left); await model.waitForReport()
+        model.reading.visit.summary.timeline = true
+        model.pick(right); await model.waitForReport()
+        check(!model.reading.visit.summary.timeline && model.report.activity.header?.storageID == right)
+        model.pick(left); await model.waitForReport()
+        check(model.reading.visit.summary.timeline && model.report.activity.header?.storageID == left)
+        model.pick(a); await model.waitForReport()
+        let stale = model.reading
+        stale.visit.summary.changes = true
+        let oldGeneration = model.generation
+        let readGate = DelayedLogPage()
+        let browser = LogEventBrowser()
+        let oldReport = model.report
+        let oldInput = LogEventRequest(generation: oldGeneration, query: LogEventQuery(text: "#147"),
+            number: 0, count: 474, damaged: false, target: nil)
+        let early = Task {
+            await browser.load(oldInput, id: a, report: oldReport, readPage: { id, cursor in
+                let page = try await store.page(id, after: cursor)
+                await readGate.pause()
+                return page
+            })
+        }
+        while !(await readGate.waiting) { await Task.yield() }
+        model.pick(b); await model.waitForReport(); model.pick(a); await model.waitForReport()
+        stale.visit.summary.changes = false
+        check(model.generation != oldGeneration && model.reading.visit.summary.changes)
+        let latest = LogEventRequest(generation: model.generation, query: LogEventQuery(text: "#472"),
+            number: 0, count: 474, damaged: false, target: nil)
+        await browser.load(latest, id: a, report: model.report, readPage: model.eventReader)
+        await readGate.release(); await early.value
+        check(browser.result?.rows.map(\.id.ordinal) == [472] && browser.result?.index.generation == model.generation)
+        print("PASS: delayed history, same timestamp without Core IDs, stale disclosure, reverse A-B-A page and search")
+
+        let reportGate = DelayedLogPage()
+        let export = DiagnosticReportModel(id: a, store: store, read: { id, cursor in
+            let page = try await store.page(id, after: cursor)
+            await reportGate.pause()
+            return page
+        })
+        let pending = Task { await export.refresh() }
+        while !(await reportGate.waiting) { await Task.yield() }
+        export.close()
+        model.pick(b); await model.waitForReport()
+        let environment = DiagnosticReportEnvironment(version: "3.4.0", build: "1",
+            macOS: .init(majorVersion: 14, minorVersion: 4, patchVersion: 0), architecture: "arm64")
+        let current = DiagnosticReportModel(id: b, store: store, environment: environment)
+        await current.refresh()
+        await reportGate.release(); await pending.value
+        check(export.snapshot == nil && current.snapshot?.operationID == b)
+        let snapshot = current.snapshot!
+        var fixed = DiagnosticReportBuilder(id: b, environment: environment, date: snapshot.generatedAt)
+        for row in try await store.read(b).records { fixed.receive(row) }
+        check(fixed.snapshot().utf8 == snapshot.utf8)
+        try await snapshotChecks(current, snapshot: snapshot, id: b, root: root)
+        print("PASS: stale Report rejected, fixed environment and timestamp, full snapshot Preview, Copy, Save")
+
+        // The window owns its reader through onDisappear. A later test must
+        // never reopen it while AppKit is still tearing down the host.
+        let longReader = OperationLogViewerModel(store: store, target: b)
+        await longReader.refreshHistory(); await longReader.waitForReport()
+        try await longHistoryChecks(longReader, runtime: runtime, oldest: ids[0], add: { _ = try client(day.addingTimeInterval(120)) })
+        let target = root.appendingPathComponent(a.uuidString + ".jsonl")
+        model.select(a); await model.waitForReport()
+        model.reading.visit.summary.details = true
+        let sameBytes = try Data(contentsOf: target)
+        let before = try await store.page(a).cursor
+        check(model.canReport && model.report.activity.count == 474 && before.inode == model.report.source?.inode)
+        try sameBytes.write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        let after = try await store.page(a).cursor
+        check(before.inode != after.inode)
+        await model.refreshHistory(); await model.waitForReport()
+        check(model.report.unavailable && !model.canReport && model.report.activity.header == nil)
+        model.pick(a); await model.waitForReport()
+        check(!model.reading.visit.summary.details && model.report.activity.count == 474)
+        let broken = try FileHandle(forWritingTo: target)
+        try broken.seekToEnd()
+        try broken.write(contentsOf: Data("broken\n".utf8))
+        try broken.close()
+        await model.refreshHistory(); await model.waitForReport()
+        check(model.report.damaged)
+        try sameBytes.write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        await model.refreshHistory(); await model.waitForReport()
+        check(model.report.unavailable && !model.canReport && model.report.activity.header == nil)
+        model.pick(a); await model.waitForReport()
+        check(!model.report.damaged && model.canReport)
+        try FileManager.default.removeItem(at: target)
+        await model.refreshHistory()
+        check(model.selectedID == a && model.report.unavailable && !model.canReport)
+        check(model.rows.isEmpty && model.report.activity.header == nil && model.report.issues.isEmpty)
+        model.pick(b); await model.waitForReport()
+        check(model.canReport)
+        await model.clear()
+        check(model.selectedID == nil && model.history.isEmpty && !model.canReport && model.reading.visit.summary.open.isEmpty)
+        let empty = OperationLogViewerModel(store: store, target: nil)
+        await empty.refreshHistory()
+        check(empty.historyLoaded && !empty.historyFailed && empty.history.isEmpty && !empty.canReport)
+        let host = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: nil, model: empty))
+        let emptyWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        emptyWindow.isReleasedWhenClosed = false
+        emptyWindow.contentView = host; emptyWindow.orderFront(nil)
+        defer { emptyWindow.close() }
+        try await Task.sleep(for: .milliseconds(260))
+        func menu(_ view: NSView) -> NSMenu? {
+            if let popup = view as? NSPopUpButton, popup.accessibilityLabel() == "History actions" { return popup.menu }
+            return view.subviews.lazy.compactMap(menu).first
+        }
+        let actions = menu(host)
+        check(actions?.item(withTitle: "Refresh History")?.isEnabled == true)
+        check(actions?.item(withTitle: "Clear Logs")?.isEnabled == false)
+        check(empty.layout.button == "Hide History")
+        empty.toggleHistory()
+        check(empty.layout.button == "Show History" && empty.selectedID == nil)
+        empty.toggleHistory()
+        check(!empty.layout.hidden && !empty.canReport)
+        let denied = OperationLogViewerModel(store: nil, target: nil)
+        await denied.refreshHistory()
+        check(denied.historyFailed && !denied.canReport && denied.unavailable)
+        empty.close(); denied.close()
+        print("PASS: replacement, disappearance, successful isolated clear, empty and unavailable history")
+    }
+
+    @MainActor static func longHistoryChecks(_ model: OperationLogViewerModel, runtime: CoreRuntime,
+                                             oldest: UUID, add: () throws -> Void) async throws {
+        let host = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: model.selectedID, model: model)
+            .environment(\.dynamicTypeSize, .accessibility2).environment(\.font, .system(size: 18)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = host; window.isReleasedWhenClosed = false; window.orderFront(nil)
+        defer { window.close() }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(260))
+            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap(scrolls)
+        }
+        try await settle()
+        model.historyBrowser.setAll(true)
+        try await settle()
+        model.historyBrowser.reveal(oldest)
+        model.pick(oldest); await model.waitForReport()
+        model.reading.visit.summary.details = true
+        try await settle()
+        let panes = scrolls(host).sorted { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }
+        check(panes.count == 2)
+        let history = panes[0], detail = panes[1]
+        check(history.contentView.bounds.minY > 0)
+        check(!history.convert(history.bounds, to: host).intersects(detail.convert(detail.bounds, to: host)))
+        let top = history.contentView.bounds.minY
+        detail.contentView.scroll(to: NSPoint(x: 0, y: 88))
+        detail.reflectScrolledClipView(detail.contentView)
+        try await settle()
+        let offset = detail.contentView.bounds.minY
+        check(offset > 0 && abs(history.contentView.bounds.minY - top) <= 1)
+        history.contentView.scroll(to: NSPoint(x: 0, y: top * 0.5))
+        history.reflectScrolledClipView(history.contentView)
+        try await settle()
+        let anchor = model.historyBrowser.anchor
+        check(anchor != nil && abs(detail.contentView.bounds.minY - offset) <= 1)
+        try add()
+        await model.refreshHistory()
+        try await settle()
+        check(model.history.count == 48 && model.historyBrowser.anchor == anchor && model.selectedID == oldest)
+        check(model.reading.visit.summary.details && model.report.activity.count == 24)
+        if let destination = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] {
+            let surface = host.superview ?? host
+            let bitmap = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+            surface.cacheDisplay(in: surface.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to:
+                URL(fileURLWithPath: destination).appendingPathComponent("Minimal-Large.png"), options: .atomic)
+        }
+        print("PASS: long History, oldest row, larger text, independent scroll views, refresh preserves visible anchor")
+    }
+
+    @MainActor static func revisionChecks() async throws {
+        func project(_ records: [OperationLogRecord], active: Bool = false) -> LogOverview {
+            var report = OperationLogReport()
+            records.forEach { report.receive($0) }
+            report.loading = false
+            check(!report.damaged)
+            return LogOverview(report: report, active: active)
+        }
+        let capture = LogUXFixture.capture()
+        let stale = project(capture)
+        check(stale.headline == "Capture failed" && stale.resultText == "The previous scan was out of date.")
+        check(stale.denialConfirmed && stale.nextStep == "Scan again and review your selection.")
+        check(stale.executionLinks.compactMap(\.sequence) == [22] && stale.executionReason == "stale_prepared_capture")
+        check(!stale.limited && stale.areas.isEmpty && stale.verificationLabel == "Unknown")
+        check(stale.stoppedPhase?.value == "Validation" && stale.captureDifference == nil && stale.activity.savedMarkers == 0)
+        var alternate = capture
+        alternate[22].facts?.flags.removeValue(forKey: "publication_occurred")
+        check(!project(alternate).denialConfirmed && project(alternate).consequence == "Publication not confirmed.")
+        alternate[22].facts?.flags["publication_occurred"] = true
+        alternate[22].facts?.codes["code"] = "publication_cleanup_failed"
+        check(project(alternate).consequence == "Bundle published." && project(alternate).headline == "Capture failed")
+        alternate[22].facts?.codes["effect_scope"] = "bundle"
+        alternate[22].facts?.codes["effect_status"] = "not_committed"
+        let conflict = project(alternate)
+        check(conflict.activity.published && !conflict.denialConfirmed && conflict.invalid && !conflict.warnings.isEmpty)
+        alternate = capture
+        alternate[22].facts?.codes["capture_check"] = "source_recheck"
+        alternate[22].facts?.codes["domain"] = "shell-zsh"
+        alternate[22].facts?.codes["discrepancy"] = "shell_observation"
+        check(project(alternate).captureDifference == "Shell (Zsh) · The source could not be confirmed on recheck.")
+        alternate[22].facts?.codes["capture_check"] = "prepared_capture_id"
+        check(project(alternate).captureDifference?.contains("Shell observation differed") == true)
+        alternate = capture
+        alternate.remove(at: 21)
+        check(project(alternate).stoppedPhase?.label == "Last recorded phase")
+        alternate.removeAll { $0.facts?.codes["phase"] != nil }
+        check(project(alternate).stoppedPhase == nil)
+        alternate[alternate.count - 1].droppedEvents = 3
+        check(project(alternate).limited && project(alternate).activity.savedMarkers == 0)
+        let active = project(Array(capture.prefix(21)), active: true)
+        check(active.headline == "Capture in progress" && active.nextStep == nil && active.stoppedPhase == nil)
+        var cancelled = capture
+        cancelled[22].facts?.codes["code"] = "cancelled"
+        cancelled[23].exitCode = 130
+        check(project(cancelled).headline == "Capture cancelled" && project(cancelled).stoppedPhase?.value == "Validation")
+
+        let success = LogUXFixture.rebuild(false)
+        let clean = project(success)
+        check(clean.limited && clean.nextStep == nil && clean.activity.savedMarkers == 2)
+        check(clean.executionLinks.compactMap(\.sequence) == [458])
+        check(clean.changes.map(\.text) == ["1 package installed", "Change reported. File contents matched."])
+        check(clean.changes[0].sources.compactMap(\.sequence) == [53] && clean.changes[0].moduleSources.compactMap(\.sequence) == [74])
+        check(clean.changes[1].moduleSources.compactMap(\.sequence) == [137] && clean.changes[1].verification?.sequence == 375)
+        var altered = success
+        altered[458].evidence?[0].counts["verified_count"] = 156
+        check(project(altered).invalid && project(altered).matched == nil)
+        altered = success
+        altered[458].evidence?[0].codes["status"] = "incomplete"
+        altered[458].evidence?[0].codes["verdict"] = nil
+        altered[460].verificationStatus = "incomplete"
+        check(project(altered).matched == nil && project(altered).warnings.contains("Verification was interrupted or incomplete."))
+        let failure = LogUXFixture.rebuild(true)
+        let mixed = project(failure)
+        check(mixed.areas.count == 3 && mixed.nextStep == "Review the two mismatches and run Check again.")
+        check(mixed.changes.map(\.text) == ["4 packages installed", "2 apps reinstalled", "3 extensions installed",
+            "1 repository cloned", "1 folder created"])
+        check(mixed.executionLinks.compactMap(\.sequence) == [154, 155, 472])
+        check(mixed.workspaceSummary.compactMap(\.sequence) == [42])
+        let targets = mixed.areas.flatMap(\.explanations).flatMap(\.locations).compactMap(\.sequence)
+        check(targets.sorted() == [103,116,147,149,150,151,287,288,389,390])
+        let storeLinks = mixed.areas.first { $0.id == "app-store" }!.explanations
+        check(storeLinks.count == 4 && storeLinks.allSatisfy { !$0.text.isEmpty && $0.locations.count == 1 })
+        check(storeLinks.flatMap(\.locations).compactMap(\.sequence).sorted() == [103,116,287,288])
+        let record = failure[472]
+        check(LogEventQuery.title(record, operation: .restoreExecute) == "Configuration published · Rebuild failed")
+        check(LogEventQuery.title(failure[103]).contains("Skipped · Manual installation required"))
+        var noop = failure[55]
+        noop.facts?.codes["outcome"] = "noop"
+        check(LogEventQuery.title(noop).contains("No change"))
+        var possible = record
+        possible.facts?.flags = ["target_mutation_may_have_started": true]
+        check(!LogEventQuery(focus: .changes).matches(possible, operation: .restoreExecute))
+        check(project([failure[0], possible, failure[473]]).consequence.contains("Changes may have started."))
+        var foreign = possible
+        foreign.facts?.codes["effect_scope"] = "backup"
+        foreign.facts?.flags = ["publication_occurred": true]
+        check(!LogEventQuery(focus: .changes).matches(foreign, operation: .restoreExecute))
+        let details = OperationLogPresentation.details(record)
+        check(details.count == 134)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for (page, range) in [0..<40,40..<80,80..<120,120..<134].enumerated() {
+            check(OperationLogDetailPage.range(count: details.count, page: page) == range)
+            OperationLogDetailPage.copy(details, to: board)
+            check(board.string(forType: .string) == details.joined(separator: "\n"))
+        }
+
+        var other = failure[147]
+        other.sequence = 3005
+        other.facts?.codes["domain"] = "shell-zsh"
+        var second = other
+        second.sequence = 3019
+        second.facts?.codes["reason"] = "shell_preflight_target_changed"
+        let independent = project([failure[0], other, second, failure[147]])
+        check(independent.areas.count == 2 && independent.areas.first?.issues.count == 2)
+        check(independent.areas.first?.explanations.count == 2)
+        let only = project([failure[0], record, failure[473]])
+        check(only.areas.count == 3 && only.areas.allSatisfy { $0.explanations.flatMap(\.locations).contains { $0.sequence == 472 } })
+        var client = OperationLogRecord(.client, time: capture[0].time)
+        client.client = .eventSkipped
+        let same = project([capture[0], client, client])
+        check(same.activity.timeline[1] != same.activity.timeline[2] && same.activity.timeline[1].label == "Client")
+        let h1 = OperationLogHistory(id: UUID(), header: capture[0], finish: nil, incomplete: true)
+        var header = OperationLogRecord(.header, time: capture[0].time.addingTimeInterval(0.125))
+        header.storageID = UUID(); header.operation = .captureExecute
+        let h2 = OperationLogHistory(id: UUID(), header: header, finish: nil, incomplete: true)
+        let times = OperationLogHistoryList.timeLabels([h1,h2])
+        check(times[h1.id] != times[h2.id] && OperationLogHistoryList.timeLabels([h1])[h1.id] != times[h1.id])
+
+        for op in CoreOperation.allCases where op != .capabilities && op != .restoreExecute && op != .captureExecute {
+            var header = capture[0]
+            header.operation = op
+            var result = success[458]
+            result.sequence = 407; result.evidence = nil; result.facts = .init(flags: ["publication_occurred": false])
+            var finish = success[460]
+            finish.verificationStatus = nil; finish.detailStatus = nil
+            func read() -> LogOverview { project([header, result, success[459], finish]) }
+            check(read().changes.isEmpty && read().consequence.isEmpty && read().matched == nil && !read().headline.contains("Rebuild completed"))
+            switch op {
+            case .secureCheckCompare, .secureRestoreCompare:
+                check(read().resultText == "The comparison result is unavailable in this log.")
+                result.facts?.codes["decision"] = "all_match"
+                check(read().resultText == "The compared SSH keys matched.")
+                result.facts?.codes["decision"] = "conflict"
+                check(read().areas.first?.summary.contains("conflict") == true)
+            case .capturePrepare, .bundleInspect:
+                result.evidence = [.init(codes: ["section": "summary"], counts: ["selected_items": 37])]
+                check(read().resultText == "37 selected items")
+                if op == .capturePrepare {
+                    let limited = project([header, capture[19], result, success[459], finish])
+                    check(limited.nextStep != nil && limited.resultText?.contains("Partial scan") == true)
+                }
+            case .restorePrepare:
+                result.evidence = [.init(codes: ["section": "plan"], counts: ["planned_count": 8, "manual_count": 2]),
+                    .init(codes: ["section": "readiness"], flags: ["ready": false])]
+                check(read().resultText == "8 planned actions · 2 manual installations · Prerequisites were not met.")
+            case .environmentCompare:
+                result.evidence = [.init(codes: ["section": "comparison", "verdict": "differences_detected"],
+                    counts: ["missing": 4, "unverified": 3, "differing": 1])]
+                check(read().warnings.joined().contains("3 unverified") && read().warnings.joined().contains("4 missing"))
+            default: check(read().headline.contains("completed"))
+            }
+        }
+        print("PASS: v2.1 capture diagnosis, phase, publication controls, distinct owners, scope, grouped actions, 134 fields and operation matrix")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
+            .appendingPathComponent("log-revision-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OperationLogStore(directory: root)
+        let ids = try [capture, failure, success].map { try LogUXFixture.write($0, to: root) }
+        let model = OperationLogViewerModel(store: store, target: ids[1])
+        defer { model.close() }
+        await model.waitForReport()
+        func find(_ query: LogEventQuery, _ expected: [Int]) async throws {
+            var index = LogEventIndex(id: ids[1], generation: model.generation, query: query)
+            try await index.extend(through: model.report, readPage: model.eventReader)
+            let rows = try await index.page(0, report: model.report, readPage: model.eventReader)
+            check(index.count == expected.count && rows.compactMap(\.record.sequence) == expected)
+        }
+        try await find(LogEventQuery(focus: .issues), [103,116,147,149,150,151,154,155,287,288,389,390,472])
+        try await find(LogEventQuery(focus: .changes), [21,30,32,40,42,55,61,73,76,79,84,90,98,125,141,143,145,472])
+        try await find(LogEventQuery(type: "Core failure"), [472])
+        try await find(LogEventQuery(text: "#472", domain: "shell-zsh", type: "Core failure", focus: .changes), [472])
+        try await find(LogEventQuery(text: "#472", domain: "macos-dock", type: "Core failure", focus: .changes), [])
+        try await find(LogEventQuery(text: "bootstrap_failed", focus: .issues), [472])
+        print("PASS: 474/461 events, 13 Problems, 18 Changes, single Core failure and intersecting filters")
+        // Exercise keyboard routing before the last preview closes and AppKit relinquishes focus.
+        try await renderChecks(store, failure: ids[1], success: ids[2], capture: ids[0])
+        for (i, id) in ids.enumerated() {
+            model.select(id)
+            await model.waitForReport()
+            let export = DiagnosticReportModel(id: id, store: store)
+            await export.refresh()
+            guard let snapshot = export.snapshot else { preconditionFailure("Missing report") }
+            model.select(ids[(i + 1) % ids.count])
+            await model.waitForReport()
+            try await snapshotChecks(export, snapshot: snapshot, id: id, root: root)
+        }
+        print("PASS: preview, copy and save preserve all three report snapshots across operation changes")
+    }
+
+    @MainActor static func renderChecks(_ store: OperationLogStore, failure: UUID, success: UUID, capture: UUID? = nil, oneWindow: Bool = false, activeFixture: OperationLogSession? = nil) async throws {
+        let daysOnly = activeFixture != nil
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: enhanced) }
+        let model = OperationLogViewerModel(store: store, target: failure)
+        let runtime = CoreRuntime(operationLogs: store)
+        let window = OperationLogWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
+            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "Operation Logs"; window.isReleasedWhenClosed = false
+        let actions = OperationLogToolbar(window: window, model: model)
+        let host = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: failure, model: model))
+        window.contentView = host
+        OperationLogWindowController.enforceMinimumSize(window)
+        window.makeKeyAndOrderFront(nil)
+        defer { withExtendedLifetime(actions) {}; model.close(); window.close() }
+
+        func elements(_ view: AnyObject, depth: Int = 0) -> [AnyObject] {
+            guard depth < 40 else { return [] }
+            return [view] + (view.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
+        }
+        func buttons() -> [AnyObject] {
+            elements(window.contentView!).filter { $0.accessibilityRole?() == .button || $0.accessibilityRole?() == .link }
+        }
+        func named(_ prefix: String) -> AnyObject? {
+            buttons().first { ($0.accessibilityLabel?() ?? "").hasPrefix(prefix) }
+        }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(90))
+            window.contentView?.layoutSubtreeIfNeeded(); window.contentView?.displayIfNeeded()
+        }
+        func press(_ prefix: String) async throws {
+            guard let button = named(prefix) else { preconditionFailure("Missing control: \(prefix)") }
+            check(button.accessibilityPerformPress?() == true)
+            try await settle()
+        }
+        func wait(_ prefix: String) async throws {
+            for _ in 0..<40 {
+                if named(prefix) != nil { return }
+                try await settle()
+            }
+            preconditionFailure("Timed out waiting for \(prefix)")
+        }
+        func visible(_ labels: [String]) {
+            let content = window.contentView!
+            let frame = window.convertToScreen(content.convert(content.bounds, to: nil)).insetBy(dx: -1, dy: -1)
+            let nodes = elements(content)
+            for label in labels {
+                let found = nodes.contains { element in
+                    // SwiftUI AccessibilityNode and AppKit's selectable text have
+                    // the same ObjC AX getter but different protocol conformances.
+                    let selector = NSSelectorFromString("accessibilityValue")
+                    let object = element as? NSObject
+                    let raw = object?.responds(to: selector) == true ? object?.perform(selector)?.takeUnretainedValue() : nil
+                    let value = (raw as? String) ?? (raw as? NSAttributedString)?.string ?? ""
+                    let text = element.accessibilityLabel?() ?? ""
+                    guard value.contains(label) || text.contains(label),
+                          let rect = element.accessibilityFrame?() else { return false }
+                    return rect.width > 0 && rect.height > 0 && frame.contains(rect)
+                }
+                if !found {
+                    print("Missing visible field", label, frame)
+                    try? render("Absent")
+                }
+                check(found)
+            }
+        }
+        func render(_ name: String, surface: NSView? = nil) throws {
+            guard let destination = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] else { return }
+            let view = surface ?? window.contentView!.superview ?? window.contentView!
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let url = URL(fileURLWithPath: destination).appendingPathComponent("Minimal-\(name).png")
+            try bitmap.representation(using: .png, properties: [:])!.write(to: url, options: .atomic)
+        }
+        func scrollers(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView { return [scroll] }
+            return view.subviews.flatMap(scrollers)
+        }
+        func technicalScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let text = scroll.documentView as? NSTextView,
+               text.accessibilityLabel() == "Operation event details" { return scroll }
+            return view.subviews.lazy.compactMap(technicalScroll).first
+        }
+        func detailScroller() -> NSScrollView? {
+            scrollers(host).max { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }
+        }
+        func chooseHistory(_ id: UUID) async throws {
+            if let day = model.historyBrowser.day(of: id), !model.historyBrowser.expanded.contains(day) {
+                let title = model.historyBrowser.days.first { $0.id == day }!.title
+                try await press(title + ",")
+            }
+            guard let row = buttons().first(where: { $0.accessibilityIdentifier?() == id.uuidString }) else {
+                preconditionFailure("Missing history row")
+            }
+            check(row.accessibilityPerformPress?() == true)
+            check(model.selectedID == id)
+            await model.waitForReport()
+            try await settle()
+        }
+        await model.waitForReport()
+        try await settle()
+        let controls = window.toolbar!.items.compactMap { $0.view as? NSButton }
+        check(controls.count == 2 && controls[0].title.isEmpty && controls[0].imagePosition == .imageOnly)
+        check(controls[0].accessibilityLabel() == "Hide History" && controls[0].image != nil)
+        check(window.title == "Operation Logs" && controls[1].title == "Report")
+        let requestedSizes = [NSSize(width: 800, height: 480), NSSize(width: 800, height: 500),
+                              NSSize(width: 940, height: 720)]
+        let summarySizes = requestedSizes + [NSSize(width: 820, height: 720), NSSize(width: 885, height: 878),
+                                            NSSize(width: 1170, height: 760)]
+        check(controls.last?.accessibilityLabel() == "Diagnostic Report")
+        func historyMenu() async throws {
+            func historyButton(_ view: NSView) -> NSPopUpButton? {
+                if let button = view as? NSPopUpButton, button.accessibilityLabel() == "History actions" { return button }
+                return view.subviews.lazy.compactMap(historyButton).first
+            }
+            guard let button = historyButton(host), let menu = button.menu else {
+                preconditionFailure("Missing History actions")
+            }
+            check(menu.items.map(\.title) == ["", "All Operations", "Capture", "Rebuild", "Check", "",
+                "Failed Only", "", "Expand All", "Collapse All", "", "Refresh History", "", "Clear Logs"])
+            let refresh = menu.indexOfItem(withTitle: "Refresh History")
+            let clear = menu.indexOfItem(withTitle: "Clear Logs")
+            check(menu.items[refresh].isEnabled && menu.items[clear].isEnabled && button.isEnabled)
+            // Only inspect windows owned by this test process.
+            var captured = false
+            let captureMenu: @MainActor @Sendable () -> Void = {
+                if let destination = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"],
+                   let panel = NSApp.windows.first(where: { $0 !== window && $0.isVisible &&
+                       String(describing: type(of: $0)).contains("Menu") }), let frame = panel.contentView?.superview,
+                   let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds),
+                   let context = NSGraphicsContext(bitmapImageRep: bitmap) {
+                    // Material-backed menu windows draw their background in a
+                    // separate layer. Render the live menu on an opaque surface.
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = context
+                    NSColor.windowBackgroundColor.setFill()
+                    frame.bounds.fill()
+                    frame.displayIgnoringOpacity(frame.bounds, in: context)
+                    NSGraphicsContext.restoreGraphicsState()
+                    let out = URL(fileURLWithPath: destination).appendingPathComponent("Minimal-Menu-Native.png")
+                    if let data = bitmap.representation(using: .png, properties: [:]) {
+                        do { try data.write(to: out, options: .atomic); captured = true }
+                        catch { print("Menu capture failed") }
+                    }
+                }
+                menu.cancelTracking()
+            }
+            let capture = Timer(timeInterval: 0.35, repeats: false) { _ in
+                MainActor.assumeIsolated { captureMenu() }
+            }
+            RunLoop.main.add(capture, forMode: .common)
+            print("Checking native History menu")
+            button.performClick(nil)
+            try await Task.sleep(for: .milliseconds(500))
+            if ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] != nil { print("Menu window captured", captured) }
+            let generation = model.generation
+            let previousCount = model.history.count
+            let previousFilter = model.historyBrowser.filter
+            menu.performActionForItem(at: refresh)
+            try await settle()
+            check(model.generation == generation)
+            menu.performActionForItem(at: clear)
+            try await Task.sleep(for: .milliseconds(350))
+            guard let alert = window.attachedSheet else { preconditionFailure("Missing clear confirmation") }
+            alert.cancelOperation(nil)
+            try await Task.sleep(for: .milliseconds(450))
+            check(window.attachedSheet == nil && model.generation == generation && model.history.count == previousCount)
+            check(model.historyBrowser.filter == previousFilter && previousCount == (daysOnly ? 100 : 3))
+            check(model.selectedID == model.report.activity.header?.storageID)
+            if let active = activeFixture {
+                check(previousFilter == LogHistoryFilter(kind: .capture, failedOnly: true))
+                check(try await store.page(active.id).active)
+                menu.performActionForItem(at: clear)
+                try await Task.sleep(for: .milliseconds(350))
+                guard let confirmation = window.attachedSheet?.contentView,
+                      let action = elements(confirmation).first(where: {
+                          $0.accessibilityRole?() == .button && ($0.accessibilityLabel?() ?? "") == "Clear Logs"
+                      }) else { preconditionFailure("Missing destructive history action") }
+                // AppKit alert buttons can be accessibility proxies. Dispatch the
+                // click only to this fixture's sheet, at the confirmed AX frame.
+                guard let sheet = confirmation.window, sheet === window.attachedSheet else {
+                    preconditionFailure("Missing confirmation sheet")
+                }
+                // A background click may only activate the fixture. Make its sheet
+                // key before measuring the button, as for the keyboard checks.
+                if !sheet.isKeyWindow {
+                    NSApp.activate(ignoringOtherApps: true)
+                    sheet.makeKeyAndOrderFront(nil)
+                }
+                for _ in 0..<20 where !sheet.isKeyWindow || action.isAccessibilityEnabled?() != true {
+                    try await settle()
+                }
+                check(window.attachedSheet === sheet)
+                check(sheet.isKeyWindow)
+                check(action.isAccessibilityEnabled?() == true)
+                guard let frame = action.accessibilityFrame?(), !frame.isEmpty else {
+                    preconditionFailure("Missing confirmation frame")
+                }
+                let rect = sheet.convertFromScreen(frame)
+                let point = NSPoint(x: rect.midX, y: rect.midY)
+                check(confirmation.bounds.contains(confirmation.convert(point, from: nil)))
+                func click(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: sheet.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                }
+                NSApp.postEvent(click(.leftMouseUp), atStart: true)
+                sheet.sendEvent(click(.leftMouseDown))
+                for _ in 0..<50 where window.attachedSheet != nil || model.clearing || model.history.count > 1 {
+                    try await settle()
+                }
+                check(window.attachedSheet == nil && !model.historyFailed && !model.clearing)
+                check(model.history.map(\.id) == [active.id] && model.selectedID == nil && !model.canReport)
+                check(try await store.page(active.id).active)
+                print("PASS: filtered cancellation and confirmed inactive clearing preserve the active lock")
+            }
+        }
+        if oneWindow, let capture {
+            func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) async throws {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+                if flags.contains(.command) {
+                    if !window.isKeyWindow {
+                        NSApp.activate(ignoringOtherApps: true)
+                        window.makeKeyAndOrderFront(nil)
+                    }
+                    for _ in 0..<20 where !window.isKeyWindow { try await settle() }
+                    check(window.isKeyWindow && window.performKeyEquivalent(with: event))
+                } else {
+                    window.sendEvent(event)
+                }
+                try await settle()
+            }
+            if !window.isKeyWindow {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                for _ in 0..<20 where !window.isKeyWindow { try await settle() }
+            }
+            precondition(window.isKeyWindow, "Native keyboard checks require an active AppKit window")
+            check(controls[0].accessibilityLabel() == "Hide History")
+            func resize(_ width: CGFloat, _ height: CGFloat = 500) async throws {
+                let hidden = model.layout.hidden
+                window.setContentSize(NSSize(width: width, height: height))
+                try await settle()
+                check(model.layout.hidden == hidden)
+                check(controls[0].accessibilityLabel() == (hidden ? "Show History" : "Hide History"))
+                check(window.contentLayoutRect.width == width && window.attachedSheet == nil)
+            }
+            let original = model.generation
+            if daysOnly {
+                let browser = model.historyBrowser
+                func menuButton(_ view: NSView) -> NSPopUpButton? {
+                    if let button = view as? NSPopUpButton, button.accessibilityLabel() == "History actions" { return button }
+                    return view.subviews.lazy.compactMap(menuButton).first
+                }
+                var menu: NSMenu { menuButton(host)!.menu! }
+                func command(_ title: String) async throws {
+                    let index = menu.indexOfItem(withTitle: title)
+                    check(index >= 0 && menu.items[index].isEnabled)
+                    menu.performActionForItem(at: index)
+                    try await settle()
+                }
+                for _ in 0..<20 where model.history.first(where: { $0.id == failure })?.needsInspection == true {
+                    try await settle()
+                }
+                let selectedDay = browser.day(of: failure)!
+                let group = browser.days.first { $0.id == selectedDay }!
+                let title = group.title + ","
+                check(browser.expanded == [selectedDay] && browser.countText == "100 operations")
+                check(browser.days.map { $0.rows.count } == [12, 5, 13, 10, 10, 11, 17, 22])
+                check(group.failures == 1 && group.rows.count == 5 && group.pending == 0)
+                check(menu.item(withTitle: "All Operations")?.state == .on && menu.item(withTitle: "Failed Only")?.state == .off)
+                check(named("Reset history filters") == nil)
+                try await resize(1024, 632)
+                try render("Days")
+                check(buttons().contains { ($0.accessibilityLabel?() ?? "").contains("SSH Key Selection") })
+                check(buttons().contains { ($0.accessibilityLabel?() ?? "").contains("Integrity unknown") })
+                check(buttons().contains { ($0.accessibilityLabel?() ?? "").contains("Incomplete log") })
+                window.appearance = NSAppearance(named: .darkAqua)
+                try await resize(800)
+                try render("Days-Dark")
+                window.appearance = NSAppearance(named: .aqua)
+                try await press(title)
+                check(browser.expanded.isEmpty && model.generation == original && model.canReport)
+                check((named(title)?.accessibilityLabel?() ?? "").contains("contains current operation"))
+                try await key(124, "\u{f703}")
+                check(browser.expanded == [selectedDay])
+                try await key(123, "\u{f702}")
+                check(browser.expanded.isEmpty)
+                try await key(36, "\r")
+                check(browser.expanded == [selectedDay])
+                try await key(49, " ")
+                check(browser.expanded.isEmpty)
+                try await command("Expand All")
+                check(browser.visible.count == 100)
+                try await command("Collapse All")
+                check(browser.visible.isEmpty && browser.count == 100)
+                await model.refreshHistory(); try await settle()
+                check(browser.expanded.isEmpty && model.generation == original)
+                try await press(title)
+                try await resize(885, 878)
+                try await press("All events")
+                try await wait("#1,")
+                model.reading.visit.events.query.focus = .issues
+                try await wait("#472,")
+                try await press("#472,")
+                for _ in 0..<3 { try await press("Next detail page") }
+                visible(["Details 121–134 of 134", "1–13 of 13 events"])
+                guard let right = detailScroller(), let document = right.documentView else {
+                    preconditionFailure("Missing Problems scroll view")
+                }
+                let bottom = document.bounds.height - right.contentView.bounds.height
+                check(bottom > 0)
+                right.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+                right.reflectScrolledClipView(right.contentView)
+                try await settle()
+                let offset = right.contentView.bounds.minY
+                let eventAnchor = model.reading.visit.events.anchor
+                check(offset > 0 && eventAnchor != nil)
+                check(LogOverview(report: model.report, active: false).matched == "153 of 155 requirements matched. Two mismatches.")
+                try await press(title)
+                try await command("Capture")
+                check(browser.hidden(failure) && menu.item(withTitle: "Capture")?.state == .on)
+                try await command("Failed Only")
+                check(menu.item(withTitle: "Failed Only")?.state == .on)
+                check(browser.days.allSatisfy { $0.rows.count == $0.failures })
+                check(browser.visible.allSatisfy { $0 != failure })
+                visible(["Current operation hidden by filter", "Details 121–134 of 134"])
+                check(abs(right.contentView.bounds.minY - offset) <= 1 && model.generation == original)
+                try render("Hidden-Selection")
+                controls[1].performClick(nil)
+                try await settle()
+                check(model.diagnosticRequest?.id == failure)
+                model.diagnosticRequest = nil
+                try await Task.sleep(for: .milliseconds(430))
+                try await command("Check")
+                visible(["No matching operations", "Current operation hidden by filter"])
+                try await command("All Operations")
+                check(browser.filter.failedOnly && browser.filter.kind == .all)
+                if browser.partial {
+                    try await press("Check more results")
+                    for _ in 0..<30 where browser.partial { try await settle() }
+                }
+                check(!browser.partial && browser.count == 6)
+                try await command("Rebuild")
+                check(browser.countText == "2 of 100" && browser.day(of: failure) != nil)
+                try render("Failed-Only")
+                try await press("Reset history filters")
+                check(browser.expanded.isEmpty && model.selectedID == failure)
+                try await chooseHistory(success)
+                check(model.report.activity.count == 461 && model.reading.visit.events.query == LogEventQuery())
+                check(LogOverview(report: model.report, active: false).matched == "155 of 155 requirements matched.")
+                try await chooseHistory(failure)
+                try await wait("#472,")
+                try await settle()
+                let restoredOffset = detailScroller()?.contentView.bounds.minY ?? 0
+                check(model.report.activity.header?.storageID == failure && model.reading.visit.events.anchor == eventAnchor)
+                check(abs(restoredOffset - offset) <= 1)
+                guard let list = detailScroller() else { preconditionFailure("Missing restored Problems list") }
+                list.contentView.scroll(to: NSPoint(x: 0, y: offset / 2))
+                list.reflectScrolledClipView(list.contentView)
+                try await settle()
+                let middle = list.contentView.bounds.minY
+                check(middle > 0 && middle < offset)
+                try await chooseHistory(success)
+                try await chooseHistory(failure)
+                try await wait("#472,")
+                try await settle()
+                check(abs((detailScroller()?.contentView.bounds.minY ?? 0) - middle) <= 1)
+                print("PASS: restored Problems position at the bottom and within a row after A-B-A")
+                visible(["Details 121–134 of 134", "1–13 of 13 events"])
+                check(model.reading.visit.events.details[472] == 3 && model.reading.visit.events.query.focus == .issues)
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                let lines = OperationLogPresentation.details(try await store.read(failure).records[472])
+                OperationLogDetailPage.copy(lines, to: board)
+                check(lines.count == 134 && board.string(forType: .string) == lines.joined(separator: "\n"))
+                model.reading.visit.events.query.text = "bootstrap_failed"
+                try await settle()
+                try await wait("#472,")
+                visible(["1 event"])
+                check(model.reading.visit.events.details.isEmpty)
+                try await press("#472,")
+                for _ in 0..<3 { try await press("Next detail page") }
+                try await command("Rebuild")
+                let expanded = browser.expanded
+                let before = model.generation
+                controls[0].performClick(nil)
+                try await settle()
+                try await resize(800, 480)
+                try await resize(940, 720)
+                check(model.layout.hidden && browser.expanded == expanded && browser.filter.kind == .rebuild)
+                controls[0].performClick(nil)
+                try await resize(800, 480)
+                check(!model.layout.hidden && browser.filter.kind == .rebuild)
+                try await press(title)
+                check(!browser.expanded.contains(selectedDay) && model.selectedID == failure && model.canReport)
+                try render("Days-Minimum")
+                check(model.generation == before && model.reading.visit.events.details[472] == 3)
+                try await resize(885, 878)
+                try await chooseHistory(success)
+                try await chooseHistory(failure)
+                try await wait("#472,")
+                visible(["Details 121–134 of 134", "1 event"])
+                check(model.reading.visit.events.query.text == "bootstrap_failed")
+                try await command("Capture")
+                check(browser.filter.kind == .capture && browser.hidden(success))
+                model.route(success)
+                await model.waitForReport(); try await settle()
+                check(browser.filter == LogHistoryFilter() && browser.visible.contains(success))
+                check(model.selectedID == success && model.report.activity.count == 461)
+                try await command("Capture")
+                try await command("Failed Only")
+                try await historyMenu()
+                print("PASS: native calendar headers, filters, keyboard, 100 operations, View Log and #472 with Report and Copy Details")
+                return
+            }
+            for size in requestedSizes + requestedSizes.reversed() {
+                try await resize(size.width, size.height)
+                check(model.generation == original && scrollers(host).count == 2 && !model.layout.hidden)
+            }
+            try await key(48, "\t")
+            try await key(48, "\t", .shift)
+            check(model.generation == original)
+            model.historyBrowser.setAll(true)
+            try await settle()
+            try await chooseHistory(failure)
+            check(model.generation == original)
+            try await key(126, "\u{f700}")
+            check(model.selectedID == success)
+            await model.waitForReport()
+            try await key(125, "\u{f701}")
+            check(model.selectedID == failure)
+            await model.waitForReport()
+            try await resize(800, 480)
+            try render("Minimum")
+            try await key(125, "\u{f701}")
+            check(model.selectedID == capture && !model.layout.hidden)
+            await model.waitForReport()
+            try await key(36, "\r")
+            check(model.selectedID == capture && !model.layout.hidden)
+            try await settle()
+            visible(["Capture failed", "Scan again and review your selection."])
+            try await key(3, "f", .command)
+            try await wait("Back to Summary")
+            guard let editor = window.firstResponder as? NSTextView else { preconditionFailure("Missing Capture search") }
+            editor.insertText("#22", replacementRange: NSRange(location: 0, length: 0))
+            try await wait("#22,")
+            try await key(123, "\u{f702}")
+            check(model.selectedID == capture && named("#21,") == nil)
+            let longQuery = String(repeating: "stale_prepared_capture", count: 16)
+            editor.insertText(longQuery, replacementRange: NSRange(location: 0, length: 3))
+            try await settle()
+            check(model.reading.visit.events.query.text == longQuery && controls[1].isEnabled)
+            visible(["Search all saved events", "Back to Summary", "Reset"])
+            try await key(53, "\u{1b}")
+            check(model.selectedID == capture && model.reading.visit.events.query.text.isEmpty && !model.layout.hidden)
+            try await press("Back to Summary")
+            try await resize(885, 878)
+            check(!model.layout.hidden && controls[1].isEnabled)
+            try await chooseHistory(failure)
+            try await press("VS Code Settings")
+            try await press("Details")
+            try await press("Timeline")
+            try await press("What changed")
+            try await chooseHistory(success)
+            visible(["Rebuild completed", "155 of 155 requirements matched."])
+            check(!model.reading.visit.all && model.reading.visit.summary.open.isEmpty)
+            check(named("Show event #147 ") == nil && named("Show event #53 ") == nil)
+            try await chooseHistory(failure)
+            check(named("Show event #147 ") != nil && model.reading.visit.summary.timeline)
+            check(model.reading.visit.summary.details && model.reading.visit.summary.changes)
+            try await press("Timeline")
+            try await press("Show event #472 ")
+            try await wait("#472,")
+            for _ in 0..<3 { try await press("Next detail page") }
+            visible(["Details 121–134 of 134"])
+            let position = model.reading.visit.events
+            check(position.number == 7 && position.details[472] == 3 && position.target?.sequence == 472)
+            try await chooseHistory(success)
+            check(model.report.activity.count == 461 && named("Copy Details") == nil)
+            controls[1].performClick(nil)
+            try await settle()
+            check(model.diagnosticRequest?.id == success)
+            model.diagnosticRequest = nil
+            try await Task.sleep(for: .milliseconds(450))
+            try await chooseHistory(failure)
+            try await wait("#472,")
+            try await settle()
+            check(model.reading.visit.events.number == 7 && model.reading.visit.events.details[472] == 3)
+            visible(["Details 121–134 of 134", "Configuration published · Rebuild failed", "449–474 of 474 events"])
+            check(named("Copy Details") != nil)
+            try render("Returned-472")
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let records = try await store.read(failure).records
+            let lines = OperationLogPresentation.details(records[472])
+            OperationLogDetailPage.copy(lines, to: board)
+            check(lines.count == 134 && board.string(forType: .string) == lines.joined(separator: "\n"))
+            let serial = model.generation
+            controls[0].performClick(nil)
+            try await settle()
+            visible(["Details 121–134 of 134"])
+            check(serial == model.generation && model.layout.hidden)
+            try render("Hidden")
+            try await resize(800, 480)
+            try await resize(940, 720)
+            check(model.layout.hidden && model.reading.visit.events.details[472] == 3)
+            controls[0].performClick(nil)
+            try await resize(800)
+            try await press("Back to Summary")
+            check(named("Show event #147 ") != nil)
+            try await press("All events")
+            try await wait("#1,")
+            model.reading.visit.events.query.focus = .issues
+            try await settle()
+            try await wait("#147,")
+            visible(["1–13 of 13 events"])
+            model.reading.visit.events.query.text = "bootstrap_failed"
+            model.reading.visit.events.query.type = "Core failure"
+            model.reading.visit.events.query.domain = "shell-zsh"
+            await model.refreshHistory()
+            try await wait("#472,")
+            try await press("#472,")
+            let query = model.reading.visit.events.query
+            try await chooseHistory(success)
+            check(model.reading.visit.events.query == LogEventQuery() && !model.reading.visit.all)
+            try await chooseHistory(failure)
+            try await wait("#472,")
+            check(model.reading.visit.events.query == query && query.focus == .issues)
+            check(named("Copy Details") != nil && named("#147,") == nil)
+            visible(["1 event", "Details 1–40 of 134"])
+            try render("Problems")
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for size in requestedSizes {
+                    try await resize(size.width, size.height)
+                    check(model.selectedID == failure && model.reading.visit.events.query == query)
+                    check(!model.layout.hidden && controls.allSatisfy { $0.isEnabled && !$0.isHidden })
+                    visible(["Back to Summary", "All events", "Search all saved events", "Area", "Kind", "Filter",
+                             "Reset", "1 event", "Previous detail page", "Next detail page", "Copy Details"])
+                    check(model.reading.visit.events.details[472] == 0)
+                    guard let scroll = technicalScroll(host), let text = scroll.documentView as? NSTextView else {
+                        preconditionFailure("Missing technical details text view")
+                    }
+                    check(!text.isEditable && text.isSelectable && !scroll.hasHorizontalScroller)
+                    check(text.bounds.width > 0 && text.bounds.width <= scroll.contentView.bounds.width + 1)
+                    if size.height == 480 { try render(dark ? "Problems-Minimum-Dark" : "Problems-Minimum") }
+                }
+            }
+            window.appearance = NSAppearance(named: .aqua)
+            try await press("Back to Summary")
+            print("PASS: A-B-A, filters, selected Report and keyboard navigation")
+            try await chooseHistory(capture)
+            check(!model.reading.visit.all && model.report.activity.count == 24)
+            try await resize(885, 730)
+            try await historyMenu()
+            print("PASS: native History keys, dual scrolling, minimum width, Escape, Return, #22, restored #472 with page 121–134, report isolation and all filters")
+            return
+        }
+        if let capture {
+            model.select(capture)
+            await model.waitForReport()
+            try await settle()
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for size in summarySizes {
+                    window.setContentSize(size)
+                    try await settle()
+                    if size.width == 800 { try render(dark ? "Capture-Dark" : "Capture") }
+                    visible(["Capture failed", "The previous scan was out of date.", "Stopped during", "Validation",
+                             "Bundle", "Not published", "Next step", "Scan again and review your selection.",
+                             "Legacy log · Integrity unknown", "Details", "All events"])
+                    check(named("Other findings") == nil && named("What changed") == nil && named("Show event #22 ") == nil)
+                    check(scrollers(host).count == 2 && !model.layout.hidden && controls[1].isEnabled)
+                }
+            }
+            window.appearance = NSAppearance(named: .aqua)
+            window.setContentSize(NSSize(width: 820, height: 720))
+            try await press("Details")
+            try render("Details")
+            visible(["stale_prepared_capture", "Unknown", "The specific difference was not recorded."])
+            for dark in [false, true] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for size in requestedSizes {
+                    window.setContentSize(size)
+                    try await settle()
+                    check(model.reading.visit.summary.details && !model.layout.hidden && controls[1].isEnabled)
+                    check(named("Show event #22 ") != nil && model.report.activity.published == false)
+                    visible(["Capture failed", "All events"])
+                }
+            }
+            window.appearance = NSAppearance(named: .aqua)
+            window.setContentSize(NSSize(width: 820, height: 720))
+            try await settle()
+            try await press("Show event #22 ")
+            try await wait("#22,")
+            try await settle()
+            check(named("Copy Details") != nil)
+            try render("Capture-Event")
+            try await press("Back to Summary")
+            check(named("Show event #22 ") != nil && model.selectedID == capture)
+            model.select(failure)
+            await model.waitForReport()
+            try await settle()
+        }
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for size in summarySizes {
+                window.setContentSize(size)
+                try await settle()
+                let labels = ["VS Code Settings", "Shell (Zsh)", "App Store", "What changed", "Details", "All events"]
+                let frames = labels.compactMap { named($0)?.accessibilityFrame?() }
+                if frames.count != labels.count {
+                    print("Missing controls", labels.filter { named($0) == nil }, buttons().map { $0.accessibilityLabel?() ?? "-" })
+                    try render("Check")
+                }
+                check(frames.count == labels.count && frames.allSatisfy { $0.width > 0 && $0.height > 0 })
+                let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+                for (i, frame) in frames.enumerated() {
+                    check(bounds.insetBy(dx: -1, dy: -1).contains(frame))
+                    check(!frames.prefix(i).contains { $0.intersects(frame) })
+                }
+                check(scrollers(host).count == 2 && !model.layout.hidden && controls[1].isEnabled)
+                if size.width == 885 { try render(dark ? "Tall-Dark" : "Tall") }
+                if size.width == 1170 && !dark { try render("Wide") }
+                if size.width == 800 {
+                    try render(dark ? "Failure-Dark" : "Failure")
+                    visible(["Rebuild failed", "Configuration published. Some changes were applied.",
+                             "153 of 155 requirements matched. Two mismatches.", "Review the two mismatches and run Check again.",
+                             "VS Code Settings", "Shell (Zsh)", "App Store", "Incomplete log"])
+                }
+            }
+        }
+        window.setContentSize(NSSize(width: 820, height: 720))
+        let size = window.frame.size
+        try await press("VS Code Settings")
+        try await press("Show event #147 ")
+        try await wait("#147,")
+        check(named("Back to Summary") != nil && named("Copy Details") != nil)
+        try await press("Back to Summary")
+        check(named("Show event #147 ") != nil && window.frame.size == size)
+        try await press("Details")
+        if capture != nil {
+            try await press("Shell (Zsh)")
+            try await press("App Store")
+            try await press("What changed")
+            check(buttons().filter { ($0.accessibilityLabel?() ?? "").hasPrefix("Show event #472 ") }.count == 1)
+            check(named("Show event #42 ") != nil && named("Show event #154 ") != nil && named("Show event #155 ") != nil)
+            try render("Expanded")
+            guard let scroll = detailScroller(), let document = scroll.documentView else {
+                preconditionFailure("Missing Summary scroll view")
+            }
+            let distance = document.bounds.height - scroll.contentView.bounds.height
+            check(distance > 0)
+            func move(_ fraction: CGFloat) async throws {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: distance * fraction))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try await settle()
+            }
+            try await move(0.5)
+            try render("Actions")
+            try await move(1)
+            try render("Execution")
+            let offset = scroll.contentView.bounds.minY
+            check(offset > 0)
+            try await press("Show event #472 ")
+            try await wait("#472,")
+            check(named("Copy Details") != nil)
+            try await press("Back to Summary")
+            check(named("Show event #147 ") != nil && named("Show event #42 ") != nil)
+            check(detailScroller() === scroll && abs(scroll.contentView.bounds.minY - offset) <= 1)
+            try await move(0)
+        }
+        try await press("Timeline")
+        check(named("Show event #472 ") != nil)
+        let find = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "f", charactersIgnoringModifiers: "f",
+            isARepeat: false, keyCode: 3)!
+        // Plain activate() is cooperative and can leave a standalone test
+        // process inactive. The shortcut intentionally requires a real key window.
+        if !window.isKeyWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        for _ in 0..<20 where !window.isKeyWindow { try await settle() }
+        check(window.isKeyWindow && window.attachedSheet == nil && window.viewer === model)
+        check(window.performKeyEquivalent(with: find))
+        try await wait("Back to Summary")
+        try await settle()
+        guard let editor = window.firstResponder as? NSTextView else { preconditionFailure("Find did not focus Search") }
+        editor.insertText("#389", replacementRange: NSRange(location: 0, length: 0))
+        try await wait("#389,")
+        try await press("#389,")
+        check(named("Copy Details") != nil && named("#147,") == nil)
+        try render("Filtered")
+        try await press("Back to Summary")
+        check(named("Show event #147 ") != nil)
+        controls[1].performClick(nil)
+        try await settle()
+        check(model.diagnosticRequest?.id == failure)
+        model.diagnosticRequest = nil
+        try await Task.sleep(for: .milliseconds(400))
+        let originalSize = window.frame.size
+        let generation = model.generation
+        check(controls[0].accessibilityLabel() == "Hide History")
+        controls[0].performClick(nil)
+        try await settle()
+        check(model.layout.hidden && model.selectedID == failure && named("Show event #147 ") != nil)
+        check(window.frame.size == originalSize && model.generation == generation && scrollers(host).count == 1)
+        check(controls[0].accessibilityLabel() == "Show History")
+        window.setContentSize(NSSize(width: 800, height: 480))
+        try await settle()
+        check(controls[0].accessibilityLabel() == "Show History" && model.layout.hidden)
+        controls[0].performClick(nil)
+        try await settle()
+        check(!model.layout.hidden && model.selectedID == failure && window.attachedSheet == nil)
+        check(controls[0].accessibilityLabel() == "Hide History" && controls[1].isEnabled)
+        check(named("Show event #147 ") != nil)
+        try render("History")
+        let oldFind = model.findRequest
+        check(window.performKeyEquivalent(with: find))
+        try await wait("Back to Summary")
+        check(model.findRequest != oldFind && !model.layout.hidden && controls[1].isEnabled)
+        try await press("Back to Summary")
+        controls[0].performClick(nil)
+        try await settle()
+        check(model.layout.hidden && model.generation == generation && named("Show event #147 ") != nil)
+        window.setContentSize(NSSize(width: 820, height: 720))
+        try await settle()
+        check(model.layout.hidden && scrollers(host).count == 1)
+        controls[0].performClick(nil)
+        try await settle()
+        check(!model.layout.hidden && scrollers(host).count == 2 && model.generation == generation)
+        try await chooseHistory(success)
+        await model.waitForReport()
+        try await Task.sleep(for: .milliseconds(400))
+        window.appearance = NSAppearance(named: .aqua)
+        window.setContentSize(NSSize(width: 800, height: 500))
+        try await settle()
+        check(named("Show event #147 ") == nil && named("VS Code Settings") == nil && named("All events") != nil)
+        visible(["Rebuild completed", "Changes confirmed in Homebrew and VS Code Settings.",
+                 "155 of 155 requirements matched.", "Incomplete log"])
+        try render("Success-Summary")
+        try await press("What changed")
+        try render("Success")
+        check(named("Show event #53 ") != nil && named("Show event #137 ") != nil)
+        if capture != nil {
+            model.select(failure)
+            await model.waitForReport()
+            try await settle()
+            try await press("All events")
+            try await wait("#1,")
+            try await press("Latest")
+            try await wait("#472,")
+            try await press("#472,")
+            check(named("Copy Details") != nil)
+            try await press("First")
+            try await wait("#1,")
+            check(named("#472,") == nil)
+            try await press("Back to Summary")
+            check(named("Show event #147 ") != nil)
+            // Exercise the same list, with its filter set without menu tracking.
+            model.reading.visit.events = LogVisit.Events(active: false, filter: .changes)
+            model.reading.visit.all = true
+            try await settle()
+            model.findRequest = UUID()
+            window.setContentSize(NSSize(width: 820, height: 720))
+            try await wait("#472,")
+            try await settle()
+            check(named("#147,") == nil && named("#32,") != nil)
+            guard let field = window.firstResponder as? NSTextView else { preconditionFailure("Missing search field") }
+            field.insertText("#472", replacementRange: NSRange(location: 0, length: 0))
+            try await Task.sleep(for: .milliseconds(350))
+            try await wait("#472,")
+            try await press("#472,")
+            check(named("#32,") == nil && named("Copy Details") != nil)
+            visible(["Configuration published · Rebuild failed", "Details 1–40 of 134"])
+            try render("Changes-472")
+            for range in ["41–80", "81–120", "121–134"] {
+                try await press("Next detail page")
+                visible(["Details " + range + " of 134"])
+                check(named("Copy Details") != nil)
+            }
+            for _ in 0..<3 { try await press("Previous detail page") }
+            visible(["Details 1–40 of 134"])
+            print("PASS: early and latest page, Summary return, Changes #472 and all detail pages in AppKit")
+
+            // A separate replay keeps the original event, report and detail-page fixtures intact.
+            var replay = summaryModuleRows()
+            let replayID = UUID()
+            replay[0].storageID = replayID
+            replay[0].operationID = replayID
+            check(try LogUXFixture.write(replay, to: store.directory) == replayID)
+            await model.refreshHistory()
+            model.route(replayID)
+            await model.waitForReport()
+            try await settle()
+            window.setContentSize(NSSize(width: 940, height: 720))
+            try await settle()
+            check(model.canReport && model.report.activity.header?.storageID == replayID)
+            for title in ["Shell (Zsh)", "App Store", "VS Code Settings"] { try await press(title) }
+            let areas = LogOverview(report: model.report, active: false).areas
+            check(areas.count == 3 && buttons().filter {
+                ($0.accessibilityLabel?() ?? "").hasPrefix("Show event #472 ")
+            }.count == 3)
+            var visited: [Int] = []
+            for area in areas {
+                for (index, line) in area.explanations.enumerated() {
+                    for point in line.locations {
+                        let number = point.sequence!
+                        let key = "log-issue-\(area.id)-\(index)-\(point.ordinal)"
+                        let matches = buttons().filter { $0.accessibilityIdentifier?() == key }
+                        check(matches.count == 1 && matches[0].accessibilityLabel?() == "Show event #\(number) in All events")
+                        check(matches[0].accessibilityPerformPress?() == true)
+                        try await wait("#\(number),")
+                        check(model.selectedID == replayID && model.reading.visit.events.target == point)
+                        check(model.reading.visit.returnTo == key && named("Copy Details") != nil)
+                        try await press("Back to Summary")
+                        check(model.reading.visit.summary.open.contains(area.id))
+                        visited.append(number)
+                    }
+                }
+            }
+            check(visited.sorted() == [103,116,147,149,150,151,287,288,389,390,472,472,472])
+            print("PASS: all 13 Summary links, including three independently reachable #472 module replays")
+
+            var conflict = LogUXFixture.capture()
+            let conflictID = UUID()
+            conflict[0].storageID = conflictID
+            conflict[0].operationID = conflictID
+            conflict[22].facts?.flags["publication_occurred"] = true
+            conflict[22].facts?.codes["effect_scope"] = "bundle"
+            conflict[22].facts?.codes["effect_status"] = "not_committed"
+            check(try LogUXFixture.write(conflict, to: store.directory) == conflictID)
+            await model.refreshHistory()
+            model.route(conflictID)
+            await model.waitForReport()
+            try await settle()
+            check(model.selectedID == conflictID && model.report.activity.published && model.report.activity.denied)
+            visible(["Bundle", "Publication not confirmed", "Publication evidence conflicts. Check the destination."])
+            print("PASS: conflicting Capture evidence leaves Bundle publication unconfirmed in Summary")
+        }
+        print("PASS: native toolbar, AX actions, summary, disclosure return, Cmd-F, selected report, history and light/dark geometry at six sizes")
     }
 
     @MainActor static func fullHistoryReportChecks() async throws {
@@ -618,17 +2740,126 @@ private actor DelayedLogPage {
         check(OperationLogDetailPage.height(["short"]) == 22)
         check(OperationLogDetailPage.height(["one", "two"]) == 36)
         check(OperationLogDetailPage.height(Array(repeating: "long", count: 40)) == 220)
-        let source = try! String(contentsOfFile: "Sources/OperationLogView.swift", encoding: .utf8)
-        let resultStart = source.range(of: "struct OperationLogResultSummary")!.lowerBound
-        let resultEnd = source.range(of: "struct OperationLogStopRequest")!.lowerBound
-        let resultSource = source[resultStart..<resultEnd]
-        check(resultSource.contains("OperationLogSummaryPresentation.rows("))
-        check(resultSource.contains("Grid(") && resultSource.contains("diagnosticStatus(") && !resultSource.contains("Color.orange"))
-        check(source.contains("view.isEditable = false; view.isSelectable = true") && !source.contains("LazyVStack"))
+        // Exercise the new single-row event layout and its complete selectable
+        // details in minimalChecks and largeDetailsChecks.
+        check(LogEventQuery.title(warning).contains("Observation failed"))
         print("PASS: Important deduplicates causes without merging domains/sources; compact source-scoped counters; successful incomplete logs stay neutral; short Details height 22/36 with bounded TextKit and complete copy")
     }
 
+    static func summaryModuleRows() -> [OperationLogRecord] {
+        // Exercise both the native scoped owners and a replay without record_id,
+        // preserving the legacy fixture and its independent detail-page checks.
+        var rows = LogUXFixture.rebuild(true)
+        for index in [116, 147, 151] {
+            var value = rows[index].facts!
+            let slot = rows[472].evidence!.firstIndex { $0.references == value.references }!
+            value.codes = ["domain": value.codes["domain"]!, "action": "restore",
+                           "state": index == 116 ? "warning" : "failed",
+                           "reason": index == 116 ? "module_warning" : "module_failed"]
+            if index == 116 { value.references["record_id"] = nil }
+            value.flags["changed"] = false
+            rows[index].eventType = "execution_event"
+            rows[index].facts = value
+            value.codes["section"] = "module_outcomes"
+            rows[472].evidence?[slot] = value
+        }
+        rows[472].facts?.flags["target_mutation_may_have_started"] = true
+        return rows
+    }
+
+    static func summaryLinkChecks() {
+        typealias Link = OperationLogSummaryLinks
+        let fact = OperationLogFacts(codes: ["domain": "shell-zsh", "action": "restore",
+                                            "state": "failed", "reason": "module_failed"])
+        let direct = Link.Fact(sequence: 151, eventType: "execution_event", value: fact)
+        var copy = fact
+        copy.codes["section"] = "module_outcomes"
+        let rollup = Link.Fact(sequence: 472, eventType: "failed", value: copy)
+        check(Link.groups([direct, rollup]) == [[0, 1]])
+        check(Link.groups([rollup, direct]) == [[1, 0]])
+        check(Link.groups([direct, rollup, rollup]) == [[0], [1], [2]])
+        check(Link.groups([direct, direct, rollup]) == [[0], [1], [2]])
+        for field in ["domain", "reason", "action", "state", "section", "owner", "status"] {
+            var other = copy
+            if field == "owner" { other.references["item_id"] = "fixture" }
+            else { other.codes[field] = "different" }
+            check(Link.groups([direct, .init(sequence: 472, eventType: "failed", value: other)]) == [[0], [1]])
+        }
+        check(Link.effectSentences(["publication_occurred": false], operation: .captureExecute).isEmpty)
+        check(Link.effectSentences([:], operation: nil).isEmpty)
+        check(Link.effectSentences(["publication_occurred": true, "target_mutation_may_have_started": true],
+                                   operation: .restoreExecute) == ["Configuration published.", "Changes may have started."])
+        for key in ["record_id", "count", "flag"] {
+            var changed = copy
+            if key == "record_id" { changed.references[key] = "other" }
+            if key == "count" { changed.counts["error_count"] = 1 }
+            if key == "flag" { changed.flags["changed"] = false }
+            check(Link.groups([direct, .init(sequence: 472, eventType: "failed", value: changed)]) == [[0], [1]])
+        }
+        check(Link.groups([direct, .init(sequence: 150, eventType: "failed", value: copy)]) == [[0], [1]])
+        check(Link.groups([direct, .init(sequence: 472, eventType: "operation_record", value: copy)]) == [[0], [1]])
+        check(Link.effectSentences(["publication_occurred": true], operation: nil) == ["Publication completed."])
+
+        func project(_ records: [OperationLogRecord]) -> LogOverview {
+            var report = OperationLogReport()
+            for row in records { report.receive(row) }
+            report.loading = false
+            check(!report.damaged)
+            return LogOverview(report: report, active: false)
+        }
+
+        let rows = summaryModuleRows()
+        let overview = project(rows)
+        check(overview.recordedEffects.first == "Configuration published. Changes may have started.")
+        check(overview.recordedEffects.allSatisfy { !$0.contains("_") })
+        check(overview.areas.first { $0.id == "shell-zsh" }?.summary == "Apply failed. All 19 checks passed.")
+        for (domain, message, source, remaining) in [
+            ("shell-zsh", "Module failed", 151, [149, 150]),
+            ("app-store", "Module warning", 116, [103, 287, 288]),
+            ("vscode-settings", "Module failed", 147, [389, 390])
+        ] {
+            let lines = overview.areas.first { $0.id == domain }!.explanations
+            let pair = lines.filter { $0.text == message }
+            check(pair.count == 1 && pair[0].locations.compactMap(\.sequence) == [source, 472])
+            let other = lines.filter { $0.text != message }
+            check(other.allSatisfy { !$0.text.isEmpty && $0.locations.count == 1 })
+            check(other.flatMap(\.locations).compactMap(\.sequence).sorted() == remaining)
+            for link in lines.flatMap(\.locations) { check(link == LogPosition(rows[link.ordinal], link.ordinal)) }
+        }
+
+        let terminal = rows[472]
+        let module = terminal.evidence!.first { $0.references == rows[151].facts!.references }!
+        var ambiguous = terminal
+        ambiguous.evidence = [module, module]
+        let split = project([rows[0], rows[151], ambiguous]).areas.first!.explanations
+        check(split.map { $0.locations.compactMap(\.sequence) } == [[151], [472], [472]])
+        for field in ["record_id", "item_id"] {
+            var other = module
+            other.references[field] = rows[147].facts!.references[field]
+            ambiguous.evidence = [other]
+            let independent = project([rows[0], rows[151], ambiguous]).areas.first!.explanations
+            check(independent.map { $0.locations.compactMap(\.sequence) } == [[151], [472]])
+        }
+        var capture = LogUXFixture.capture()
+        check(project(capture).recordedEffects.isEmpty && project(capture).denialConfirmed)
+        capture[22].facts?.flags["publication_occurred"] = true
+        check(project(capture).recordedEffects == ["Bundle published."])
+        capture[22].facts?.codes["effect_scope"] = "bundle"
+        capture[22].facts?.codes["effect_status"] = "not_committed"
+        let conflict = project(capture)
+        check(!conflict.consequence.contains("Bundle published.") && !conflict.recordedEffects.contains("Bundle published."))
+        check(conflict.warnings.contains("Publication evidence conflicts. Check the destination."))
+        var receipt = terminal
+        receipt.evidence = nil
+        receipt.facts = .init(codes: ["effect_scope": "target", "effect_status": "not_committed"],
+                              flags: ["backup_published": true, "publication_occurred": true, "unknown_consequences": true])
+        let scoped = project([rows[0], receipt])
+        check(!scoped.activity.published && scoped.recordedEffects == ["The effects are unknown.", "Backup saved. Target · Not committed."])
+        print("PASS: typed module causes, distinct source links, owner and replay ambiguity, scoped Recorded effect")
+    }
+
     @MainActor static func summaryPolishChecks() {
+        summaryLinkChecks()
         evidenceSummaryChecks()
         var failure = OperationLogRecord(.event)
         failure.sequence = 1; failure.eventType = "failed"
@@ -651,10 +2882,12 @@ private actor DelayedLogPage {
         finish.verificationStatus = "not_run"
         let preview = OperationLogSummaryPresentation.rows(finish: finish, active: false, records: [])
         check(preview.count == 2 && preview[1].value == "Not Run")
-        let host = NSHostingView(rootView: OperationLogResultSummary(finish: finish, active: false,
-            incomplete: false, truncated: false, unavailable: false, records: []))
-        let size = host.fittingSize
-        check(size.width > 0 && size.width <= 560 && size.height > 0 && size.height < 100)
+        // Geometry now belongs to the window-level AX checks, including the
+        // fixed footer, minimum width and short/long disclosure labels.
+        var compact = OperationLogReport()
+        compact.receive(finish); compact.loading = false
+        let overview = LogOverview(report: compact, active: false)
+        check(overview.limited && overview.symbol == "checkmark.circle" && overview.areas.isEmpty)
         let running = OperationLogSummaryPresentation.rows(finish: nil, active: true, records: [])
         check(running.count == 2 && running[0].value == "Running" && running[1].value == "Unknown")
         finish.verificationStatus = "partial"; finish.detailStatus = "partial"
@@ -664,12 +2897,6 @@ private actor DelayedLogPage {
         check(OperationLogPresentation.outcome(finish) == "Stopped") // Global presentation contract is unchanged.
         finish.terminalValid = false
         check(OperationLogSummaryPresentation.rows(finish: finish, active: false, records: [])[0].value == "Interrupted or Unknown")
-        let source = try! String(contentsOfFile: "Sources/OperationLogView.swift", encoding: .utf8)
-        let start = source.range(of: "struct OperationLogResultSummary")!.lowerBound
-        let end = source.range(of: "struct OperationLogStopRequest")!.lowerBound
-        let summary = source[start..<end]
-        check(summary.contains("maxWidth: 560") && !summary.contains("maxWidth: .infinity"))
-        check(!summary.contains("WorkspaceCardSurface") && !summary.contains("Color.orange") && !summary.contains("padding(12)"))
         print("PASS: compact aligned Summary; Failed Restore with Complete Verification; source-separated known counters, success, Not Run, Unknown/Running, confirmed Cancelled and empty-counter Inspect/Preview")
     }
 
@@ -785,7 +3012,9 @@ private actor DelayedLogPage {
         defer { window.close() }
         func scrollView(_ view: NSView) -> NSScrollView? {
             if let scroll = view as? NSScrollView { return scroll }
-            return view.subviews.compactMap { scrollView($0) }.first
+            return view.subviews.compactMap { scrollView($0) }.max {
+                $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX
+            }
         }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
@@ -899,6 +3128,8 @@ private actor DelayedLogPage {
                 }
                 check(model.selectedID == id && model.rows.first?.record.storageID == id)
                 check(model.rows.allSatisfy { $0.id.operation == id && $0.id.revision == model.generation })
+                await model.waitForReport()
+                if let entry = model.history.first(where: { $0.id == id }) { await model.inspectHistory(entry) }
                 check(model.finish?.eventType == model.history.first { $0.id == id }?.finish?.eventType)
             }
             // Recreate the full sheet in expanded/collapsed state; exercise its

@@ -75,9 +75,10 @@ Use one main window with **Home**, **Capture**, **Rebuild** and
 **Check** in the sidebar. These are the user-facing names for the
 Capture, Restore and Environment Status workflows; operational terminology and
 internal identifiers retain their meaning. An operation detail view belongs to
-the active flow. Settings → Operation Logs opens the shared native log window;
-results and terminal failures/cancellations offer View Log for their own operation
-when its journal exists. Ordinary Capture Review/confirmation and Restore
+the active flow. In Settings → Operation Logs, **Open Operation Logs** brings
+the shared viewer forward. Results and terminal failures/cancellations offer
+View Log for their own operation when its journal exists.
+Ordinary Capture Review/confirmation and Restore
 Selection/Preview omit the local link. A failed Prepare retained on an intermediate
 screen may expose only its matching operation's journal; Settings history remains available.
 Use native file dialogs, accessible controls, text plus icons for status, and
@@ -817,10 +818,11 @@ single owner. Windows, SwiftUI content, Settings and native dialogs inherit it,
 without separate color-scheme overrides. This has no Core/Blueprint/Bundle meaning.
 Settings has three native tabs: **General**, **Tools & Dependencies**, and
 **Operation Logs**. General retains Appearance and **About Macseed…**. The existing
-window stays **440 pt** wide and vertically content-sized. Operation Logs still
-opens the shared viewer/history and returns tab selection to General; Diagnostic
-Report belongs to the selected operation. Obsolete development instructions are
-absent; DEBUG functionality is unchanged.
+window stays **440 pt** wide and vertically content-sized. Selecting **Operation
+Logs** keeps that tab open. **Keep History** offers 100, 250 or 500 operations.
+The default is 500. **Open Operation Logs** opens the shared viewer or brings
+it forward. Use **View Log** on a result, then **Report** to save or copy the
+diagnostic report for that operation.
 
 **Tools & Dependencies — implemented locally; native visual acceptance pending.**
 External Dependencies contains the existing Homebrew section, with the same model,
@@ -2430,17 +2432,37 @@ Damage, omission, truncation and unavailable storage are distinct where known.
 Challenge and retry events retain only approved progress facts. Arguments,
 credentials, responses, raw process text and file contents are excluded.
 Only the SSH Review result admits `reviewed`. A Secure Compare decision of
-`conflict` also appears in Important. Neither result establishes an import.
+`conflict` also appears in Summary. Neither result establishes an import.
 
 ### Storage and completeness
 
 Foundation Application Support stores one typed NDJSON file per Core operation in
-`org.macseed.desktop/Operations`, with 0700 directories and 0600 files. Limits are
-8 MiB per journal, 16 KiB per record, 100 operations, 64 MiB total and 30-day
-retention. Automatic cleanup considers recognized inactive schema 2 journals.
-Legacy and unrecognized files still consume space and can prevent a new session.
-Explicit, confirmed **Clear Logs** removes recognized inactive journals, including
-legacy history. Both paths preserve active journals and unrelated files. Neither
+`org.macseed.desktop/Operations`, with 0700 directories and 0600 files.
+Each journal holds up to 8 MiB with a 16 KiB limit per record. Automatic cleanup
+also limits history to 90 days and 256 MiB in total, so fewer operations may
+be available. A journal expires only after 90 full 24-hour periods from its
+header timestamp.
+
+The app's shared runtime records operations here. Other runtimes log only
+when given a store. Desktop test builds define `MACSEED_TESTS` for the
+test programs and their shared module. The shared store then rejects access
+and has no retention preferences. Recording tests supply temporary stores
+and settings tests use separate preference domains.
+
+**Keep History** is a local integer preference. Missing or invalid values use
+500. Lowering the limit below the current count requires confirmation. Cancel
+keeps the previous setting and data. A reduction that leaves no room beyond
+active or protected files is refused. Saving the setting leaves files in place.
+The next write or history refresh applies the limit. Raising it cannot restore
+deleted logs.
+
+Cleanup plans enough space for new data and active writers' finish records.
+It removes the oldest eligible inactive schema 2 journals first. If the
+reservation cannot fit, existing history remains available without a partial
+purge. Legacy and unrecognized journal files count toward the caps and can
+prevent a new session. Explicit, confirmed **Clear Logs** removes recognized
+inactive journals including legacy history and keeps the selected limit.
+Both paths preserve active journals and unrelated files. Neither
 consults recovery eligibility. Inactive incident evidence can be lost, including
 failed or damaged history with a recognized header. Preserve a needed sanitized
 snapshot before clearing. Neither path removes Core logs, recovery state or Bundles.
@@ -2529,27 +2551,91 @@ Rebuild retain their respective change warnings.
 
 ### Viewer and history
 
-**Settings → Operation Logs** opens one shared native window with compact Previous
-Operations history. Local **View Log** opens Capture Execute and Restore Execute in
-their Result screens, and Environment Compare in Status results. Failed and cancelled
-screens retain their own operation reference. A failed Prepare on an intermediate
-screen can expose its matching journal. Ordinary Review, Selection, confirmation
-and Preview omit local log links and unavailable-log placeholders, as does active
-work. A local entry initially selects its
-corresponding operation, including when another flow ran more recently. Selection switches summary, timeline,
-reader cursor and disclosure state together; obsolete asynchronous reads cannot
-repopulate a different operation.
+**Open Operation Logs** in Settings opens one shared native window. A new
+viewer selects the newest available entry. Bringing a visible or minimized
+window forward preserves selection, filters, disclosures and scroll position.
+**View Log** in Capture, Rebuild and Check results, failures, cancellations and eligible
+Prepare errors selects the linked journal, even if a newer one exists.
+Missing journals show an unavailable state. Ordinary Review, Selection,
+confirmation, Preview and active work omit local log links.
 
-**Important** prioritizes independent causes, blocked or unverified work,
-scoped changes, recovery restrictions and safe continuation. It groups known
-repeats by owner and cause. Cancellation and informational limits alone are
-not failures. **All** provides access to
-every saved event through bounded incremental pages, including earlier events
-outside the 512-record visible window. This does not recover records never saved
-because of truncation or omissions. The viewer can follow an active operation from
-Settings; disk reading stays off MainActor. Technical Details uses bounded native
-TextKit rendering and complete safe detail copying. Stop/Force Stop continues
-through the existing Runtime controls. An active unfinished line ends this
+The window has a minimum content size of 800 × 480 pt. On opening, it
+expands older, narrower frames to fit. **History** starts beside **Summary**
+or **All events**. The panes scroll independently. Only **Hide History**
+and **Show History** change sidebar visibility. Resizing and reopening the
+window during the same app session preserve that choice. With focus in the
+list, the arrow keys select immediately.
+
+History groups operations by their local start day, newest first. Initially
+the selected day opens, or the newest available day if nothing is selected.
+Use the pinned day headers or **Expand All** and **Collapse All** to change
+which rows are visible. With focus on a header, Return or Space toggles it
+and Left or Right collapses or expands it. A collapsed day marks the current
+operation. Times include seconds and distinguish runs with the same timestamp.
+The information and question mark symbols identify incomplete logs and
+legacy logs of unknown integrity. Their explanations are available in tooltips
+and accessibility labels.
+
+The History menu filters by **Capture**, **Rebuild** or **Check** and offers
+an independent **Failed Only** switch. Day counts reflect matching operations.
+Only a confirmed **Failed** process counts as a failure, once per saved run.
+Large logs first supply their headers. Visible rows use bounded reads to
+verify the result. An ellipsis indicates pending results. Under **Failed Only**,
+**Check more results** shows the pending count and checks up to four more
+journals even when no matches are visible.
+Rebuild fractions require consistent Verification counts.
+
+Filtering or collapsing a day keeps the current journal and Report available.
+Reset restores the previous day expansions and position, revealing any newly
+selected run. **View Log** reveals its linked entry and removes conflicting
+filters. These choices last for the window session. **Refresh History** updates
+the list. Confirming **Clear Logs** removes all saved inactive logs, including
+hidden entries. Active logs remain protected. Stop and Cancel controls belong
+to the selected active operation.
+
+While the window is open, each visited journal retains its search, filters,
+page, visible position, disclosures and return path in memory. Selecting
+another operation discards the previous reader's pages. Returning checks
+the stored source before restoring the view. Refresh preserves the selection
+by storage ID. Removed and replaced records lose their saved view state. If cleanup removed
+the selected operation, refresh shows it as unavailable and dismisses its
+Report without selecting a different journal.
+
+**Summary** explains the outcome in terms of the selected operation. For
+example, a stale Capture can identify the expired scan, show whether the Bundle
+was published and suggest a fresh scan under **Next step**. Missing publication
+evidence leaves publication unconfirmed. Contradictory evidence raises a warning.
+Rebuild shows confirmed effects independently of the final result and reports
+matches against the selected requirements when Verification supports the count.
+
+Expand an affected area for independent causes, observations, guidance and
+links to the original events. A common area alone never establishes a common
+cause. A unique module failure or warning repeated in the final outcome
+appears once with both event links when its facts and ownership match.
+Ambiguous matches remain separate. **Recorded effect** describes confirmed
+publication separately from possible changes and unknown consequences.
+**What changed** groups confirmed actions and distinguishes module reports.
+**Details** separates execution and verification counters, collects shared
+execution sources once and keeps **Timeline** collapsed initially. A finding
+recorded only in the terminal event retains its source. The footer distinguishes
+known omissions from the absence of an integrity check in legacy logs.
+Source links open the corresponding event with its details expanded.
+**Summary** returns to the same disclosures and scroll position.
+
+**All events** shows one row per saved record in chronological order. Use
+**⌘F** in this window to search saved fields or an exact Core sequence such as
+`#147`. Area, event kind and Problems, Changes or Omissions filters apply to the
+whole readable log. Counts refer to matching records, including client entries.
+A Core failure that also confirms publication appears in both Problems and
+Changes. A manual installation requirement alone is not a change. **Reset**
+clears restrictions. First, Previous, Next
+and Latest navigate 64 matches at a time, including records beyond the original
+512-row window. The reader keeps cursor bookmarks and reads pages off MainActor.
+Latest follows new complete records during active work. A damaged log can only
+expose its readable prefix. Technical Details displays up to 40 lines at a time
+in a selectable TextKit viewport. **Copy Details** includes every safe page
+for that event. Stop, Force Stop and Cancel use the existing Runtime controls
+and confirmations. An active unfinished line ends this
 read without consuming it. Readers resume when new bytes arrive. An invalid
 or abandoned tail cannot trigger a non-advancing read loop.
 
@@ -2580,7 +2666,8 @@ Backup and target receipts apply only to their own actions.
 
 ### Diagnostic Report snapshot and privacy
 
-**Diagnostic Report** in Operation Logs captures the selected operation into one
+**Report** opens **Diagnostic Report** for the selected operation. Search,
+filters and disclosures never restrict its input. It captures one
 immutable UTF-8 snapshot. A simple monospaced TextKit preview displays it;
 **Copy Report** copies it and **Save Report…** writes the same bytes to a text file
 through the native save panel. **Refresh Report** explicitly creates a replacement
@@ -2630,7 +2717,18 @@ records. The report is an operation snapshot, not a crash dump or full machine i
 
 ### Qualification and remaining checks
 
-Operation Logs UX is manually accepted. Foundation/viewer/report tests cover nested
+The Settings tab and shared window await manual Native acceptance. On an
+isolated profile, check the three **Keep History** choices, cancel a reduction
+that would remove logs and bring the minimized viewer forward. With two saved Rebuilds,
+open a late event in the failed run and page through Technical Details.
+Collapse its day, hide it with a History filter and confirm the journal and
+Report still belong to that run. Reset the filter, select the other run and
+return. Verify the event, page, filters and return to the original Summary.
+Resize to the minimum with History visible, then hide it, reopen and check
+keyboard focus, light and dark appearance, larger text and VoiceOver.
+Confirm Report follows the selected run and includes events outside the filter.
+
+Foundation/viewer/report tests cover nested
 privacy exclusions, immutable exact preview/copy/save bytes, explicit refresh,
 save cancellation/errors, unavailable/crash-tail sources, close-during-load and
 bounded native rendering of a 6000-record fixture. CI #108 includes the diagnostic

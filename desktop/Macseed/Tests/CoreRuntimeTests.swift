@@ -195,6 +195,32 @@ private final class SecureTestClock: @unchecked Sendable {
             while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             precondition(condition(), "The expected finalization boundary was not reached")
         }
+        // A default runtime must not open the user's store, even for a real fixture process.
+        let isolated = CoreRuntime()
+        precondition(isolated.operationLogStore == nil)
+        #if MACSEED_TESTS
+        precondition(OperationLogStore.shared.directory.path == "/dev/null")
+        precondition(CoreRuntime.shared.operationLogStore === OperationLogStore.shared)
+        do {
+            _ = try await OperationLogStore.shared.history()
+            preconditionFailure("Test shared history must reject directory access")
+        } catch OperationLogError.unsafeStorage { }
+        do {
+            _ = try await OperationLogStore.shared.setHistoryLimit(100)
+            preconditionFailure("Test shared history must have no preference domain")
+        } catch OperationLogError.unsafeStorage { }
+        try launch(CoreRuntime.shared)
+        await CoreRuntime.shared.waitForCompletion()
+        precondition(CoreRuntime.shared.state == .completed && CoreRuntime.shared.operationLogStatus == .unavailable)
+        precondition(!CoreRuntime.shared.needsQuitWait)
+        print("PASS: shared test runtime rejects history and preference access, fixture operation unaffected")
+        #endif
+        try launch(isolated)
+        await isolated.waitForCompletion()
+        precondition(isolated.state == .completed && isolated.operationLogStatus == .inactive)
+        precondition(isolated.operationLogReferences.isEmpty && !isolated.needsQuitWait)
+        print("PASS: default runtime does not record fixture operations")
+
         // Hold the real writer on its serial queue at the finish boundary.
         // Two generations remain owned while the current operation changes.
         let entered = SecureTestBox(0)
@@ -205,6 +231,7 @@ private final class SecureTestClock: @unchecked Sendable {
             precondition(gate.wait(timeout: .now() + 10) == .success)
         })
         let runtime = CoreRuntime(operationLogs: store)
+        precondition(runtime.operationLogStore === store)
         try launch(runtime)
         await runtime.waitForOperation()
         try await waitUntil { entered.read() == 1 }

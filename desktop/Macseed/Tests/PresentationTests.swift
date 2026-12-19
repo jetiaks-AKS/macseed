@@ -597,6 +597,10 @@ private struct CaptureRefinementHost: View {
 
     @MainActor static func settingsToolsChecks() async throws {
         _ = NSApplication.shared
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let prior = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(prior, forAttribute: enhanced) }
         let source = try String(contentsOfFile: "Sources/FoundationSettings.swift")
         let tabs = ["General", "Tools & Dependencies", "Operation Logs"]
         var previous = source.startIndex
@@ -615,7 +619,9 @@ private struct CaptureRefinementHost: View {
         precondition(check.components(separatedBy: "Select a Macseed Saved Environment (.mbt) to check against this Mac.").count == 2)
         precondition(tools.contains("HomebrewDependencySection(model: homebrew)") && tools.contains("GroupBox(\"Built-in Tools\")"))
         precondition(source.contains("await age.checkIfNeeded()") && tools.contains("await age.check()") && !tools.contains("await homebrew.check()"))
-        precondition(source.contains("OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)") && source.contains("selectedTab = \"general\""))
+        precondition(source.contains("OperationLogHistorySettings(store:") && source.contains("Button(\"Open Operation Logs\"")
+                     && source.contains("OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)")
+                     && !source.contains(".onChange(of: selectedTab)"))
         precondition(!source.contains("Label(\"Updates\"") && source.range(of: #"v[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression) == nil && !source.contains("SHA256"))
         let brewSource = try String(contentsOfFile: "Sources/HomebrewSetup.swift")
         let section = brewSource.components(separatedBy: "struct HomebrewDependencySection:")[1].components(separatedBy: "struct HomebrewPrerequisiteAction:")[0]
@@ -624,6 +630,10 @@ private struct CaptureRefinementHost: View {
         let suite = "macseed.settings.presentation." + UUID().uuidString
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
+        let logPath = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
+            .appendingPathComponent("isolated-log-settings-" + UUID().uuidString)
+        let logs = OperationLogStore(directory: logPath, historyPreferences: preferences)
+        defer { try? FileManager.default.removeItem(at: logPath) }
         let output = DesktopTestArtifacts.directory.appendingPathComponent("SettingsTools")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let homebrew = HomebrewSetupModel(host: .init(architecture: .appleSilicon, majorVersion: 27, version: "27.2"),
@@ -633,37 +643,95 @@ private struct CaptureRefinementHost: View {
         var checks = 0
         let age = BundledAgeSettingsModel { checks += 1; return next }
         await age.check()
-        func render<V: View>(_ view: V, name: String, width: CGFloat, dark: Bool) async throws {
+        func render<V: View>(_ view: V, name: String, width: CGFloat, dark: Bool, choice: Int? = nil) async throws {
             let host = NSHostingView(rootView: view.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let fitting = host.fittingSize
             precondition(abs(fitting.width - width) < 1 && fitting.height > 80 && fitting.height < 530, "Settings must retain compact native geometry")
             let window = fixtureWindow(contentRect: .init(origin: .zero, size: fitting), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host
-            window.orderFront(nil)
-            try await Task.sleep(for: .milliseconds(60))
-            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            func settle() async throws {
+                try await Task.sleep(for: .milliseconds(120))
+                host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+            }
+            func elements(_ view: AnyObject, depth: Int = 0) -> [AnyObject] {
+                guard depth < 40 else { return [] }
+                return [view] + (view.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
+            }
+            try await settle()
+            if let choice {
+                func tabsView(_ view: NSView) -> NSTabView? {
+                    if let tabs = view as? NSTabView { return tabs }
+                    return view.subviews.compactMap(tabsView).first
+                }
+                let tabs = tabsView(host)!
+                precondition(tabs.numberOfTabViewItems == 3)
+                tabs.selectTabViewItem(at: 2)
+                try await settle()
+                window.setContentSize(host.fittingSize)
+                try await settle()
+                precondition(tabs.selectedTabViewItem === tabs.tabViewItem(at: 2))
+                let controls = elements(host)
+                guard let menu = controls.first(where: { $0.accessibilityRole?() == .popUpButton && $0.accessibilityLabel?() == "Keep History" }),
+                      let open = controls.first(where: { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Open Operation Logs" }) else {
+                    preconditionFailure("Missing accessible log settings")
+                }
+                precondition(menu.isAccessibilityEnabled?() == true && open.isAccessibilityEnabled?() == true)
+                func choose(_ count: Int) async throws {
+                    let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
+                        object: nil, queue: .main) { note in
+                        MainActor.assumeIsolated {
+                            guard let tracking = note.object as? NSMenu else { return }
+                            precondition(tracking.items.map(\.title) == ["100 operations", "250 operations", "500 operations"])
+                            let index = tracking.indexOfItem(withTitle: "\(count) operations")
+                            precondition(index >= 0)
+                            precondition(tracking.items.filter { $0.state == .on }.map(\.title) == ["\(logs.historyLimit) operations"])
+                            RunLoop.main.perform(inModes: [.eventTracking, .default]) {
+                                MainActor.assumeIsolated {
+                                    tracking.cancelTracking()
+                                    tracking.performActionForItem(at: index)
+                                }
+                            }
+                        }
+                    }
+                    defer { NotificationCenter.default.removeObserver(token) }
+                    precondition(menu.accessibilityPerformPress?() == true)
+                    for _ in 0..<12 where logs.historyLimit != count { try await settle() }
+                    try await settle()
+                    precondition(logs.historyLimit == count && window.attachedSheet == nil, "Wanted \(count), got \(logs.historyLimit)")
+                }
+                try await choose(choice)
+                precondition(tabs.selectedTabViewItem === tabs.tabViewItem(at: 2))
+                precondition(abs(host.fittingSize.width - width) < 1 && host.fittingSize.height > 80 && host.fittingSize.height < 530)
+            }
             precondition(host.fittingSize.width <= width + 1)
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("\(name)-\(Int(width))-\(dark ? "dark" : "light").png"))
-            window.close()
         }
         for dark in [false, true] {
             for width: CGFloat in [440, 620] {
                 try await render(FoundationGeneralSettings(showAbout: {}).defaultAppStorage(preferences), name: "general", width: width, dark: dark)
                 try await render(FoundationToolsSettings(homebrew: homebrew, age: age), name: "tools-available", width: width, dark: dark)
             }
-            try await render(FoundationSettingsView(homebrew: homebrew, showAbout: {}).defaultAppStorage(preferences), name: "tabs", width: 440, dark: dark)
+            try await render(OperationLogHistorySettings(store: logs, openLogs: {}), name: "log-settings", width: 440, dark: dark)
+        }
+        precondition(!FileManager.default.fileExists(atPath: logPath.path))
+        for choice in [100, 250, 500] {
+            try await render(FoundationSettingsView(homebrew: homebrew, showAbout: {}, logStore: logs).defaultAppStorage(preferences),
+                             name: choice == 500 ? "tabs-reopened" : "tabs", width: 440, dark: choice == 250, choice: choice)
         }
         precondition(checks == 1, "SwiftUI body/reappearance must not repeat validation")
+        print("PASS: native Operation Logs tab stays selected, accessible menu and button, choices 100/250/500 persist on reopen")
         next = .init(status: .invalid); await age.check()
         for dark in [false, true] { for width: CGFloat in [440, 620] {
             try await render(FoundationToolsSettings(homebrew: homebrew, age: age), name: "tools-invalid", width: width, dark: dark)
         } }
         precondition(checks == 2)
-        print("PASS: three native Settings tabs; General Appearance/About; moved shared Homebrew controls/reminders; unchanged Logs action; no updater placeholders")
-        print("PASS: Light/Dark native Settings renders at 440/620 pt; healthy/invalid age; compact geometry; no body-driven repeated checks (14 renders)")
+        print("PASS: three native Settings tabs; General Appearance/About; moved shared Homebrew controls/reminders; editable history count and shared Logs action; no updater placeholders")
+        print("PASS: Light/Dark native Settings renders at 440/620 pt; healthy/invalid age; compact geometry; no body-driven repeated checks (17 renders)")
     }
 
     @MainActor static func securePassphraseChecks() async throws {
@@ -2838,7 +2906,8 @@ private struct CaptureRefinementHost: View {
         let production = try! String(contentsOfFile: "Sources/ProductionWorkspace.swift", encoding: .utf8)
         precondition(app.contains(".tabItem { Label(\"Operation Logs\", systemImage: \"clock\") }")
                      && app.contains("OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)")
-                     && app.contains(".onChange(of: selectedTab)"))
+                     && app.contains("logs.openHistory") && app.contains("logs.keepHistory")
+                     && !app.contains(".onChange(of: selectedTab)"))
         precondition(!production.contains("historyOnly: true"), "Global history belongs in Settings, not a duplicate task footer")
         for localView in [captureView, restoreView, statusView] {
             precondition(localView.contains("OperationLogButton(runtime:"), "Each task retains its local View Log")

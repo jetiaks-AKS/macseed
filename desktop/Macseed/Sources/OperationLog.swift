@@ -84,19 +84,76 @@ struct OperationLogHistory: Sendable {
     let header: OperationLogRecord
     let finish: OperationLogRecord?
     let incomplete: Bool
+    var needsInspection = false
 }
 
 struct OperationLogLimits: Sendable {
     var fileBytes = 8 * 1024 * 1024
     var recordBytes = 16 * 1024
-    var operations = 100
-    var totalBytes = 64 * 1024 * 1024
-    var retention: TimeInterval = 30 * 24 * 60 * 60
+    var operations = OperationLogHistoryLimit.standard
+    var totalBytes = 256 * 1024 * 1024
+    var retention: TimeInterval = 90 * 24 * 60 * 60
     var pendingBytes = 8 * 1024 * 1024
     var pendingRecords = 256
     // Reserve inside the existing file and aggregate caps. Small test stores
     // retain the original two-record minimum.
     var reserve: Int { min(4 * recordBytes, max(2 * recordBytes, min(fileBytes, totalBytes) / 2)) }
+}
+
+enum OperationLogHistoryLimit {
+    static let key = "operationLogs.keepHistory"
+    static let choices = [100, 250, 500]
+    static let standard = 500
+
+    static func read(_ preferences: UserDefaults) -> Int {
+        // NSNumber can bridge whole-valued floats to Int. Only accept stored integers.
+        guard let number = preferences.object(forKey: key) as? NSNumber,
+              !CFNumberIsFloatType(number), let count = number as? Int,
+              choices.contains(count) else { return standard }
+        return count
+    }
+}
+
+enum OperationLogLimitDecision: Equatable, Sendable {
+    case saved, needsConfirmation, protectedLogs
+}
+
+// A directory snapshot holds identity, never an open descriptor per journal.
+struct OperationLogFootprint: Equatable, Sendable {
+    let id: UUID
+    let device: dev_t
+    let inode: ino_t
+    let bytes: Int
+    let date: Date
+    let active: Bool
+    let schema: Int?
+    var owned: Bool { schema == 1 || schema == 2 }
+    var eligible: Bool { !active && schema == 2 }
+}
+
+struct OperationLogRotation: Equatable, Sendable {
+    let removals: [OperationLogFootprint]
+    let remainingBytes: Int
+    let fits: Bool
+
+    // Input is sorted by header time with a deterministic UUID tie-breaker.
+    // Plan the entire change first. Never purge history for an impossible reservation.
+    static func plan(_ files: [OperationLogFootprint], limits: OperationLogLimits, now: Date,
+                     bytes: Int = 0, creating: Bool = false, finishing: UUID? = nil) -> Self {
+        var count = files.count + (creating ? 1 : 0)
+        let writers = files.filter { $0.active && $0.id != finishing }.count + (creating ? 1 : 0)
+        var free = limits.totalBytes - writers * limits.reserve - files.reduce(0) { $0 + $1.bytes }
+        var removals = [OperationLogFootprint]()
+        for file in files where file.eligible {
+            if now.timeIntervalSince(file.date) > limits.retention || count > limits.operations || free < bytes {
+                removals.append(file)
+                free += file.bytes
+                count -= 1
+            }
+        }
+        let fits = count <= limits.operations && free >= bytes
+        return Self(removals: fits ? removals : [], remainingBytes: fits ? free : 0, fits: fits)
+    }
 }
 
 enum OperationLogError: Error { case unsafeStorage, storageUnavailable, invalidRecord, capacity }
@@ -927,9 +984,18 @@ struct OperationLogSanitizer {
 
 // All filesystem work is serialized off MainActor; ingress is bounded before enqueue.
 final class OperationLogStore: @unchecked Sendable {
-    static let shared = OperationLogStore()
+    #if MACSEED_TESTS
+    // Fail closed on accidental shared access. Tests that record logs inject a fixture directory.
+    static let shared = OperationLogStore(directory: URL(fileURLWithPath: "/dev/null"))
+    #else
+    static let shared = OperationLogStore(
+        directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("org.macseed.desktop/Operations", isDirectory: true) ?? URL(fileURLWithPath: "/dev/null"),
+        historyPreferences: .standard)
+    #endif
     let directory: URL
     let limits: OperationLogLimits
+    private let historyPreferences: UserDefaults?
     fileprivate let queue = DispatchQueue(label: "org.macseed.desktop.operations", qos: .utility)
     fileprivate let beforeFinish: @Sendable () -> Void
     fileprivate let syncFinishBody: @Sendable (Int32) -> Int32
@@ -937,12 +1003,13 @@ final class OperationLogStore: @unchecked Sendable {
     private var directoryFD: Int32 = -1
     private var lockFD: Int32 = -1
 
-    init(directory: URL? = nil, limits: OperationLogLimits = OperationLogLimits(),
+    init(directory: URL, limits: OperationLogLimits = OperationLogLimits(),
+         historyPreferences: UserDefaults? = nil,
          beforeFinish: @escaping @Sendable () -> Void = {},
          syncFinishBody: @escaping @Sendable (Int32) -> Int32 = { Darwin.fsync($0) },
          now: @escaping @Sendable () -> Date = { Date() }) {
-        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("org.macseed.desktop/Operations", isDirectory: true) ?? URL(fileURLWithPath: "/dev/null")
+        self.directory = directory
+        self.historyPreferences = historyPreferences
         self.limits = limits; self.now = now; self.beforeFinish = beforeFinish; self.syncFinishBody = syncFinishBody
     }
     deinit { if lockFD >= 0 { Darwin.close(lockFD) }; if directoryFD >= 0 { Darwin.close(directoryFD) } }
@@ -956,9 +1023,11 @@ final class OperationLogStore: @unchecked Sendable {
     // A held descriptor can outlive the configured path. Never recreate a
     // missing component or adopt a replacement after binding this store.
     private func openDirectory(create: Bool) throws -> Int32 {
-        guard directory.path.hasPrefix("/"), !directory.path.contains("\0"), limits.fileBytes > limits.reserve,
-              limits.recordBytes >= 1024, limits.recordBytes <= 16 * 1024, limits.operations > 0,
-              limits.operations <= 100, limits.fileBytes <= 8 * 1024 * 1024, limits.totalBytes <= 64 * 1024 * 1024 else { throw OperationLogError.unsafeStorage }
+        guard directory.path.hasPrefix("/"), !directory.path.contains("\0"), limits.recordBytes >= 1024,
+              limits.recordBytes <= 16 * 1024, limits.fileBytes > limits.reserve, limits.operations > 0,
+              limits.operations <= 500, limits.fileBytes <= 8 * 1024 * 1024,
+              limits.totalBytes > 0, limits.totalBytes <= 256 * 1024 * 1024,
+              limits.retention.isFinite, limits.retention >= 0, limits.retention <= 90 * 86400 else { throw OperationLogError.unsafeStorage }
         var fd = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw OperationLogError.storageUnavailable }
         defer { if fd >= 0 { Darwin.close(fd) } }
@@ -1008,10 +1077,13 @@ final class OperationLogStore: @unchecked Sendable {
         directoryFD = fd; lockFD = lock; fd = -1
     }
 
+    private func safeFile(_ attributes: stat) -> Bool {
+        attributes.st_mode & S_IFMT == S_IFREG && attributes.st_uid == getuid() &&
+            attributes.st_nlink == 1 && attributes.st_mode & 0o777 == 0o600
+    }
     func checkFile(_ fd: Int32) throws {
         var attributes = stat()
-        guard fstat(fd, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG,
-              attributes.st_uid == getuid(), attributes.st_nlink == 1, attributes.st_mode & 0o777 == 0o600 else { throw OperationLogError.unsafeStorage }
+        guard fstat(fd, &attributes) == 0, safeFile(attributes) else { throw OperationLogError.unsafeStorage }
     }
     fileprivate func locked<T>(_ body: () throws -> T) throws -> T {
         try prepare()
@@ -1039,76 +1111,193 @@ final class OperationLogStore: @unchecked Sendable {
               current.st_ino == named.st_ino, current.st_dev == named.st_dev else { throw OperationLogError.unsafeStorage }
     }
 
-    private struct Entry {
-        let id: UUID
-        let fd: Int32
-        let bytes: Int
-        let date: Date
-        let active: Bool
-        let owned: Bool
-        var legacy = false
+    private typealias Entry = OperationLogFootprint
+
+    // The append path reuses header metadata only for unchanged files.
+    // Always read headers anew for removal, preference checks and history scans.
+    private struct HeaderStamp: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let sec: Int
+        let nsec: Int
+        init(_ value: stat) {
+            device = value.st_dev; inode = value.st_ino; size = value.st_size
+            sec = Int(value.st_ctimespec.tv_sec); nsec = Int(value.st_ctimespec.tv_nsec)
+        }
     }
-    // Unknown names/foreign content are never cleanup candidates. Active files are
-    // protected by flock across store instances and application processes.
+    private var headerCache: [UUID: (stamp: HeaderStamp, date: Date, schema: Int)] = [:]
+
+    private func withJournal<T>(_ id: UUID, reuse: Bool = false, _ body: (Entry, Int32) throws -> T) throws -> T {
+        let fd = openat(directoryFD, id.uuidString + ".jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw OperationLogError.unsafeStorage }
+        defer { Darwin.close(fd) }
+        try checkFile(fd)
+        let active = flock(fd, LOCK_EX | LOCK_NB) != 0
+        if active && errno != EWOULDBLOCK { throw OperationLogError.storageUnavailable }
+        var attributes = stat()
+        guard fstat(fd, &attributes) == 0, attributes.st_size >= 0, attributes.st_size <= limits.fileBytes else {
+            throw OperationLogError.unsafeStorage
+        }
+        let stamp = HeaderStamp(attributes)
+        var date = Date.distantFuture
+        var schema: Int?
+        if reuse, let cached = headerCache[id], cached.stamp == stamp {
+            date = cached.date; schema = cached.schema
+        } else {
+            let head = try readFile(fd, headerOnly: true)
+            if let header = head.records.first, header.kind == .header, header.storageID == id {
+                date = header.time; schema = header.schema
+                if headerCache.count >= 500 && headerCache[id] == nil { headerCache.removeAll(keepingCapacity: true) }
+                headerCache[id] = (stamp, date, header.schema)
+            } else {
+                headerCache.removeValue(forKey: id)
+            }
+        }
+        return try body(Entry(id: id, device: stamp.device, inode: stamp.inode, bytes: Int(stamp.size),
+                              date: date, active: active, schema: schema), fd)
+    }
+
+    private func enumerateJournals(_ visit: (String, UUID) throws -> Void) throws {
+        let descriptor = openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { throw OperationLogError.storageUnavailable }
+        guard let stream = fdopendir(descriptor) else {
+            Darwin.close(descriptor)
+            throw OperationLogError.storageUnavailable
+        }
+        defer { closedir(stream) }
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                if errno != 0 { throw OperationLogError.storageUnavailable }
+                break
+            }
+            let length = Int(entry.pointee.d_namlen)
+            guard length == 42, let name = withUnsafeBytes(of: entry.pointee.d_name, {
+                String(bytes: $0.prefix(length), encoding: .utf8)
+            }) else { continue }
+            guard name.hasSuffix(".jsonl"), let id = UUID(uuidString: String(name.dropLast(6))),
+                  name == id.uuidString + ".jsonl" else { continue }
+            try visit(name, id)
+        }
+    }
+
     private func entries() throws -> [Entry] {
         var result: [Entry] = []
-        do {
-            // Open a separate stream with its own offset, anchored to the
-            // same directory used by openat, fstatat and unlinkat.
-            let descriptor = openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard descriptor >= 0 else { throw OperationLogError.storageUnavailable }
-            guard let stream = fdopendir(descriptor) else {
-                Darwin.close(descriptor)
+        try enumerateJournals { _, id in
+            result.append(try withJournal(id) { file, _ in file })
+        }
+        return result.sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
+    }
+
+    // An ordinary append may skip sorting and locking every previous journal
+    // only when there is room even if ALL of them have active writers. Scan
+    // current names and sizes under the store lock. Any pressure or expiry
+    // requires an exact scan with fresh headers and actual writer locks.
+    private func spareCapacity(for bytes: Int) throws -> Int? {
+        var free = limits.totalBytes, count = 0
+        let date = now()
+        var expired = false
+        let reserve = limits.reserve
+        try enumerateJournals { name, id in
+            var attributes = stat()
+            guard fstatat(directoryFD, name, &attributes, AT_SYMLINK_NOFOLLOW) == 0,
+                  safeFile(attributes), attributes.st_size >= 0, attributes.st_size <= limits.fileBytes else {
+                throw OperationLogError.unsafeStorage
+            }
+            count += 1
+            free -= reserve
+            if let cached = headerCache[id], cached.stamp == HeaderStamp(attributes) {
+                free -= Int(attributes.st_size)
+                if cached.schema == 2 && date.timeIntervalSince(cached.date) > limits.retention { expired = true }
+            } else {
+                try withJournal(id) { file, _ in
+                    free -= file.bytes
+                    if file.eligible && date.timeIntervalSince(file.date) > limits.retention { expired = true }
+                }
+            }
+        }
+        return !expired && count <= historyLimit && free >= bytes ? free : nil
+    }
+
+    private func remove(_ entry: Entry, explicitClear: Bool = false) throws {
+        try withJournal(entry.id) { actual, fd in
+            guard actual == entry, actual.owned, !actual.active, explicitClear || actual.eligible else {
+                throw OperationLogError.unsafeStorage
+            }
+            try prepare() // Recheck the named store lock as well as the bound directory.
+            try attached(fd, id: entry.id)
+            guard unlinkat(directoryFD, entry.id.uuidString + ".jsonl", 0) == 0 else {
                 throw OperationLogError.storageUnavailable
             }
-            defer { closedir(stream) }
-            while true {
-                errno = 0
-                guard let entry = readdir(stream) else {
-                    if errno != 0 { throw OperationLogError.storageUnavailable }
-                    break
-                }
-                let length = Int(entry.pointee.d_namlen)
-                guard length == 42, let name = withUnsafeBytes(of: entry.pointee.d_name, {
-                    String(bytes: $0.prefix(length), encoding: .utf8)
-                }) else { continue }
-                guard name.hasSuffix(".jsonl"), let id = UUID(uuidString: String(name.dropLast(6))), name == id.uuidString + ".jsonl" else { continue }
-                let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard fd >= 0 else { throw OperationLogError.unsafeStorage }
-                do {
-                    try checkFile(fd)
-                    var attributes = stat(); guard fstat(fd, &attributes) == 0 else { throw OperationLogError.storageUnavailable }
-                    let active = flock(fd, LOCK_EX | LOCK_NB) != 0
-                    let head = try readFile(fd, headerOnly: true)
-                    guard let header = head.records.first, header.kind == .header, header.storageID == id else {
-                        // Count unrecognizable files against storage caps, but
-                        // never delete or return them as trusted operation history.
-                        result.append(Entry(id: id, fd: fd, bytes: Int(attributes.st_size), date: .distantFuture, active: active, owned: false))
-                        continue
+            headerCache.removeValue(forKey: entry.id)
+        }
+    }
+
+    var historyLimit: Int {
+        guard let preferences = historyPreferences else { return limits.operations }
+        return min(limits.operations, OperationLogHistoryLimit.read(preferences))
+    }
+
+    // Only an explicit reduction needs a directory check. Never call history()
+    // here, since reading history can itself trigger automatic cleanup.
+    func setHistoryLimit(_ value: Int, confirmed: Bool = false) async throws -> OperationLogLimitDecision {
+        try await withCheckedThrowingContinuation { continuation in queue.async {
+            do {
+                guard let preferences = self.historyPreferences, OperationLogHistoryLimit.choices.contains(value),
+                      value <= self.limits.operations else { throw OperationLogError.unsafeStorage }
+                let decision: OperationLogLimitDecision
+                if value < self.historyLimit {
+                    decision = try self.locked {
+                        let files = try self.entries()
+                        // Leave at least one slot for the next operation.
+                        guard files.filter({ !$0.eligible }).count < value else { return .protectedLogs }
+                        if files.count > value && !confirmed { return .needsConfirmation }
+                        try self.prepare()
+                        preferences.set(value, forKey: OperationLogHistoryLimit.key)
+                        return .saved
                     }
-                    result.append(Entry(id: id, fd: fd, bytes: Int(attributes.st_size), date: header.time, active: active, owned: true, legacy: header.schema == 1))
-                } catch { Darwin.close(fd); throw error }
-            }
-            return result.sorted { $0.date < $1.date }
-        } catch { result.forEach { Darwin.close($0.fd) }; throw error }
+                } else {
+                    preferences.set(value, forKey: OperationLogHistoryLimit.key)
+                    decision = .saved
+                }
+                continuation.resume(returning: decision)
+            } catch { continuation.resume(throwing: error) }
+        } }
+    }
+
+    private func rotate(_ files: [Entry], bytes: Int, creating: Bool = false,
+                        finishing: UUID? = nil) throws -> OperationLogRotation {
+        var effective = limits
+        effective.operations = historyLimit
+        let plan = OperationLogRotation.plan(files, limits: effective, now: now(),
+            bytes: bytes, creating: creating, finishing: finishing)
+        for file in plan.removals { try remove(file) }
+        return plan
     }
 
     @discardableResult
     fileprivate func room(bytes: Int, creating: Bool = false, finishing: UUID? = nil) throws -> Int {
-        let existing = try entries()
-        defer { existing.forEach { Darwin.close($0.fd) } }
-        var total = existing.reduce(0) { $0 + $1.bytes }
-        var count = existing.count
-        let reserved = existing.filter { $0.active && $0.id != finishing }.count * limits.reserve + (creating ? limits.reserve : 0)
-        for entry in existing where !entry.active && entry.owned && !entry.legacy {
-            if now().timeIntervalSince(entry.date) > limits.retention || count + (creating ? 1 : 0) > limits.operations || total + bytes + reserved > limits.totalBytes {
-                try attached(entry.fd, id: entry.id)
-                guard unlinkat(directoryFD, entry.id.uuidString + ".jsonl", 0) == 0 else { throw OperationLogError.storageUnavailable }
-                total -= entry.bytes; count -= 1
+        if !creating, finishing == nil, let free = try spareCapacity(for: bytes) { return free }
+        let plan = try rotate(entries(), bytes: bytes, creating: creating, finishing: finishing)
+        guard plan.fits else { throw OperationLogError.capacity }
+        return plan.remainingBytes
+    }
+
+    // Keep the existing per-row projection, including any deferred checks.
+    // The borrowed descriptor is valid only inside the projection callback.
+    private typealias HistoryInput = (id: UUID, fd: Int32, bytes: Int)
+
+    private func readHistory(_ project: (HistoryInput) throws -> OperationLogHistory) throws -> [OperationLogHistory] {
+        let files = try entries()
+        let plan = try rotate(files, bytes: 0)
+        let removed = Set(plan.removals.map(\.id))
+        return try files.reversed().filter { $0.owned && !removed.contains($0.id) }.map { entry in
+            try withJournal(entry.id, reuse: true) { actual, fd in
+                guard actual == entry else { throw OperationLogError.unsafeStorage }
+                return try project((entry.id, fd, entry.bytes))
             }
         }
-        guard count + (creating ? 1 : 0) <= limits.operations, total + bytes + reserved <= limits.totalBytes else { throw OperationLogError.capacity }
-        return limits.totalBytes - total - reserved
     }
 
     private func readFile(_ fd: Int32, headerOnly: Bool = false) throws -> OperationLogRead {
@@ -1158,16 +1347,19 @@ final class OperationLogStore: @unchecked Sendable {
             } catch { continuation.resume(throwing: error) }
         } }
     }
-    func history() async throws -> [OperationLogHistory] {
+    func history(previewsOnly: Bool = false) async throws -> [OperationLogHistory] {
         try await withCheckedThrowingContinuation { continuation in queue.async {
             do {
                 let value = try self.locked {
-                    try self.room(bytes: 0)
-                    let entries = try self.entries(); defer { entries.forEach { Darwin.close($0.fd) } }
-                    return try entries.reversed().filter(\.owned).map { entry in
-                        let value = try self.readFile(entry.fd)
-                        guard let header = value.records.first else { throw OperationLogError.invalidRecord }
-                        return OperationLogHistory(id: entry.id, header: header, finish: value.checkedFinish, incomplete: value.incomplete)
+                    return try self.readHistory { entry in
+                        // A list must not decode every large journal. Never trust a
+                        // tail as a substitute for the schema 2 finish proof.
+                        let deferred = previewsOnly && entry.bytes > 32 * 1024
+                        let value = try self.readFile(entry.fd, headerOnly: deferred)
+                        guard let header = value.records.first, header.storageID == entry.id else {
+                            throw OperationLogError.invalidRecord
+                        }
+                        return OperationLogHistory(id: entry.id, header: header, finish: value.checkedFinish, incomplete: value.incomplete, needsInspection: deferred)
                     }
                 }
                 continuation.resume(returning: value)
@@ -1255,11 +1447,10 @@ final class OperationLogStore: @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in queue.async {
             do {
                 let count = try self.locked {
-                    let entries = try self.entries(); defer { entries.forEach { Darwin.close($0.fd) } }
+                    let entries = try self.entries()
                     var count = 0
                     for entry in entries where entry.owned && !entry.active {
-                        try self.attached(entry.fd, id: entry.id)
-                        guard unlinkat(self.directoryFD, entry.id.uuidString + ".jsonl", 0) == 0 else { throw OperationLogError.storageUnavailable }
+                        try self.remove(entry, explicitClear: true)
                         count += 1
                     }
                     return count
@@ -1296,13 +1487,18 @@ final class OperationLogSession: @unchecked Sendable {
     fileprivate func open() {
         do {
             try store.locked {
-                try store.room(bytes: 1024, creating: true)
-                fd = try store.create(id)
                 var record = OperationLogRecord(.header, time: started)
+                record.schema = 2
                 record.storageID = id; record.operationID = UUID(uuidString: operationID); record.operation = operation
                 record.desktopVersion = OperationLogSanitizer.version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
                 record.desktopBuild = OperationLogSanitizer.version(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
                 record.coreVersion = OperationLogSanitizer.version(coreVersion)
+                let size = try encode(record).count + 1
+                guard size <= store.limits.recordBytes, size <= store.limits.fileBytes - store.limits.reserve else {
+                    throw OperationLogError.capacity
+                }
+                try store.room(bytes: size, creating: true)
+                fd = try store.create(id)
                 try append(record, reserved: false); try sync()
             }
             onStatus(.recording)

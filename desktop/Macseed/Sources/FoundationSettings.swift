@@ -6,6 +6,7 @@ private typealias SettingsViewState<Value> = SwiftUI.State<Value>
 struct FoundationSettingsView: View {
     @ObservedObject var homebrew: HomebrewSetupModel = .shared
     var showAbout: () -> Void = {}
+    var logStore: OperationLogStore = .shared
     @StateObject private var age = BundledAgeSettingsModel()
     @SettingsViewState private var selectedTab = "general"
     var body: some View {
@@ -14,17 +15,86 @@ struct FoundationSettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }.tag("general")
             FoundationToolsSettings(homebrew: homebrew, age: age)
                 .tabItem { Label("Tools & Dependencies", systemImage: "wrench.and.screwdriver") }.tag("tools")
-            Color.clear
-                .tabItem { Label("Operation Logs", systemImage: "clock") }.tag("logs")
-        }
-        .onChange(of: selectedTab) { _, tab in
-            if tab == "logs" {
+            OperationLogHistorySettings(store: logStore) {
                 OperationLogWindowController.shared.open(runtime: CoreRuntime.shared, target: nil)
-                selectedTab = "general"
             }
+            .tabItem { Label("Operation Logs", systemImage: "clock") }.tag("logs")
         }
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct OperationLogHistorySettings: View {
+    let store: OperationLogStore
+    let openLogs: () -> Void
+    @SettingsViewState private var selected = OperationLogHistoryLimit.standard
+    @SettingsViewState private var saving = false
+    @SettingsViewState private var notice: Notice?
+
+    private enum Notice: Identifiable {
+        case reduce(Int), protectedLogs, unavailable
+        var id: Int {
+            switch self {
+            case .reduce(let value): return value
+            case .protectedLogs: return -1
+            case .unavailable: return -2
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Picker("Keep History", selection: Binding(
+                get: { selected },
+                set: { value in if value != selected { save(value) } }
+            )) {
+                ForEach(OperationLogHistoryLimit.choices, id: \.self) { count in
+                    Text("\(count) operations").tag(count)
+                }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+            .disabled(saving)
+            .help("Keep up to this many operations. Older logs are removed automatically after 90 days or when storage reaches 256 MiB.")
+            .accessibilityLabel("Keep History")
+            .accessibilityIdentifier("logs.keepHistory")
+            Button("Open Operation Logs", action: openLogs)
+                .accessibilityIdentifier("logs.openHistory")
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .onAppear { selected = store.historyLimit }
+        .alert(item: $notice) { notice in
+            switch notice {
+            case .reduce(let count):
+                return Alert(title: Text("Keep up to \(count) operations?"),
+                             message: Text("Older logs will be permanently deleted the next time a log is written or history is refreshed."),
+                             primaryButton: .destructive(Text("Keep \(count)")) { save(count, confirmed: true) },
+                             secondaryButton: .cancel())
+            case .protectedLogs:
+                return Alert(title: Text("Choose a larger history limit"),
+                             message: Text("Too many logs are active or protected from automatic cleanup."))
+            case .unavailable:
+                return Alert(title: Text("Couldn’t change the history limit"),
+                             message: Text("Your previous setting is unchanged. Try again later."))
+            }
+        }
+    }
+
+    @MainActor private func save(_ count: Int, confirmed: Bool = false) {
+        guard !saving else { return }
+        saving = true
+        Task { @MainActor in
+            defer { selected = store.historyLimit; saving = false }
+            do {
+                switch try await store.setHistoryLimit(count, confirmed: confirmed) {
+                case .saved: break
+                case .needsConfirmation: notice = .reduce(count)
+                case .protectedLogs: notice = .protectedLogs
+                }
+            } catch { notice = .unavailable }
+        }
     }
 }
 

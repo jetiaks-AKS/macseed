@@ -40,7 +40,8 @@ extension CoreSecureChallenge: Identifiable {
 }
 
 @MainActor final class CoreRuntime: ObservableObject {
-    static let shared = CoreRuntime()
+    // Opt into persistent history only at the application entry point.
+    static let shared = CoreRuntime(operationLogs: .shared)
     @Published private(set) var state: CoreRuntimeState = .idle
     @Published private(set) var operationID: String?
     @Published private(set) var operation: CoreOperation?
@@ -88,7 +89,7 @@ extension CoreSecureChallenge: Identifiable {
     var activeQuitToken: UUID? { isActive ? logGeneration : nil }
     private var quitting = false
     private var coreProductVersion: String?
-    init(resolver: CoreLocationResolver = CoreLocationResolver(), operationLogs: OperationLogStore? = .shared,
+    init(resolver: CoreLocationResolver = CoreLocationResolver(), operationLogs: OperationLogStore? = nil,
          secureClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.resolver = resolver; self.operationLogs = operationLogs; self.secureClock = secureClock
     }

@@ -325,6 +325,8 @@ class RunnerTests(unittest.TestCase):
             else:
                 assert args[0] == 'swiftc'
                 output = pathlib.Path(args[args.index('-o') + 1])
+                defines = [arg for option, arg in zip(args, args[1:]) if option == '-D']
+                assert ('MACSEED_TESTS' in defines) == (output.name != 'Macseed'), output.name
                 if os.environ.get('FAIL_STAGE') == 'Compile ' + output.name: sys.exit(19)
                 if os.environ.get('MISSING_EXECUTABLE') != output.name:
                     shutil.copy2(tools / 'fixture-python', output)

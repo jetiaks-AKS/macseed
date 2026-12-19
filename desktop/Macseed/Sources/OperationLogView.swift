@@ -1,9 +1,10 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private typealias LogViewState<Value> = SwiftUI.State<Value>
-struct OperationLogRow: Identifiable {
-    struct ID: Hashable {
+struct OperationLogRow: Identifiable, Sendable {
+    struct ID: Hashable, Sendable {
         let operation: UUID
         let revision: UUID
         let ordinal: Int
@@ -24,39 +25,168 @@ extension EnvironmentValues {
 // only its reader; CoreRuntime remains owned by the application.
 @MainActor final class OperationLogWindowController: NSWindowController, NSWindowDelegate {
     static let shared = OperationLogWindowController()
+    static let minimumContentSize = NSSize(width: 800, height: 480)
     private var model: OperationLogViewerModel?
     private var runtime: CoreRuntime?
-    var selectedOperationID: UUID? { model?.selectedID }
+    private var toolbarActions: OperationLogToolbar?
+    // Remember the explicit sidebar choice across opens, without retaining a reader
+    // or using the last selection to route a new window.
+    private var savedLayout = LogHistoryLayout()
+    private var closedSelectionID: UUID?
+    var selectedOperationID: UUID? { model?.selectedID ?? closedSelectionID }
     init() { super.init(window: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    func open(runtime: CoreRuntime, target: UUID?) {
-        if let window, window.isVisible, self.runtime === runtime, let target, let model {
-            model.choose(target)
-            model.requestHistory()
+
+    // Apply once after restoring the frame and installing the toolbar and host.
+    // Keep the top left corner where possible, including on secondary screens.
+    static func enforceMinimumSize(_ window: NSWindow) {
+        let frame = window.frame
+        let screen = window.screen
+        window.contentMinSize = minimumContentSize
+        var content = window.contentRect(forFrameRect: frame)
+        content.size.width = max(content.width, minimumContentSize.width)
+        content.size.height = max(content.height, minimumContentSize.height)
+        var expanded = window.frameRect(forContentRect: content)
+        expanded.origin = NSPoint(x: frame.minX, y: frame.maxY - expanded.height)
+        if let visible = screen?.visibleFrame {
+            expanded.origin.x = max(visible.minX, min(expanded.minX, visible.maxX - expanded.width))
+            expanded.origin.y = min(visible.maxY - expanded.height, max(expanded.minY, visible.minY))
+        }
+        let constrained = window.constrainFrameRect(expanded, to: screen)
+        if constrained != window.frame { window.setFrame(constrained, display: false) }
+    }
+
+    func open(runtime: CoreRuntime, target: UUID?, events: LogVisit.Events? = nil) {
+        if let window, self.runtime === runtime, let model {
+            // Settings only brings an existing viewer forward. Re-routing would
+            // restart inspections and disturb the current history position.
+            if target != nil || events != nil || (!window.isVisible && !window.isMiniaturized) {
+                model.route(target, events: events)
+            }
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
             return
         }
         model?.close()
-        let reader = OperationLogViewerModel(store: runtime.operationLogStore, target: target)
+        let reader = OperationLogViewerModel(store: runtime.operationLogStore, target: target,
+                                             layout: model?.layout ?? savedLayout)
+        closedSelectionID = nil
         model = reader; self.runtime = runtime
+        if let events { reader.openEvents(events) }
         if window == nil {
-            let native = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
+            let native = OperationLogWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             native.title = "Operation Logs"
             native.isReleasedWhenClosed = false
-            native.contentMinSize = NSSize(width: 680, height: 480)
+            native.contentMinSize = Self.minimumContentSize
             native.center()
+            #if !MACSEED_TESTS
             native.setFrameAutosaveName("MacseedOperationLogs")
+            #endif
             native.delegate = self
             window = native
         }
-        window?.contentView = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: target, model: reader))
-        window?.makeKeyAndOrderFront(nil)
+        if let window {
+            toolbarActions = OperationLogToolbar(window: window, model: reader)
+            window.contentView = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: target, model: reader))
+            Self.enforceMinimumSize(window)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
     func windowWillClose(_ notification: Notification) {
+        closedSelectionID = model?.selectedID
+        if let model { savedLayout = model.layout }
         model?.close()
         // Detach hosting content so SwiftUI cancels its polling task as well.
         window?.contentView = nil
+        model = nil; runtime = nil; toolbarActions = nil
+    }
+}
+
+// Window-local shortcuts never replace Find in the app or in a report sheet.
+@MainActor final class OperationLogWindow: NSWindow {
+    weak var viewer: OperationLogViewerModel?
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isKeyWindow, attachedSheet == nil, event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           event.charactersIgnoringModifiers == "f", let viewer, viewer.selectedID != nil,
+           viewer.diagnosticRequest == nil {
+            viewer.findRequest = UUID()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor final class OperationLogToolbar: NSObject, NSToolbarDelegate {
+    private weak var model: OperationLogViewerModel?
+    private let history = NSToolbarItem.Identifier("LogHistory")
+    private let title = NSToolbarItem.Identifier("LogTitle")
+    private let report = NSToolbarItem.Identifier("LogReport")
+    private weak var historyButton: NSButton?
+    private weak var reportButton: NSButton?
+    private var observation: AnyCancellable?
+
+    init(window: NSWindow, model: OperationLogViewerModel) {
+        self.model = model
+        super.init()
+        let toolbar = NSToolbar(identifier: "OperationLogs")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        window.toolbar = toolbar
+        (window as? OperationLogWindow)?.viewer = model
+        observation = model.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.updateButtons() }
+        }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [history, title, .flexibleSpace, report]
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == title {
+            let item = NSToolbarItem(itemIdentifier: id)
+            let label = NSTextField(labelWithString: "Operation Logs")
+            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            item.label = label.stringValue
+            item.view = label
+            return item
+        }
+        guard id == history || id == report else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = id == history ? "History" : "Report"
+        let button = NSButton(title: id == history ? "" : item.label, target: self,
+                              action: id == history ? #selector(showHistory) : #selector(showReport))
+        button.image = NSImage(systemSymbolName: id == history ? "sidebar.left" : "doc.text", accessibilityDescription: nil)
+        button.imagePosition = id == history ? .imageOnly : .imageLeading
+        button.bezelStyle = .texturedRounded
+        button.isBordered = false
+        button.toolTip = id == history ? model?.layout.button : "Diagnostic Report"
+        button.setAccessibilityLabel(button.toolTip)
+        if id == report { reportButton = button } else { historyButton = button }
+        updateButtons()
+        item.view = button
+        item.autovalidates = false
+        return item
+    }
+    private func updateButtons() {
+        guard let model else { return }
+        if let button = historyButton {
+            button.toolTip = model.layout.button
+            button.setAccessibilityLabel(model.layout.button)
+        }
+        reportButton?.isEnabled = model.canReport
+    }
+    @objc private func showHistory() { model?.toggleHistory() }
+    @objc private func showReport() {
+        guard let model, model.canReport else { return }
+        model.openReport()
     }
 }
 
@@ -98,6 +228,13 @@ enum OperationLogVisibility {
 }
 
 struct OperationLogReport: Sendable {
+    var activity = LogActivity()
+    var source: OperationLogCursor?
+    func checkSource(_ cursor: OperationLogCursor) throws {
+        if let source, source.device != cursor.device || source.inode != cursor.inode {
+            throw OperationLogError.unsafeStorage
+        }
+    }
     var loading = true
     var unavailable = false
     var damaged = false {
@@ -123,6 +260,8 @@ struct OperationLogReport: Sendable {
         var label: String
         var priority: Int
         var guidance: String?
+        var facts = OperationLogFacts()
+        var locations: [LogPosition] = []
     }
     private(set) var issues: [Issue] = []
     private(set) var effects: Set<String> = []
@@ -148,7 +287,13 @@ struct OperationLogReport: Sendable {
         return result
     }
     private mutating func retain(_ issue: Issue) {
-        if issue.owner != nil && issues.contains(where: { $0.identity == issue.identity }) { return }
+        if issue.owner != nil, let index = issues.firstIndex(where: { $0.identity == issue.identity }) {
+            if let link = issue.locations.first, !issues[index].locations.contains(link) {
+                if issues[index].locations.count < 8 { issues[index].locations.append(link) }
+                else { overflow += 1 }
+            }
+            return
+        }
         if issues.count == 64 {
             overflow += 1
             // Later primary causes must survive a flood of repeated summaries
@@ -166,6 +311,8 @@ struct OperationLogReport: Sendable {
     }
     mutating func receive(_ record: OperationLogRecord) {
         guard OperationLogSanitizer.valid(record) else { damaged = true; return }
+        let position = LogPosition(record, activity.count)
+        activity.receive(record)
         incomplete = incomplete || record.omitted == true || record.incomplete == true
         truncated = truncated || record.client == .truncated || (record.losses?["truncated"] ?? 0) > 0
         if record.kind == .header || record.kind == .finish || ["result", "completed", "failed", "cancelled"].contains(record.eventType ?? "") {
@@ -184,9 +331,11 @@ struct OperationLogReport: Sendable {
                 else { overflow += 1 }
             }
         }
-        for issue in OperationLogPresentation.issues(record) { retain(issue) }
-        if record.kind == .header || record.kind == .finish ||
-            ["phase_started", "phase_completed", "completed", "failed", "cancelled"].contains(record.eventType ?? "") {
+        for var issue in OperationLogPresentation.issues(record) {
+            issue.locations = [position]
+            retain(issue)
+        }
+        if LogActivity.milestone(record) {
             if keys.count >= 32 { keys.remove(at: keys.first?.kind == .header ? 1 : 0); keyOverflow += 1 }
             keys.append(record)
         }
@@ -200,6 +349,8 @@ private struct OperationLogReportBatch: Sendable {
 
 private struct OperationLogSelection {
     var report = OperationLogReport()
+    var reading = LogReadingState()
+    var requestedEvents: LogVisit.Events?
     var selectedID: UUID?
     var generation = UUID()
     var rows: [OperationLogRow] = []
@@ -215,6 +366,88 @@ private struct OperationLogSelection {
 
 @MainActor final class OperationLogViewerModel: ObservableObject {
     nonisolated static let visibleLimit = 512
+    @Published var findRequest = UUID()
+    @Published private(set) var layout: LogHistoryLayout
+    @Published private(set) var historyLoading = false
+    @Published private(set) var historyLoaded = false
+    let historyBrowser = LogHistoryBrowser()
+    private var activeHistoryID: UUID?
+    private var requestedRow: UUID?
+
+    func updateActiveHistory(_ id: UUID?) {
+        activeHistoryID = id
+        historyBrowser.update(history, selected: selectedID, active: id)
+    }
+    private var visits: [UUID: LogVisit] = [:]
+    private var fractions: [UUID: String] = [:]
+    var reading: LogReadingState { selection.reading }
+    var canReport: Bool {
+        !closed && !clearing && selectedID != nil && !report.loading && !report.unavailable &&
+            report.activity.header?.storageID == selectedID
+    }
+    func toggleHistory() {
+        layout.toggle()
+    }
+    func pick(_ id: UUID) {
+        guard history.contains(where: { $0.id == id }) else { return }
+        requestedRow = nil
+        if !historyBrowser.visible.contains(id) { historyBrowser.reveal(id) }
+        select(id)
+    }
+    func openEvents(_ events: LogVisit.Events) {
+        guard selectedID != nil, !report.unavailable else { return }
+        if report.loading { selection.requestedEvents = events }
+        else { reading.open(events) }
+    }
+    func route(_ target: UUID?, events: LogVisit.Events? = nil) {
+        if let target {
+            requestedRow = history.contains { $0.id == target } ? nil : target
+            historyBrowser.reveal(target)
+            select(target)
+        }
+        if let events { openEvents(events) }
+        requestHistory()
+    }
+
+    nonisolated private static func fraction(_ report: OperationLogReport) -> String? {
+        guard report.activity.header?.operation == .restoreExecute else { return nil }
+        let overview = LogOverview(report: report, active: false)
+        guard overview.matched != nil, let counts = overview.totals.counts["verification"],
+              let verified = counts["verified_count"], let total = counts["selected_count"] else { return nil }
+        return "\(verified)/\(total)"
+    }
+    func matches(_ entry: OperationLogHistory) -> String? {
+        guard entry.header.operation == .restoreExecute else { return nil }
+        if entry.id == selectedID { return Self.fraction(report) }
+        return fractions[entry.id]
+    }
+
+    // Visible rows and explicit batches of pending filter results share the
+    // same serial queue and paged finish proof.
+    private var pendingInspections: [OperationLogHistory] = []
+    private var inspector: Task<Void, Never>?
+    private var historyRequest = UUID()
+    private func stopInspections() {
+        pendingInspections.removeAll()
+        inspector?.cancel(); inspector = nil
+    }
+    func cancelInspection(_ id: UUID) { pendingInspections.removeAll { $0.id == id } }
+    func scheduleInspection(_ entry: OperationLogHistory) {
+        guard !closed, entry.needsInspection, entry.id != activeHistoryID,
+              entry.id != selectedID || reportTask == nil,
+              !pendingInspections.contains(where: { $0.id == entry.id }) else { return }
+        pendingInspections.append(entry)
+        guard inspector == nil else { return }
+        inspector = Task {
+            defer { if !Task.isCancelled { inspector = nil } }
+            while !Task.isCancelled && !pendingInspections.isEmpty {
+                let item = pendingInspections.removeFirst()
+                if history.contains(where: { $0.id == item.id && $0.needsInspection }) { await inspectHistory(item) }
+            }
+        }
+    }
+    @Published var diagnosticRequest: DiagnosticReportRequest?
+    @Published private(set) var historyFailed = false
     @Published private(set) var history: [OperationLogHistory] = []
     @Published private var selection = OperationLogSelection()
     @Published private(set) var clearing = false
@@ -263,6 +496,66 @@ private struct OperationLogSelection {
         set { selection.following = newValue }
     }
     private let store: OperationLogStore?
+    var eventReader: LogEventIndex.Reader {
+        let store = store
+        return { id, cursor in
+            guard let store else { throw OperationLogError.storageUnavailable }
+            return try await store.page(id, after: cursor)
+        }
+    }
+    func openReport() {
+        guard let selectedID else { return }
+        diagnosticRequest = DiagnosticReportRequest(id: selectedID)
+    }
+    func inspectHistory(_ entry: OperationLogHistory) async {
+        guard entry.needsInspection, let store else { return }
+        let epoch = historyEpoch
+        let worker = Task.detached(priority: .utility) { () throws -> (OperationLogRecord?, String?) in
+            var cursor: OperationLogCursor?
+            var inspected = OperationLogReport()
+            while true {
+                try Task.checkCancellation()
+                let page = try await store.page(entry.id, after: cursor)
+                if cursor == nil && (page.header?.time != entry.header.time || page.header?.operation != entry.header.operation) {
+                    throw OperationLogError.invalidRecord
+                }
+                if entry.header.operation == .restoreExecute {
+                    for record in page.records { inspected.receive(record) }
+                }
+                if page.atEnd || page.damaged {
+                    let finish = !page.damaged && page.records.last?.kind == .finish ? page.records.last : nil
+                    inspected.loading = false
+                    return (finish, page.damaged ? nil : Self.fraction(inspected))
+                }
+                guard page.cursor.offset > (cursor?.offset ?? 0) else { return (nil, nil) }
+                cursor = page.cursor
+            }
+        }
+        do {
+            let (finish, matches) = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                                          onCancel: { worker.cancel() })
+            guard !closed, !Task.isCancelled, epoch == historyEpoch,
+                  let index = history.firstIndex(where: { $0.id == entry.id }) else { return }
+            fractions[entry.id] = matches
+            history[index] = OperationLogHistory(id: entry.id, header: entry.header, finish: finish,
+                incomplete: finish?.incomplete != false || finish?.terminalValid != true)
+            historyBrowser.update(history, selected: selectedID, active: activeHistoryID)
+        } catch { if !closed && !Task.isCancelled && epoch == historyEpoch { historyFailed = true } }
+    }
+    // The selected reader already validates the entire stream. Reuse its
+    // finish only after the current cursor and identity have been checked.
+    private func resolveSelectedHistory(_ id: UUID, report: OperationLogReport) {
+        guard id != activeHistoryID, let header = report.activity.header, header.storageID == id,
+              let index = history.firstIndex(where: { $0.id == id && $0.needsInspection }),
+              history[index].header.time == header.time, history[index].header.operation == header.operation else { return }
+        let finish = report.checkedFinish
+        fractions[id] = Self.fraction(report)
+        history[index] = OperationLogHistory(id: id, header: header, finish: finish,
+            incomplete: finish?.incomplete != false || finish?.terminalValid != true)
+        historyBrowser.update(history, selected: selectedID, active: activeHistoryID)
+    }
+    private(set) var historyEpoch = UUID()
+    private let readHistory: () async throws -> [OperationLogHistory]
     private let readPage: (UUID, OperationLogCursor?, Bool) async throws -> OperationLogPage
     private var cursor: OperationLogCursor?
     private var readEpoch = UUID()
@@ -274,9 +567,15 @@ private struct OperationLogSelection {
     private var tail = true
     private var damaged = false
     private var omissions = false
-    init(store: OperationLogStore?, target: UUID?,
+    init(store: OperationLogStore?, target: UUID?, layout: LogHistoryLayout = LogHistoryLayout(),
+         readHistory: (() async throws -> [OperationLogHistory])? = nil,
          readPage: ((UUID, OperationLogCursor?, Bool) async throws -> OperationLogPage)? = nil) {
         self.store = store
+        self.layout = layout
+        self.readHistory = readHistory ?? {
+            guard let store else { throw OperationLogError.storageUnavailable }
+            return try await store.history(previewsOnly: true)
+        }
         self.readPage = readPage ?? { id, cursor, tail in
             guard let store else { throw OperationLogError.storageUnavailable }
             return try await store.page(id, after: cursor, tail: tail)
@@ -284,22 +583,79 @@ private struct OperationLogSelection {
         selectedID = target
     }
 
+    private func replaceHistory(_ saved: [OperationLogHistory], afterClear: Bool = false) {
+        stopInspections()
+        let sorted = OperationLogHistoryList.sorted(saved)
+        let retained = Set(sorted.map(\.id))
+        visits = visits.filter { retained.contains($0.key) }
+        if let request = diagnosticRequest, !retained.contains(request.id) { diagnosticRequest = nil }
+        fractions.removeAll()
+        historyFailed = false
+        history = sorted
+        historyEpoch = UUID()
+        historyLoaded = true
+        if let id = selectedID, !retained.contains(id) {
+            discardSelection(id, afterClear: afterClear)
+        } else if selectedID == nil, let first = history.first, !afterClear {
+            select(first.id)
+        } else if let item = history.first(where: { $0.id == selectedID }), cursor?.finishSeen != true && report.checkedFinish == nil {
+            finish = item.finish; incomplete = item.incomplete || damaged || omissions
+        }
+        historyBrowser.update(history, selected: selectedID, active: activeHistoryID, refresh: true)
+        if let target = requestedRow {
+            requestedRow = nil
+            if target == selectedID { historyBrowser.reveal(target) }
+        }
+    }
+
     func refreshHistory() async {
         guard !closed, !Task.isCancelled, !clearing else { return }
-        guard let store else { unavailable = true; selection.report.loading = false; selection.report.unavailable = true; return }
-        let token = readEpoch
+        let request = UUID(), selectionAtStart = generation
+        historyRequest = request
+        historyLoading = true
+        defer { if historyRequest == request { historyLoading = false } }
         do {
-            let saved = try await store.history()
-            guard readEpoch == token, !Task.isCancelled else { return }
-            history = OperationLogHistoryList.sorted(saved)
-            if selectedID == nil, let first = history.first { select(first.id) }
-            if let item = history.first(where: { $0.id == selectedID }), cursor?.finishSeen != true {
-                finish = item.finish; incomplete = item.incomplete || damaged || omissions
+            let saved = try await readHistory()
+            guard request == historyRequest, !closed, !Task.isCancelled else { return }
+            if generation != selectionAtStart, let selectedID, !saved.contains(where: { $0.id == selectedID }) {
+                requestHistory()
+                return
             }
-        } catch { if readEpoch == token && !closed && !Task.isCancelled { unavailable = true } }
+            replaceHistory(saved)
+            if let id = selectedID, report.unavailable, history.contains(where: { $0.id == id }) {
+                select(id)
+            } else if reportCursor != nil {
+                // Check the existing inode and offset without restarting the reader.
+                requestReport(validateSource: true)
+            }
+        } catch {
+            guard request == historyRequest, !closed, !Task.isCancelled else { return }
+            historyFailed = true
+            if selectedID == nil { unavailable = true }
+            else { requestReport(validateSource: true) }
+        }
+    }
+    private func discardSelection(_ id: UUID, afterClear: Bool = false) {
+        if diagnosticRequest?.id == id { diagnosticRequest = nil }
+        readerTask?.cancel(); reportTask?.cancel(); reportWorker?.cancel()
+        reportTask = nil; reportWorker = nil; reportCursor = nil; cursor = nil
+        visits.removeValue(forKey: id); fractions.removeValue(forKey: id)
+        var next = OperationLogSelection(selectedID: afterClear ? nil : id)
+        next.unavailable = true
+        next.report.loading = false; next.report.unavailable = true
+        readEpoch = next.generation
+        selection = next
     }
     func select(_ id: UUID, fromBeginning: Bool = false) {
-        let sameReport = selectedID == id && !selection.report.unavailable && !selection.report.damaged
+        if selectedID == id && !fromBeginning && !report.unavailable {
+            if report.loading { requestReport() }
+            return
+        }
+        if let previous = selectedID, previous != id, !report.unavailable, !report.loading,
+           reading.visit.source != nil, history.contains(where: { $0.id == previous }) {
+            visits[previous] = reading.visit
+        }
+        let sameReport = fromBeginning && selectedID == id && !selection.report.unavailable && !selection.report.damaged
         let savedReport = sameReport ? selection.report : OperationLogReport()
         let savedReportCursor = sameReport ? reportCursor : nil
         readerTask?.cancel(); reportTask?.cancel(); reportWorker?.cancel(); reportTask = nil; reportCursor = savedReportCursor
@@ -308,6 +664,7 @@ private struct OperationLogSelection {
         var next = OperationLogSelection(selectedID: id, finish: history.first { $0.id == id }?.finish,
             earlierEvents: !fromBeginning, following: !fromBeginning)
         next.report = savedReport
+        if sameReport { next.reading = reading }
         readEpoch = next.generation; selection = next
         requestReport()
     }
@@ -320,26 +677,33 @@ private struct OperationLogSelection {
     }
     func requestHistory() {
         historyTask?.cancel()
-        historyTask = Task { await refreshHistory(); await poll() }
+        historyTask = Task { await refreshHistory(); requestReport() }
     }
     func open() { closed = false }
     func close() {
-        closed = true; readEpoch = UUID()
+        closed = true; readEpoch = UUID(); historyRequest = UUID(); historyEpoch = UUID()
+        stopInspections(); visits.removeAll(); fractions.removeAll()
         readerTask?.cancel(); historyTask?.cancel(); reportTask?.cancel(); reportWorker?.cancel()
     }
     func poll() async { if following { await load() }; requestReport() }
-    func requestReport() {
-        guard !closed, !selection.report.damaged, !selection.report.unavailable, reportTask == nil, let id = selectedID, let store else { return }
+    func requestReport(validateSource: Bool = false) {
+        guard !closed, !selection.report.unavailable, reportTask == nil, let id = selectedID,
+              !selection.report.damaged || validateSource else { return }
+        guard let store else { discardSelection(id); return }
         let token = readEpoch, previous = selection.report, cursor = reportCursor
         let worker = Task.detached(priority: .utility) { () throws -> OperationLogReportBatch in
             var report = previous, cursor = cursor, changed = previous.loading
             while true {
                 try Task.checkCancellation()
                 let page = try await store.page(id, after: cursor)
+                // A refresh must also detect replacement of a damaged file.
+                // Never append beyond the last trusted prefix.
+                if previous.damaged { break }
                 let advanced = page.cursor.offset > (cursor?.offset ?? 0)
                 for record in page.records { report.receive(record) }
                 changed = changed || !page.records.isEmpty || page.damaged
                 cursor = page.cursor
+                report.source = page.cursor
                 report.damaged = report.damaged || page.damaged
                 if page.atEnd && !page.active && report.checkedFinish == nil && !report.conflictingResult {
                     // A cleanly cut schema 2 file can lack its entire proof.
@@ -362,8 +726,17 @@ private struct OperationLogSelection {
                 let batch = try await worker.value
                 guard !closed, !Task.isCancelled, readEpoch == token, selectedID == id else { return }
                 reportCursor = batch.cursor
-                if batch.changed {
+                if batch.changed, let source = batch.cursor {
+                    let identity = LogVisit.Source(source, batch.report)
+                    if let saved = visits.removeValue(forKey: id), saved.source?.accepts(identity) == true, !batch.report.damaged {
+                        reading.visit = saved
+                    }
+                    reading.visit.source = identity
                     var next = selection
+                    if let requested = next.requestedEvents {
+                        next.reading.open(requested)
+                        next.requestedEvents = nil
+                    }
                     next.report = batch.report
                     next.truncated = next.truncated || batch.report.truncated
                     if batch.report.damaged || batch.report.conflictingResult {
@@ -381,9 +754,10 @@ private struct OperationLogSelection {
                     }
                     selection = next
                 }
+                resolveSelectedHistory(id, report: batch.report)
             } catch {
                 if !closed, !Task.isCancelled, readEpoch == token {
-                    selection.report.loading = false; selection.report.unavailable = true
+                    discardSelection(id)
                 }
             }
         }
@@ -440,16 +814,14 @@ private struct OperationLogSelection {
         clearing = true; defer { clearing = false }
         do {
             _ = try await store.clearInactive()
-            readEpoch = UUID()
-            reportTask?.cancel(); reportWorker?.cancel(); reportTask = nil
-            let surviving = OperationLogHistoryList.sorted(try await store.history())
-            history = surviving
-            if !surviving.contains(where: { $0.id == selectedID }) {
-                selectedID = nil; cursor = nil; rows = []; finish = nil; incomplete = true
-                if let first = surviving.first { select(first.id) }
-            }
-            unavailable = false
-        } catch { unavailable = true }
+            historyRequest = UUID(); historyLoading = false
+            let surviving = try await readHistory()
+            replaceHistory(surviving, afterClear: true)
+            if selectedID != nil { requestReport() }
+        } catch {
+            historyFailed = true
+            if let id = selectedID { discardSelection(id) }
+        }
     }
 }
 
@@ -477,27 +849,27 @@ struct OperationLogSheet: View {
     }
     private var activeID: UUID? { runtime.isActive ? runtime.operationLogReference(matching: runtime.operationID)?.id : nil }
     var body: some View {
-        OperationLogView(runtime: runtime, history: model.history, records: model.rows, selectedID: model.selectedID,
-            activeID: activeID, finish: model.finish, incomplete: model.incomplete, truncated: model.truncated,
-            unavailable: model.unavailable, hasMore: model.hasMore, earlierEvents: model.earlierEvents, clearing: model.clearing,
-            following: model.following, report: model.report,
-            select: { model.choose($0) }, loadMore: { model.requestLoad() },
-            readBeginning: { if let id = model.selectedID { model.choose(id, fromBeginning: true) } },
-            readLatest: { if let id = model.selectedID { model.choose(id) } },
-            refreshHistory: { model.requestHistory() }, clearLogs: { Task { await model.clear() } },
-            initiallyExpandedDetails: initiallyExpandedDetails, initiallyAllEvents: initiallyAllEvents)
+        OperationLogView(runtime: runtime, model: model, activeID: activeID,
+                         initiallyExpandedDetails: initiallyExpandedDetails, initiallyAllEvents: initiallyAllEvents)
         .task {
             model.open()
-            await model.refreshHistory()
-            await model.load()
+            if !model.historyLoaded { model.requestHistory() }
             while !Task.isCancelled {
-                await model.poll()
+                model.requestReport()
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { break }
             }
         }
         .onDisappear { model.close() }
+        .onChange(of: activeID, initial: true) { previous, current in
+            model.updateActiveHistory(current)
+            if previous != current { model.requestHistory() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))) { _ in
+            model.historyBrowser.changeCalendar(.current, now: Date(), selected: model.selectedID)
+        }
         .onChange(of: runtime.operationLogStatus) { _, _ in
-            if !runtime.isActive { model.requestHistory() }
+            model.requestHistory()
         }
     }
 }
@@ -560,7 +932,7 @@ enum OperationLogPresentation {
         if codes["disposition"] == "information" || (codes["severity"] == "info" && codes["code"] == "shell_activation_unknown") { return [] }
         return problemFields.compactMap { codes[$0] }.filter { problemValues.contains($0) }
     }
-    fileprivate static func issues(_ record: OperationLogRecord) -> [OperationLogReport.Issue] {
+    static func issues(_ record: OperationLogRecord) -> [OperationLogReport.Issue] {
         if record.client == .gracefulStopDeliveryFailed {
             return [.init(domain: nil, owner: nil, identity: "client", code: nil, label: title(record), priority: 2, guidance: nil)]
         }
@@ -589,8 +961,16 @@ enum OperationLogPresentation {
             }
             let domain = codes["domain"]
             let owner = facts.references["record_id"]
-            let identity = [owner, source, domain, reason, codes["phase"], codes["action"], codes["predicate"],
-                            codes["effect_scope"]].map { $0 ?? "" }.joined(separator: "/")
+            // Only a scoped owner and the same typed observation prove replay.
+            // Live and terminal copies have different container names.
+            var identityFields = codes
+            identityFields["section"] = nil
+            if codes["outcome"] == "failure" { identityFields["severity"] = nil }
+            let attributes = identityFields.keys.sorted().map { $0 + "=" + identityFields[$0]! }
+            let flags = facts.flags.keys.sorted().map { $0 + "=" + String(facts.flags[$0]!) }
+            let counts = facts.counts.keys.sorted().map { $0 + "=" + String(facts.counts[$0]!) }
+            let context = [owner ?? "", source, facts.references["item_id"] ?? ""]
+            let identity = (context + attributes + flags + counts).joined(separator: "/")
             let generic = reason == "operation_failed" || reason == "module_failed" ||
                 reason == "bootstrap_failed" || domain == "orchestration" && codes["action"] == "execute"
             let serious = blocked || failed || codes["failure_class"] != nil ||
@@ -608,7 +988,7 @@ enum OperationLogPresentation {
             for value in evidence where value != "none" && !parts.contains(value) { parts.append(value) }
             result.append(.init(domain: domain, owner: owner, identity: identity, code: reason,
                                 label: parts.joined(separator: " · "), priority: priority,
-                                guidance: DiagnosticSupport.continuation(facts)))
+                                guidance: DiagnosticSupport.continuation(facts), facts: facts))
         }
         return result
     }
@@ -897,44 +1277,6 @@ enum OperationLogPresentation {
     }
 }
 
-struct OperationLogHistoryList: View {
-    let entries: [OperationLogHistory]
-    let activeID: UUID?
-    let selectedID: UUID?
-    let select: (UUID) -> Void
-    static func sorted(_ entries: [OperationLogHistory]) -> [OperationLogHistory] {
-        entries.sorted {
-            if $0.header.time != $1.header.time { return $0.header.time > $1.header.time }
-            return $0.id.uuidString < $1.id.uuidString
-        }
-    }
-    var body: some View {
-        let sorted = Self.sorted(entries)
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(sorted, id: \.id) { entry in
-                Button { select(entry.id) } label: {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(OperationLogPresentation.operation(entry.header.operation)).font(.callout.weight(.medium))
-                            Text(entry.header.time, format: .dateTime.year().month().day().hour().minute().second())
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
-                            Text(OperationLogPresentation.outcome(entry.finish, active: entry.id == activeID)).font(.callout)
-                            Text(entry.id == activeID ? "Recording" : entry.incomplete ? "Incomplete log" :
-                                    entry.header.schema == 1 ? "Log integrity unknown" : "Complete log")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if entry.id == selectedID { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
-                    }.padding(12).background(entry.id == selectedID ? Color.accentColor.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier(entry.id.uuidString)
-                if entry.id != sorted.last?.id { Divider() }
-            }
-        }
-    }
-}
-
 // Summary-only formatting; the source projection and Important/All stay intact.
 enum OperationLogSummaryPresentation {
     struct Row: Identifiable { let id: String; let title: String; let value: String }
@@ -966,35 +1308,6 @@ enum OperationLogSummaryPresentation {
         let reasons = OperationLogPresentation.summary(records).filter { $0.hasPrefix("Reason: ") }.map { String($0.dropFirst(8)) }
         if !reasons.isEmpty { rows.append(Row(id: "reason", title: "Reason", value: reasons.joined(separator: " · "))) }
         return rows
-    }
-}
-
-struct OperationLogResultSummary: View {
-    let finish: OperationLogRecord?
-    let active: Bool
-    let incomplete: Bool
-    let truncated: Bool
-    let unavailable: Bool
-    var records: [OperationLogRecord] = []
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                ForEach(OperationLogSummaryPresentation.rows(finish: finish, active: active, records: records)) { row in
-                    GridRow(alignment: .top) {
-                        Text(row.title + ":").foregroundStyle(.secondary).fixedSize()
-                        Text(row.value).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }.font(.callout).frame(maxWidth: 560, alignment: .leading)
-            let recording = active && finish?.kind == nil
-            let limitation = unavailable || truncated || (incomplete && !recording)
-            let legacy = records.first(where: { $0.kind == .header })?.schema == 1
-            let logStatus = legacy && !recording && !limitation ? "Log integrity unknown" :
-                OperationLogPresentation.diagnosticStatus(incomplete: incomplete, truncated: truncated,
-                    unavailable: unavailable, recording: recording)
-            Text(logStatus + (limitation ? " — Only saved diagnostics are available." : ""))
-                .font(.caption).foregroundStyle(.secondary)
-        }
     }
 }
 
@@ -1049,183 +1362,699 @@ struct OperationLogStopControls: View {
     }
 }
 
-// The caller supplies a bounded transient projection from the existing store.
-// This view owns only disclosure/confirmation state; it does not own a history.
-struct OperationLogView: View {
-    @ObservedObject var runtime: CoreRuntime
-    let history: [OperationLogHistory]
-    let records: [OperationLogRow]
-    let selectedID: UUID?
-    let activeID: UUID?
-    let finish: OperationLogRecord?
-    let incomplete: Bool
-    let truncated: Bool
-    let unavailable: Bool
-    let hasMore: Bool
-    let earlierEvents: Bool
-    let clearing: Bool
-    let following: Bool
-    var report = OperationLogReport()
-    let select: (UUID) -> Void
-    let loadMore: () -> Void
-    let readBeginning: () -> Void
-    let readLatest: () -> Void
-    let refreshHistory: () -> Void
-    let clearLogs: () -> Void
-    var initiallyExpandedDetails = false
-    var initiallyAllEvents = false
-    @LogViewState private var mode = OperationLogTimelineMode.important
-    @LogViewState private var expandedHistory = false
-    @LogViewState private var clearConfirmation = false
-    @LogViewState private var diagnosticRequest: DiagnosticReportRequest?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            OperationLogStopControls(runtime: runtime)
-            if let message = runtime.gracefulStopMessage { Text(message).font(.callout).foregroundStyle(.secondary) }
-            ScrollView {
-                // The existing 512-event window bounds this stack. Avoid lazy
-                // placement caches for rows whose disclosures change height.
-                VStack(alignment: .leading, spacing: 16) {
-                    DisclosureGroup("Previous Operations", isExpanded: $expandedHistory) {
-                        if history.isEmpty { Text("No saved operation logs.").foregroundStyle(.secondary) }
-                        else { OperationLogHistoryList(entries: history, activeID: activeID, selectedID: selectedID, select: select) }
-                    }.disclosureGroupStyle(HeaderDisclosureStyle())
-                    if selectedID != nil {
-                        if let entry = history.first(where: { $0.id == selectedID }) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(OperationLogPresentation.operation(entry.header.operation)).font(.headline)
-                                    .accessibilityIdentifier("operation-log-current-" + entry.id.uuidString)
-                                Text(entry.header.time, format: .dateTime.year().month().day().hour().minute().second()).foregroundStyle(.secondary)
-                            }
-                        }
-                        // A tail page alone cannot attest to the earlier history.
-                        let confirmed = report.checkedFinish
-                        OperationLogResultSummary(finish: confirmed, active: selectedID == activeID,
-                            incomplete: incomplete || report.incomplete || report.damaged || confirmed == nil,
-                            truncated: truncated || report.truncated, unavailable: unavailable || report.unavailable,
-                            records: report.summaries)
-                        Picker("Events", selection: $mode) {
-                            Text("Important").tag(OperationLogTimelineMode.important)
-                            Text("All").tag(OperationLogTimelineMode.all)
-                        }.pickerStyle(.segmented)
-                        if mode == .important {
-                            OperationLogImportantView(report: report)
-                            Button("Show All Events") { mode = .all }
-                        } else {
-                            if earlierEvents {
-                                Text("This is a bounded page. Earlier saved events remain accessible from the beginning.").font(.caption).foregroundStyle(.secondary)
-                                Button("Read From Beginning", action: readBeginning)
-                            }
-                            if !following { Button("Show Latest Events", action: readLatest) }
-                            ForEach(OperationLogPresentation.timeline(records, mode: .all)) { group in
-                                OperationLogEventGroup(group: group, initiallyExpandedDetails: initiallyExpandedDetails)
-                                Divider()
-                            }
-                            if hasMore { Button("Load More Events", action: loadMore) }
-                        }
-                    } else if unavailable { Text("Operation logs are unavailable.").foregroundStyle(.orange) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Divider()
-            HStack {
-                Button { refreshHistory() } label: { Label("Refresh History", systemImage: "arrow.clockwise") }.controlSize(.small)
-                Button("Diagnostic Report") {
-                    if let selectedID { diagnosticRequest = DiagnosticReportRequest(id: selectedID) }
-                }.disabled(selectedID == nil)
-                Spacer()
-                Button("Clear Logs", role: .destructive) { clearConfirmation = true }.disabled(history.isEmpty || clearing)
-            }
-        }.padding(24).frame(minWidth: 680, minHeight: 480)
-        .onAppear { if selectedID == nil { expandedHistory = true }; if initiallyAllEvents { mode = .all } }
-        .sheet(item: $diagnosticRequest) { request in
-            DiagnosticReportView(id: request.id, store: runtime.operationLogStore)
-        }
-        .alert("Clear Operation Logs?", isPresented: $clearConfirmation) {
-            Button("Cancel", role: .cancel) { }
-            Button("Clear Logs", role: .destructive, action: clearLogs)
-        } message: {
-            Text("Delete saved inactive operation logs. Active logs will be kept.")
-        }
-    }
-}
-
-private struct DiagnosticReportRequest: Identifiable {
+struct DiagnosticReportRequest: Identifiable {
     let id: UUID
 }
 
-struct OperationLogImportantView: View {
-    let report: OperationLogReport
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if report.loading { ProgressView("Reading important events across the saved log…") }
-            if report.unavailable { Text("Important events unavailable. Their absence is not a successful result.").foregroundStyle(.orange) }
-            let issues = OperationLogPresentation.importantIssues(report)
-            if !issues.isEmpty || report.overflow > 0 {
-                Text("Needs Attention / Issues").font(.headline)
-                ForEach(issues.indices, id: \.self) { index in
-                    Text(issues[index]).font(.callout).foregroundStyle(.orange)
-                }
-                if report.overflow > 0 { Text("\(report.overflow) additional issue events. Inspect All for every saved detail.") }
-            }
-            // Key events are a bounded report, not hundreds of evidence rows.
-            ForEach(Array(report.keys.enumerated()), id: \.offset) { _, record in
-                HStack {
-                    Text(record.time, format: .dateTime.hour().minute().second()).foregroundStyle(.secondary)
-                    Text(OperationLogPresentation.title(record)).foregroundStyle(OperationLogPresentation.tone(record).color)
-                    if let phase = OperationLogPresentation.phase(record.facts?.codes["phase"]) { Text(phase).foregroundStyle(.secondary) }
-                }.font(.callout)
-            }
-            if report.keyOverflow > 0 { Text("Earlier phase events are available in All.").font(.caption) }
+struct OperationLogView: View {
+    @ObservedObject var runtime: CoreRuntime
+    @ObservedObject var model: OperationLogViewerModel
+    let activeID: UUID?
+    let initiallyExpandedDetails: Bool
+    let initiallyAllEvents: Bool
 
+    var body: some View {
+        GeometryReader { space in
+            let sidebar = model.layout.hidden ? 0 : LogHistoryLayout.sidebarWidth(space.size.width)
+            HStack(spacing: 0) {
+                if !model.layout.hidden {
+                    OperationLogHistoryList(model: model, activeID: activeID)
+                        .frame(width: sidebar)
+                    Divider()
+                }
+                let width = max(0, space.size.width - sidebar - (model.layout.hidden ? 0 : 1))
+                content(width: width)
+                    .frame(width: width, height: space.size.height)
+            }
+        }
+        .frame(minWidth: OperationLogWindowController.minimumContentSize.width,
+               minHeight: OperationLogWindowController.minimumContentSize.height)
+        .environment(\.locale, LogLabels.locale)
+        .sheet(item: $model.diagnosticRequest) { request in
+            DiagnosticReportView(id: request.id, store: runtime.operationLogStore)
+        }
+    }
+
+    private func content(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            if runtime.isActive, let activeID, model.selectedID == activeID {
+                VStack(spacing: 6) {
+                    OperationLogStopControls(runtime: runtime)
+                    if let message = runtime.gracefulStopMessage { Text(message).font(.callout).foregroundStyle(.secondary) }
+                }.padding(.vertical, 10)
+                Divider()
+            }
+            if let id = model.selectedID {
+                if model.report.loading {
+                    ProgressView("Reading operation log…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    SelectedLogView(model: model, id: id, active: activeID == id, expanded: initiallyExpandedDetails,
+                                    all: initiallyAllEvents, width: width).id(model.generation)
+                }
+            } else {
+                Text(model.historyFailed ? "Operation logs are unavailable." :
+                     model.unavailable ? "The selected log is no longer available." : "Select an operation in History.")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
     }
 }
-struct OperationLogEventGroup: View {
-    let group: OperationLogTimelineGroup
-    let initiallyExpandedDetails: Bool
-    @LogViewState private var expanded: Bool
-    init(group: OperationLogTimelineGroup, initiallyExpandedDetails: Bool = false) {
-        self.group = group; self.initiallyExpandedDetails = initiallyExpandedDetails
-        _expanded = LogViewState(initialValue: initiallyExpandedDetails)
+
+private struct SelectedLogView: View {
+    @ObservedObject var model: OperationLogViewerModel
+    let id: UUID
+    let active: Bool
+    let expanded: Bool
+    let width: CGFloat
+    let initiallyAll: Bool
+    @ObservedObject private var reading: LogReadingState
+    @LogViewState private var showingLoss = false
+    @LogViewState private var find = false
+    @LogViewState private var summaryAnchor: String?
+    private var all: Bool { reading.visit.all }
+    private var small: Bool { width < 615 }
+    @FocusState private var focus: String?
+    @AccessibilityFocusState private var voiceFocus: String?
+
+    init(model: OperationLogViewerModel, id: UUID, active: Bool, expanded: Bool, all: Bool, width: CGFloat) {
+        self.model = model; self.id = id; self.active = active; self.expanded = expanded
+        self.width = width; initiallyAll = all; reading = model.reading
+        _summaryAnchor = LogViewState(initialValue: model.reading.visit.summary.anchor)
     }
+
+    private func show(_ point: LogPosition?, from key: String, omissions: Bool = false) {
+        showingLoss = false
+        reading.show(point, from: key, active: active, omissions: omissions)
+    }
+
+    private func back() {
+        reading.visit.all = false; find = false
+        Task { @MainActor in
+            await Task.yield()
+            guard reading === model.reading, !all else { return }
+            focus = reading.visit.returnTo; voiceFocus = reading.visit.returnTo
+        }
+    }
+
     var body: some View {
-        if group.rows.count > 1 {
-            DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(group.rows) { row in OperationLogEventRow(record: row.record, initiallyExpanded: initiallyExpandedDetails) }
+        let overview = LogOverview(report: model.report, active: active)
+        // Keep the summary mounted. Its scroll clip, disclosures and originating
+        // control belong to this selection, even on a trip to an early page.
+        ZStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    LogSummaryContent(overview: overview, focus: $focus, voiceFocus: $voiceFocus,
+                                      summary: $reading.visit.summary, width: width,
+                                      show: { show($0, from: $1) })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, small ? 19 : width < 740 ? 23 : 30).padding(.vertical, small ? 14 : 21)
                 }
+                .scrollPosition(id: $summaryAnchor, anchor: .top)
+                .coordinateSpace(name: "summary-scroll")
+                .onPreferenceChange(LogRowFrames<String>.self) { frames in
+                    if let first = LogRowFrames<String>.first(in: frames), !all, reading.visit.summary.anchor != first {
+                        reading.visit.summary.anchor = first
+                    }
+                }
+                Divider()
+                HStack(spacing: 14) {
+                    if overview.limited || overview.activity.header?.schema == 1 || model.report.unavailable {
+                        Button { showingLoss.toggle() } label: {
+                            Label(model.report.unavailable ? "Log unavailable" : overview.limited ? "Incomplete log" :
+                                "Legacy log · Integrity unknown", systemImage: "info.circle")
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .focused($focus, equals: "loss").accessibilityFocused($voiceFocus, equals: "loss")
+                        .accessibilityHint("Show log completeness and saved omissions")
+                        .popover(isPresented: $showingLoss) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(overview.limited ? "Log incomplete" : "Log integrity").font(.headline)
+                                ForEach(overview.limitations, id: \.self) { Text($0) }
+                                if !model.report.unavailable && overview.activity.savedMarkers > 0 {
+                                    Button("Show saved omissions") { show(nil, from: "loss", omissions: true) }
+                                }
+                            }.padding(16).frame(width: 340).onExitCommand { showingLoss = false }
+                        }
+                    } else if active { Text("Recording").foregroundStyle(.secondary) }
+                    if model.report.unavailable {
+                        Button("Reload") { model.select(id) }
+                    }
+                    Spacer()
+                    Button { show(nil, from: "all") } label: {
+                        HStack(spacing: 8) { Text("All events"); Image(systemName: "arrow.right") }
+                    }.buttonStyle(.link).fontWeight(.semibold)
+                        .accessibilityLabel("All events")
+                        .accessibilityIdentifier("log-all")
+                        .focused($focus, equals: "all").accessibilityFocused($voiceFocus, equals: "all")
+                        .disabled(model.report.loading || model.report.unavailable)
+                }.padding(.horizontal, small ? 19 : 30).frame(minHeight: small ? 46 : 54)
+            }
+            .opacity(all ? 0 : 1).disabled(all).allowsHitTesting(!all).accessibilityHidden(all)
+            if all {
+                LogEventsView(model: model, id: id, active: active, expanded: expanded, small: small, events: $reading.visit.events,
+                              find: find, back: back).id(reading.navigation)
+            }
+        }
+        .onAppear { if initiallyAll && !model.report.unavailable { show(nil, from: "all") } }
+        .onChange(of: model.findRequest) { _, _ in
+            if !all { find = true; show(nil, from: "all") }
+        }
+    }
+}
+
+private struct LogSummaryContent: View {
+    let overview: LogOverview
+    let focus: FocusState<String?>.Binding
+    let voiceFocus: AccessibilityFocusState<String?>.Binding
+    @Binding var summary: LogVisit.Summary
+    let width: CGFloat
+    let show: (LogPosition, String) -> Void
+    private var small: Bool { width < 615 }
+    private var column: CGFloat { small ? 123 : width < 740 ? 135 : 158 }
+
+    private var title: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: overview.symbol)
+                .foregroundStyle(overview.symbol == "xmark.circle" ? Color.red :
+                    overview.symbol == "checkmark.circle" ? Color.green : Color.secondary)
+                .accessibilityHidden(true)
+            Text(overview.headline).fontWeight(.bold).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("log-headline")
+        }.font(.system(.title, design: .default)).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var date: some View {
+        Group {
+            if let time = overview.activity.header?.time {
+                Text(time, format: .dateTime.year().month(.wide).day().hour().minute().locale(LogLabels.locale))
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) { title.fixedSize(); Spacer(minLength: 16); date.fixedSize() }
+                VStack(alignment: .leading, spacing: 5) { title; date }
+            }.padding(.bottom, small ? 9 : 12).logRow("top", in: "summary-scroll")
+            if overview.report.loading { ProgressView().controlSize(.small) }
+            else if overview.report.unavailable { Text("The saved operation could not be read. Reload it or choose another log in History.") }
+            else {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let reason = overview.resultText { Text(reason).accessibilityIdentifier("log-result") }
+                    if let difference = overview.captureDifference { Text(difference).foregroundStyle(.secondary) }
+                    if let phase = overview.stoppedPhase { fact(phase.label, phase.value, width: column - 4) }
+                    if overview.operation == .captureExecute && !overview.report.damaged {
+                        if !overview.active && overview.finish?.failedBeforeLaunch != true || overview.publicationConfirmed {
+                            fact("Bundle", overview.publicationConfirmed ? "Published" :
+                                overview.denialConfirmed ? "Not published" : "Publication not confirmed", width: column - 4)
+                        }
+                        if overview.activity.unknown { Text("Some consequences are unknown.") }
+                    } else if !overview.consequence.isEmpty { Text(overview.consequence) }
+                    if let matched = overview.matched { Text(matched).foregroundStyle(.secondary) }
+                    ForEach(overview.warnings, id: \.self) { Text($0) }
+                }.font(.system(size: small ? 14 : 15)).fixedSize(horizontal: false, vertical: true).logRow("result", in: "summary-scroll")
+                if !overview.areas.isEmpty {
+                    Divider().padding(.top, small ? 12 : 16)
+                    ForEach(overview.areas) { area in
+                        areaRow(area).logRow("area-" + area.id, in: "summary-scroll")
+                        Divider()
+                    }
+                }
+                if let advice = overview.nextStep {
+                    HStack(alignment: .firstTextBaseline, spacing: small ? 9 : 12) {
+                        Text("Next step").fontWeight(.semibold).frame(width: column, alignment: .leading)
+                        Text(advice).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.top, small ? 11 : 16).accessibilityIdentifier("log-next").logRow("next", in: "summary-scroll")
+                }
+                if !overview.changes.isEmpty {
+                    toggle("What changed", isOpen: $summary.changes).padding(.top, small ? 11 : 16).logRow("changes", in: "summary-scroll")
+                    if summary.changes { changeList.padding(.vertical, 8).logRow("actions", in: "summary-scroll") }
+                }
+                toggle("Details", isOpen: $summary.details).padding(.top, small ? 10 : 14).logRow("details", in: "summary-scroll")
+                if summary.details { detailList.padding(.top, 8).logRow("execution", in: "summary-scroll") }
+            }
+        }.scrollTargetLayout()
+    }
+
+    private func fact(_ label: String, _ value: String, code: Bool = false, width: CGFloat = 166) -> some View {
+        let name = Text(label).foregroundStyle(.secondary)
+        let text = Text(value).fontDesign(code ? .monospaced : .default).textSelection(.enabled)
+        return ViewThatFits(in: .horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 16) {
+                GridRow(alignment: .firstTextBaseline) {
+                    name.frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    text.fixedSize()
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                name
+                text.fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func toggle(_ title: String, isOpen: Binding<Bool>) -> some View {
+        Button { isOpen.wrappedValue.toggle() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isOpen.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.medium)).frame(width: 12).foregroundStyle(.secondary)
+                Text(title)
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title)
+            .accessibilityValue(isOpen.wrappedValue ? "Expanded" : "Collapsed")
+    }
+
+    private func link(_ point: LogPosition, key: String) -> some View {
+        let accessible = point.sequence == nil ? "Client, \(LogLabels.timestamp(point.time))" : point.label
+        return Button(point.label) { show(point, key) }
+            .buttonStyle(.link).monospacedDigit()
+            .accessibilityLabel("Show event \(accessible) in All events")
+            .accessibilityIdentifier(key)
+            .focused(focus, equals: key).accessibilityFocused(voiceFocus, equals: key)
+    }
+
+    private func areaRow(_ area: LogOverview.Area) -> some View {
+        let expanded = summary.open.contains(area.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if expanded { summary.open.remove(area.id) } else { summary.open.insert(area.id) }
             } label: {
-                Text(OperationLogPresentation.title(group.rows[0].record) + " · \(group.rows.count) events · Core \(group.rows.first?.record.sequence ?? 0)–\(group.rows.last?.record.sequence ?? 0)")
-            }.disclosureGroupStyle(HeaderDisclosureStyle())
-        } else if let row = group.rows.first { OperationLogEventRow(record: row.record, initiallyExpanded: initiallyExpandedDetails) }
+                HStack(alignment: .center, spacing: small ? 9 : 12) {
+                    Text(area.title).fontWeight(.semibold).frame(width: column, alignment: .leading)
+                    Text(area.summary).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").foregroundStyle(.secondary).font(.callout)
+                }.font(.system(size: small ? 13 : 14)).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, small ? 6 : 9).frame(minHeight: small ? 39 : 45).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(area.title + ". " + area.summary)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed").accessibilityIdentifier("log-area-" + area.id)
+            if expanded { findings(area).padding(.bottom, 14) }
+        }
+    }
+
+    private func sources(_ positions: [LogPosition], prefix: String, label: String = "Sources", reason: String? = nil) -> some View {
+        // Keep the reason and every independently focusable link in one wrapping row.
+        // Explanations already order direct evidence before its aggregate.
+        let ordered = reason == nil ? positions.sorted { $0.ordinal < $1.ordinal } : positions
+        var seen = Set<LogPosition>()
+        let points = ordered.filter { seen.insert($0).inserted }
+        return SettingsFlowLayout {
+            if let reason {
+                Text(reason).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(label).foregroundStyle(.secondary)
+            }
+            ForEach(Array(points.enumerated()), id: \.element) { index, point in
+                HStack(spacing: 0) {
+                    if reason != nil && index == 0 { Text("· ").foregroundStyle(.secondary) }
+                    link(point, key: "\(prefix)-\(point.ordinal)")
+                    if reason != nil && index + 1 < points.count { Text(",") }
+                }
+            }
+        }.font(.callout)
+    }
+
+    private func findings(_ area: LogOverview.Area) -> some View {
+        let lines = area.explanations
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(lines.indices, id: \.self) { i in
+                let line = lines[i]
+                sources(line.locations, prefix: "log-issue-\(area.id)-\(i)", reason: line.text)
+            }
+            if area.id == "shell-zsh", !overview.activity.shellEvidence.isEmpty {
+                toggle("Passed checks", isOpen: $summary.shellChecks)
+                if summary.shellChecks {
+                    sources(overview.activity.shellEvidence, prefix: "log-shell-checks")
+                    if overview.activity.shellEvidence.count < overview.activity.shellChecks {
+                        Text("More checks are available in All events.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            ForEach(area.guidance.filter { $0 != overview.nextStep }, id: \.self) { advice in
+                Text(advice).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.callout).textSelection(.enabled)
+    }
+
+    private var changeList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Based on saved events. Other changes may not be recorded.").foregroundStyle(.secondary)
+            ForEach(overview.changes) { row in
+                VStack(alignment: .leading, spacing: 4) {
+                    fact(LogLabels.area(row.id), row.text, width: 204)
+                    if !row.sources.isEmpty { sources(row.sources, prefix: "log-action-\(row.id)") }
+                    if !row.moduleSources.isEmpty {
+                        sources(row.moduleSources, prefix: "log-module-\(row.id)", label: "Module")
+                    }
+                    if let check = row.verification { sources([check], prefix: "log-verified-\(row.id)", label: "Verification") }
+                }
+            }
+            if !overview.workspaceSummary.isEmpty {
+                sources(overview.workspaceSummary, prefix: "log-workspace", label: "Workspace summary")
+            }
+            if overview.activity.moreReceipts { Text("See Changes in All events for more saved evidence.") }
+        }
+    }
+
+    private var detailList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Execution").font(.headline).accessibilityAddTraits(.isHeader)
+            execution
+            Text("Verification").font(.headline).accessibilityAddTraits(.isHeader).padding(.top, 6)
+            verification
+            toggle("Timeline", isOpen: $summary.timeline).padding(.top, 6)
+            if summary.timeline {
+                ForEach(Array(overview.report.keys.enumerated()), id: \.offset) { i, record in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(record.time, format: .dateTime.hour().minute().second()).monospacedDigit()
+                        Text(OperationLogPresentation.title(record))
+                        if let phase = OperationLogPresentation.phase(record.facts?.codes["phase"]) { Text(phase) }
+                        if overview.activity.timeline.indices.contains(i) {
+                            link(overview.activity.timeline[i], key: "log-timeline-\(i)")
+                        }
+                    }.font(.callout)
+                }
+                if overview.report.keyOverflow > 0 { Text("Earlier phases are available in All events.") }
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var execution: some View {
+        let finish = overview.finish
+        let rows = OperationLogSummaryPresentation.rows(finish: finish, active: overview.active, records: overview.report.summaries)
+        return VStack(alignment: .leading, spacing: 7) {
+            fact("Operation", OperationLogPresentation.operation(overview.operation))
+            if let header = overview.activity.header {
+                fact("Started", LogLabels.timestamp(header.time))
+                if let finish { fact("Ended", LogLabels.timestamp(finish.time)) }
+                if let duration = LogLabels.duration(header.time, finish?.time) { fact("Duration", duration) }
+            }
+            ForEach(rows.filter { !["verification", "counters", "reason"].contains($0.id) }) { row in
+                fact(row.id == "execution" ? "Counters" : row.title, row.value)
+            }
+            if let exit = finish?.exitCode { fact("Exit code", String(exit)) }
+            if let signal = finish?.signalNumber { fact("Signal", String(signal)) }
+            fact("Terminal", finish?.terminalValid.map { $0 ? "Valid" : "Invalid" } ?? "Unknown")
+            if let count = overview.totals.operationRecords { fact("Operation records", String(count)) }
+            if let comparison = overview.totals.comparison { fact("Comparison", LogLabels.words(comparison)) }
+            if let reason = overview.executionReason { fact("Reason", reason, code: true) }
+            if overview.primary?.code == "stale_prepared_capture" && overview.captureDifference == nil {
+                fact("Source", "The specific difference was not recorded.")
+            }
+            if !overview.executionLinks.isEmpty { sources(overview.executionLinks, prefix: "log-execution", label: "Core events") }
+            ForEach(overview.recordedEffects, id: \.self) { effect in
+                fact("Recorded effect", effect)
+            }
+        }
+    }
+
+    private var verification: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            fact("Status", overview.verificationLabel)
+            if let verdict = overview.totals.verdict { fact("Verdict", LogLabels.words(verdict)) }
+            if let detail = overview.finish?.detailStatus ?? overview.totals.details {
+                fact("Evidence completeness", LogLabels.words(detail))
+            }
+            if let group = OperationLogPresentation.counterGroups(overview.report.summaries).first(where: { $0.id == "verification" }) {
+                ForEach(group.counters) { counter in
+                    fact(counter.title, String(counter.value))
+                }
+            }
+        }
+    }
+}
+
+// The top row can be partly outside the viewport. ScrollViewReader only aligns
+// whole rows, so measure the restored row in its own clip view once after layout.
+private struct LogEventAnchorView: NSViewRepresentable {
+    final class Location {
+        weak var row: NSView?
+
+        @MainActor func restore(inset: CGFloat) -> Bool {
+            guard let row, let scroll = row.enclosingScrollView, let document = scroll.documentView,
+                  row.window != nil, row.bounds.height > 0 else { return false }
+            let frame = row.convert(row.bounds, to: document)
+            let clipped = min(inset, max(0, frame.height - 1))
+            let clip = scroll.contentView
+            var bounds = clip.bounds
+            bounds.origin.y = document.isFlipped ? frame.minY + clipped : frame.maxY - clipped - bounds.height
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+            return true
+        }
+    }
+
+    let location: Location
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { location.row = view }
+}
+
+struct LogEventsView: View {
+    @ObservedObject var model: OperationLogViewerModel
+    let id: UUID
+    let active: Bool
+    let expanded: Bool
+    let small: Bool
+    let find: Bool
+    let back: () -> Void
+    @StateObject private var browser = LogEventBrowser()
+    @Binding var events: LogVisit.Events
+    @LogViewState private var visibleOrdinal: Int?
+    @LogViewState private var restoreAnchor: LogVisit.Events.Anchor?
+    @LogViewState private var location = LogEventAnchorView.Location()
+    private var query: LogEventQuery { events.query }
+    private var number: Int? { events.number }
+    private var target: LogPosition? { events.target }
+    @FocusState private var search: Bool
+    @FocusState private var eventFocus: Int?
+    @AccessibilityFocusState private var eventVoice: Int?
+
+    init(model: OperationLogViewerModel, id: UUID, active: Bool, expanded: Bool, small: Bool,
+         events: Binding<LogVisit.Events>, find: Bool, back: @escaping () -> Void) {
+        self.model = model; self.id = id; self.active = active; self.expanded = expanded
+        self.small = small
+        self.find = find; self.back = back
+        _events = events
+        _visibleOrdinal = LogViewState(initialValue: events.wrappedValue.anchor?.ordinal)
+        _restoreAnchor = LogViewState(initialValue: events.wrappedValue.anchor)
+    }
+
+    private var request: LogEventRequest {
+        LogEventRequest(generation: model.generation, query: query, number: number, count: model.report.activity.count,
+            damaged: model.report.damaged || model.report.unavailable || model.report.conflictingResult, target: target)
+    }
+
+    private func move(_ page: Int?) { restoreAnchor = nil; visibleOrdinal = nil; events.move(page) }
+    private func reset() { events.query = LogEventQuery(); move(0) }
+
+    private var searchHeader: some View {
+        let layout = small ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            HStack(spacing: 16) {
+                Button(action: back) { Label("Summary", systemImage: "chevron.left") }
+                    .buttonStyle(.link).accessibilityLabel("Back to Summary").accessibilityIdentifier("log-back")
+                Text("All events").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+            }
+            TextField("Search events or #number", text: $events.query.text)
+                .textFieldStyle(.roundedBorder).focused($search).frame(minWidth: 220, maxWidth: small ? .infinity : 300)
+                .accessibilityLabel("Search all saved events").accessibilityIdentifier("log-search")
+        }
+    }
+
+    private var filters: some View {
+        SettingsFlowLayout {
+            Picker("Area", selection: $events.query.domain) {
+                Text("All areas").tag("")
+                ForEach(model.report.activity.domains.sorted(), id: \.self) { Text(LogLabels.area($0)).tag($0) }
+            }.accessibilityLabel("Area")
+            Picker("Kind", selection: $events.query.type) {
+                Text("All kinds").tag("")
+                ForEach(model.report.activity.types.sorted(), id: \.self) { Text($0).tag($0) }
+            }.accessibilityLabel("Kind")
+            Picker("Filter", selection: $events.query.focus) {
+                ForEach(LogEventQuery.Focus.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.accessibilityLabel("Filter")
+            Button("Reset", action: reset).disabled(query == LogEventQuery() && target == nil)
+        }.labelsHidden()
+    }
+
+    var body: some View {
+        let current = request
+        VStack(alignment: .leading, spacing: 10) {
+            searchHeader
+            filters
+            if browser.failed || model.report.unavailable {
+                Text("Couldn’t read this operation. Return to Summary and reload the log.")
+            } else if model.report.loading || browser.loading {
+                ProgressView("Reading saved events…").controlSize(.small)
+            } else if let result = browser.result {
+                if result.missing { Text("The linked event is no longer available in the saved log.") }
+                if result.index.damaged || model.report.damaged {
+                    Text("Damaged log. Only the readable prefix is shown.")
+                } else if model.report.incomplete || model.report.truncated {
+                    Text("Incomplete log. Results cover saved events only.").foregroundStyle(.secondary)
+                }
+                if result.index.count == 0 {
+                    Text(active ? "No matches so far. Recording continues." : "No matching saved events.")
+                }
+            }
+            Divider()
+            if let result = browser.result, result.index.query == query, result.index.id == id,
+               result.index.generation == model.generation, !model.report.unavailable {
+                eventList(result)
+                Divider()
+                HStack(spacing: 12) {
+                    let start = result.number * LogEventIndex.pageSize
+                    if result.index.count > 0 {
+                        Text(result.index.count == 1 ? "1 event" :
+                            "\(start + 1)–\(start + result.rows.count) of \(result.index.count) events")
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if active && number == nil { Text("Following").foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("First") { move(0) }.disabled(result.number == 0 && number != nil)
+                    Button("Previous") { move(result.number - 1) }.disabled(result.number == 0)
+                    Button("Next") { move(result.number + 1) }.disabled(result.number == result.index.last)
+                    Button("Latest") { move(nil) }.disabled(number == nil)
+                }.controlSize(.small)
+            } else { Spacer() }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .onAppear { if find { search = true } }
+        .onChange(of: model.findRequest) { _, _ in search = true }
+        .onChange(of: query) { _, _ in move(0) }
+        .onExitCommand {
+            if search && !query.text.isEmpty { events.query.text = "" }
+            else if search { search = false }
+            else if query != LogEventQuery() { reset() }
+            else { back() }
+        }
+        .task(id: current.input) {
+            var consumed: Int?
+            while !Task.isCancelled && model.generation == current.generation && model.selectedID == id {
+                let report = model.report
+                if report.unavailable { return }
+                if !report.loading && consumed != report.activity.count {
+                    let snapshot = LogEventRequest(generation: current.generation, query: current.query,
+                        number: current.number, count: report.activity.count, damaged: current.damaged, target: current.target)
+                    await browser.load(snapshot, id: id, report: report, readPage: model.eventReader)
+                    consumed = snapshot.count
+                    if report.damaged || report.checkedFinish != nil || browser.failed { return }
+                }
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            }
+        }
+        .onDisappear { browser.stop() }
+    }
+
+    private func eventList(_ result: LogEventBrowser.Result) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(result.rows) { row in
+                        let selected = !result.missing && target?.ordinal == row.id.ordinal
+                        OperationLogEventRow(record: row.record, initiallyExpanded: expanded, highlighted: selected,
+                                             operation: model.report.activity.header?.operation,
+                                             savedPage: $events.details[row.id.ordinal])
+                            .focused($eventFocus, equals: row.id.ordinal)
+                            .accessibilityFocused($eventVoice, equals: row.id.ordinal)
+                            .background {
+                                if let restored = restoreAnchor, restored.ordinal == row.id.ordinal, restored.inset > 0 {
+                                    LogEventAnchorView(location: location).allowsHitTesting(false)
+                                }
+                            }
+                            .logRow(row.id.ordinal, in: "events-scroll")
+                        Divider()
+                    }
+                }.scrollTargetLayout()
+            }
+            .scrollPosition(id: $visibleOrdinal, anchor: .top)
+            .coordinateSpace(name: "events-scroll")
+            .onPreferenceChange(LogRowFrames<Int>.self) { frames in
+                guard let first = LogRowFrames<Int>.first(in: frames), let frame = frames[first],
+                      result.index.generation == model.generation, result.index.query == query else { return }
+                let position = LogVisit.Events.Anchor(ordinal: first, inset: max(0, -frame.minY))
+                if position != events.anchor { events.anchor = position }
+            }
+            .task(id: result.rows.last?.id) {
+                let restored = restoreAnchor
+                await Task.yield()
+                guard !Task.isCancelled, result.index.generation == model.generation, result.index.query == query else { return }
+                defer { restoreAnchor = nil }
+                let visible = Set(result.rows.map(\.id.ordinal))
+                if !events.details.keys.allSatisfy(visible.contains) {
+                    events.details = events.details.filter { visible.contains($0.key) }
+                }
+                if let restored, let nearest = result.rows.min(by: {
+                    abs($0.id.ordinal - restored.ordinal) < abs($1.id.ordinal - restored.ordinal)
+                }), number != nil || !active {
+                    if nearest.id.ordinal != restored.ordinal || restored.inset == 0 || !location.restore(inset: restored.inset) {
+                        proxy.scrollTo(nearest.id.ordinal, anchor: .top)
+                    }
+                } else if let target, !result.missing {
+                    proxy.scrollTo(target.ordinal, anchor: .top)
+                    eventFocus = target.ordinal; eventVoice = target.ordinal
+                } else if number == nil, let last = result.rows.last { proxy.scrollTo(last.id.ordinal, anchor: .bottom) }
+                else if let first = result.rows.first { proxy.scrollTo(first.id.ordinal, anchor: .top) }
+            }
+        }
     }
 }
 
 struct OperationLogEventRow: View {
     let record: OperationLogRecord
-    @LogViewState private var expanded: Bool
-    init(record: OperationLogRecord, initiallyExpanded: Bool = false) {
-        self.record = record
-        _expanded = LogViewState(initialValue: initiallyExpanded)
+    let highlighted: Bool
+    let operation: CoreOperation?
+    private let savedPage: Binding<Int?>?
+    @LogViewState private var localPage: Int?
+    private var page: Int? {
+        get { if let savedPage { return savedPage.wrappedValue }; return localPage }
+        nonmutating set { if let savedPage { savedPage.wrappedValue = newValue } else { localPage = newValue } }
+    }
+    private var expanded: Bool { page != nil }
+    init(record: OperationLogRecord, initiallyExpanded: Bool = false, highlighted: Bool = false,
+         operation: CoreOperation? = nil, savedPage: Binding<Int?>? = nil) {
+        self.record = record; self.highlighted = highlighted; self.operation = operation
+        self.savedPage = initiallyExpanded ? nil : savedPage
+        _localPage = LogViewState(initialValue: initiallyExpanded ? 0 : nil)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(record.time, format: .dateTime.hour().minute().second()).monospacedDigit().foregroundStyle(.secondary)
-                Text(OperationLogPresentation.title(record)).fontWeight(.medium)
-                    .foregroundStyle(OperationLogPresentation.tone(record).color)
-                Spacer(minLength: 0)
-                if let phase = OperationLogPresentation.phase(record.facts?.codes["phase"]) {
-                    Text(phase).foregroundStyle(.secondary)
-                }
-            }.font(.callout)
-            if OperationLogPresentation.hasDetails(record) {
-                DisclosureGroup("Technical Details", isExpanded: $expanded) {
-                    if expanded { OperationLogDetailPage(details: OperationLogPresentation.details(record)) }
-                }.disclosureGroupStyle(TaskDisclosureStyle(minimumHeight: 22)).font(.caption)
+        let number = record.sequence.map { "#\($0)" } ?? "Client"
+        let label = LogEventQuery.title(record, operation: operation)
+        let hasDetails = OperationLogPresentation.hasDetails(record)
+        let line = HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(record.time, format: .dateTime.hour().minute().second()).monospacedDigit().foregroundStyle(.secondary)
+            Text(number).monospacedDigit().fontWeight(.medium)
+            Text(label).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if hasDetails {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").foregroundStyle(.secondary)
             }
-        }.padding(.vertical, 10)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 6) {
+            if hasDetails {
+                Button { page = expanded ? nil : 0 } label: { line }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(number), \(record.time.formatted(date: .omitted, time: .standard)), \(label), Technical Details")
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityAddTraits(highlighted ? .isSelected : [])
+                    .accessibilityIdentifier("log-event-" + number)
+            } else {
+                line.accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(highlighted ? .isSelected : [])
+            }
+            if hasDetails && expanded {
+                Text("Technical Details").font(.callout.weight(.medium))
+                let lines = OperationLogPresentation.details(record)
+                if lines.isEmpty { Text("No additional saved fields.").foregroundStyle(.secondary) }
+                else { OperationLogDetailPage(details: lines, page: Binding(get: { page ?? 0 }, set: { page = $0 })) }
+            }
+        }.padding(.vertical, 9).padding(.horizontal, 8)
+            .background(highlighted ? Color.accentColor.opacity(0.10) : .clear)
+            .overlay(alignment: .leading) { if highlighted { Rectangle().fill(Color.accentColor).frame(width: 3) } }
     }
 }
 
@@ -1243,7 +2072,7 @@ struct OperationLogDetailPage: View {
         pasteboard.setString(details.joined(separator: "\n"), forType: .string)
     }
     let details: [String]
-    @LogViewState private var page = 0
+    @Binding var page: Int
     static func range(count: Int, page: Int) -> Range<Int> {
         let start = min(max(0, page), max(0, count - 1) / pageSize) * pageSize
         return start..<min(count, start + pageSize)
@@ -1256,7 +2085,9 @@ struct OperationLogDetailPage: View {
                     Text("Details \(range.lowerBound + 1)–\(range.upperBound) of \(details.count)").foregroundStyle(.secondary)
                     Spacer()
                     Button("Previous") { page = max(0, page - 1) }.disabled(range.lowerBound == 0)
+                        .accessibilityLabel("Previous detail page")
                     Button("Next") { page += 1 }.disabled(range.upperBound == details.count)
+                        .accessibilityLabel("Next detail page")
                 }.font(.caption)
             }
             Button("Copy Details") { Self.copy(details) }.font(.caption)

@@ -295,6 +295,7 @@ import Darwin
         check(await unsafe.finish(outcome(try terminal()), error: nil) == .unavailable)
         let publicDirectory = root.appendingPathComponent("public")
         try FileManager.default.createDirectory(at: publicDirectory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        check(chmod(publicDirectory.path, 0o755) == 0) // Independent of the runner's umask.
         let publicSession = OperationLogStore(directory: publicDirectory).begin(request(), coreVersion: nil)
         check(await publicSession.finish(outcome(try terminal()), error: nil) == .unavailable)
         let device = open("/dev/null", O_RDONLY); defer { Darwin.close(device) }
@@ -471,7 +472,7 @@ import Darwin
         try replace(try impossible.map { Data(try raw($0).dropLast()) })
         check(try await store.read(session.id).damaged)
         try legacyBytes.write(to: url)
-        let later = OperationLogStore(directory: store.directory, now: { Date().addingTimeInterval(32 * 86400) })
+        let later = OperationLogStore(directory: store.directory, now: { Date().addingTimeInterval(91 * 86400) })
         check(try await later.history().count == 1)
         check(try Data(contentsOf: url) == legacyBytes)
         old[1].schema = 3
@@ -603,6 +604,209 @@ import Darwin
         }
     }
 
+    static func retentionSettingsTests(_ root: URL) async throws {
+        let suite = "macseed.log.limit." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let limits = OperationLogLimits()
+        check(limits.operations == 500 && limits.totalBytes == 256 * 1024 * 1024 && limits.retention == 90 * 86400)
+        check(limits.recordBytes == 16384 && limits.fileBytes == 8388608)
+        check(OperationLogHistoryLimit.choices == [100, 250, 500])
+        check(OperationLogHistoryLimit.read(preferences) == 500)
+        for invalid in [0, -1, 1, 99, 101, 501] {
+            preferences.set(invalid, forKey: OperationLogHistoryLimit.key)
+            check(OperationLogHistoryLimit.read(preferences) == 500)
+        }
+        for invalid: Any in ["bad", "100", 100.0, 250.5, true, [100]] as [Any] {
+            preferences.set(invalid, forKey: OperationLogHistoryLimit.key)
+            check(OperationLogHistoryLimit.read(preferences) == 500)
+        }
+        preferences.removeObject(forKey: OperationLogHistoryLimit.key)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func file(_ age: TimeInterval, _ size: Int, schema: Int? = 2, active: Bool = false) -> OperationLogFootprint {
+            OperationLogFootprint(id: UUID(), device: 1, inode: 1, bytes: size,
+                                  date: now.addingTimeInterval(-age), active: active, schema: schema)
+        }
+        let edge = file(limits.retention, 20)
+        let expired = file(limits.retention + 1, 21)
+        let legacy = file(limits.retention + 2, 22, schema: 1)
+        let unknown = file(0, 23, schema: nil)
+        let live = file(limits.retention + 3, 24, active: true)
+        let plan = OperationLogRotation.plan([live, legacy, expired, edge, unknown], limits: limits, now: now)
+        check(plan.fits && plan.removals == [expired])
+        check(plan.remainingBytes == limits.totalBytes - limits.reserve - 89)
+        let fullSize = (0..<32).map { file(TimeInterval(32 - $0), limits.fileBytes) }
+        let exact = OperationLogRotation.plan(fullSize, limits: limits, now: now)
+        check(exact.fits && exact.remainingBytes == 0 && exact.removals.isEmpty)
+        let over = OperationLogRotation.plan(fullSize, limits: limits, now: now, bytes: 1)
+        check(over.fits && over.removals == [fullSize[0]])
+        var byteCap = limits
+        byteCap.totalBytes = 42
+        let younger = file(0, 22)
+        check(OperationLogRotation.plan([edge, younger], limits: byteCap, now: now).removals.isEmpty)
+        let oneOver = OperationLogRotation.plan([edge, younger], limits: byteCap, now: now, bytes: 1)
+        check(oneOver.fits && oneOver.removals == [edge])
+        let cannotFit = OperationLogRotation.plan([edge, unknown], limits: byteCap, now: now, bytes: 20)
+        check(!cannotFit.fits && cannotFit.removals.isEmpty)
+        var tight = limits
+        // The small-store reserve is recomputed from totalBytes.
+        tight.totalBytes = 2 * limits.recordBytes + live.bytes
+        check(tight.totalBytes == tight.reserve + live.bytes)
+        check(OperationLogRotation.plan([live], limits: tight, now: now, bytes: 1).fits == false)
+        check(OperationLogRotation.plan([live], limits: tight, now: now, bytes: 1, finishing: live.id).fits)
+        tight.operations = 1
+        let impossible = OperationLogRotation.plan([legacy, expired], limits: tight, now: now, bytes: 1024, creating: true)
+        check(!impossible.fits && impossible.removals.isEmpty)
+
+        let path = root.appendingPathComponent("settings")
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let writer = OperationLogStore(directory: path, historyPreferences: preferences, now: { now })
+        let reader = OperationLogStore(directory: path, historyPreferences: preferences, now: { now })
+        func seed(_ schema: Int, age: TimeInterval) throws -> UUID {
+            let id = UUID()
+            var header = OperationLogRecord(.header, time: now.addingTimeInterval(-age))
+            header.storageID = id; header.operation = request().command.operation; header.schema = schema
+            let url = logPath(path, id)
+            try raw(header).write(to: url)
+            check(chmod(url.path, 0o600) == 0)
+            return id
+        }
+        func exists(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: logPath(path, id).path) }
+        var ids = try (1...80).map { try seed(2, age: Double($0)) }
+        check(try await reader.setHistoryLimit(100) == .saved)
+        check(writer.historyLimit == 100 && ids.allSatisfy(exists))
+        check(OperationLogStore(directory: path, historyPreferences: UserDefaults(suiteName: suite)!).historyLimit == 100)
+        check(OperationLogStore(directory: path).historyLimit == 500)
+        ids += try (81...100).map { try seed(2, age: Double($0)) }
+        check(try await reader.history().map(\.id) == ids)
+        let oldest = try seed(2, age: 101)
+        check(try await reader.history().map(\.id) == ids)
+        check(!exists(oldest))
+        check(try await reader.setHistoryLimit(500) == .saved)
+        let next = writer.begin(request(), coreVersion: nil)
+        next.receive(try event(1, "started"))
+        next.receive(try event(2, "result"))
+        next.receive(try terminal())
+        check(await next.finish(outcome(try terminal()), error: nil) == .complete)
+        ids.insert(next.id, at: 0)
+        check(try await reader.history().map(\.id) == ids)
+        print("PASS: raising the limit to 500 preserves all 100 eligible journals and the next completed operation")
+        ids += try (101...250).map { try seed(2, age: Double($0)) }
+        // Cancel dismisses the notice, without a second call to the store.
+        check(try await reader.setHistoryLimit(250) == .needsConfirmation)
+        check(writer.historyLimit == 500 && ids.allSatisfy(exists))
+        check(try await reader.history().map(\.id) == ids)
+        check(try await reader.setHistoryLimit(250) == .needsConfirmation)
+        check(try await reader.setHistoryLimit(250, confirmed: true) == .saved)
+        check(writer.historyLimit == 250 && ids.allSatisfy(exists))
+        let reopened = OperationLogStore(directory: path, historyPreferences: UserDefaults(suiteName: suite)!, now: { now })
+        check(reopened.historyLimit == 250)
+        check(try await reopened.history().map(\.id) == Array(ids.prefix(250)))
+        check(!exists(ids.last!))
+        check(try await reader.setHistoryLimit(500) == .saved)
+        check(try await reopened.history().count == 250)
+        check(try await reader.clearInactive() == 250)
+        print("PASS: integer preferences, 80 to 100, 100/101, 251 to 250 cancel, confirmation, delayed cleanup and no resurrection")
+
+        // Another writer may start while the confirmation sheet is open.
+        for n in 1...99 { _ = try seed(1, age: Double(n)) }
+        let locked = try seed(2, age: 100)
+        let other = try seed(2, age: 101)
+        check(try await reader.setHistoryLimit(100) == .needsConfirmation)
+        let fd = open(logPath(path, locked).path, O_RDONLY | O_NOFOLLOW)
+        check(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        check(try await reader.setHistoryLimit(100, confirmed: true) == .protectedLogs)
+        check(writer.historyLimit == 500 && exists(locked) && exists(other))
+        var constrained = limits
+        constrained.operations = 99
+        let crowded = OperationLogStore(directory: path, limits: constrained, now: { now })
+        check(try await crowded.history().count == 101)
+        let refused = crowded.begin(request(), coreVersion: nil)
+        check(await refused.finish(nil, error: nil) == .unavailable)
+        check(exists(locked) && exists(other))
+        check(try await reader.clearInactive() == 100)
+        check(exists(locked) && Darwin.close(fd) == 0)
+        check(try await reader.clearInactive() == 1)
+        print("PASS: protected count rechecked on confirmation, impossible reservations preserve readable history")
+
+        await expectFailure { _ = try await reader.setHistoryLimit(101, confirmed: true) }
+        check(writer.historyLimit == 500)
+        var protected = [UUID]()
+        for n in 0..<100 { protected.append(try seed(1, age: Double(n + 100) * 86400)) }
+        let current = writer.begin(request(), coreVersion: nil)
+        _ = try await writer.read(current.id)
+        check(try await reader.history().count == 101)
+        check(try await reader.setHistoryLimit(100, confirmed: true) == .protectedLogs)
+        check(writer.historyLimit == 500)
+        current.receive(try event(1, "started"))
+        current.receive(try event(2, "result"))
+        current.receive(try terminal())
+        check(await current.finish(outcome(try terminal()), error: nil) == .complete)
+        check(try await reader.read(current.id).checkedFinish?.terminalValid == true)
+        check(try await reader.history().count == 101)
+        check(try await reader.setHistoryLimit(100) == .protectedLogs)
+        check(protected.allSatisfy(exists))
+        check(try await reader.clearInactive() == 101)
+
+        let past = try seed(2, age: limits.retention + 1)
+        let boundary = try seed(2, age: limits.retention)
+        var fresh = [UUID]()
+        for n in 1...499 { fresh.append(try seed(2, age: TimeInterval(n))) }
+        let full = try await reader.history()
+        check(full.count == 500 && !exists(past) && full.last?.id == boundary)
+        check(Set(full.map(\.id)).count == 500)
+        let active = writer.begin(request(), coreVersion: nil)
+        _ = try await writer.read(active.id)
+        check(!exists(boundary) && exists(active.id) && fresh.allSatisfy(exists))
+        check(try await reader.history().count == 500)
+        check(try await reader.setHistoryLimit(250) == .needsConfirmation)
+        check(writer.historyLimit == 500 && fresh.allSatisfy(exists))
+        check(try await reader.setHistoryLimit(250, confirmed: true) == .saved)
+        check(writer.historyLimit == 250 && fresh.allSatisfy(exists))
+        let reduced = try await reader.history()
+        check(reduced.map(\.id) == [active.id] + Array(fresh.prefix(249)))
+        check(try await reader.setHistoryLimit(100, confirmed: true) == .saved)
+        active.receive(try event(1, "started"))
+        active.receive(try event(2, "result"))
+        active.receive(try terminal())
+        check(await active.finish(outcome(try terminal()), error: nil) == .complete)
+        let persisted = OperationLogStore(directory: path, historyPreferences: UserDefaults(suiteName: suite)!, now: { now })
+        check(persisted.historyLimit == 100)
+        check(try await persisted.history().map(\.id) == [active.id] + Array(fresh.prefix(99)))
+        check(try await persisted.read(active.id).checkedFinish?.terminalValid == true)
+        check(try await reader.setHistoryLimit(500) == .saved)
+        check(try await persisted.history().count == 100)
+        check(try await reader.clearInactive() == 100)
+        check(preferences.object(forKey: OperationLogHistoryLimit.key) as? Int == 500)
+        print("PASS: history preferences, confirmation, protected journals, rotation at 500/250/100 and active finish")
+
+        // The rotation clock is evaluated between enumeration and removal.
+        // Substitute a byte-identical journal or lock with a different inode.
+        for name in ["file", "lock"] {
+            let folder = root.appendingPathComponent("swap-" + name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            var header = OperationLogRecord(.header, time: now.addingTimeInterval(-limits.retention - 1))
+            header.storageID = UUID(); header.operation = .captureExecute; header.schema = 2
+            let file = logPath(folder, header.storageID!)
+            let data = try raw(header)
+            try data.write(to: file)
+            check(chmod(file.path, 0o600) == 0)
+            let victim = name == "file" ? file : folder.appendingPathComponent(".store-lock")
+            let original = folder.appendingPathComponent("held")
+            let swapped = OperationLogStore(directory: folder, now: {
+                try! FileManager.default.moveItem(at: victim, to: original)
+                try! FileManager.default.copyItem(at: original, to: victim)
+                return now
+            })
+            await expectFailure { _ = try await swapped.history() }
+            check(try Data(contentsOf: file) == data)
+            check(try Data(contentsOf: original) == Data(contentsOf: victim))
+        }
+        print("PASS: journal and store-lock replacements refused immediately before rotation")
+    }
+
     static func capTests(_ root: URL) async throws {
         var limits = OperationLogLimits(); limits.fileBytes = 8192; limits.recordBytes = 1024; limits.totalBytes = 24 * 1024
         let store = newStore(root, "caps", limits: limits)
@@ -628,6 +832,7 @@ import Darwin
         print("PASS: file/record caps, explicit truncation, reserved finish and bounded ingress loss")
 
         var retentionLimits = limits; retentionLimits.operations = 2
+        retentionLimits.retention = 30 * 86400
         let retention = newStore(root, "retention", limits: retentionLimits)
         let active = retention.begin(request(), coreVersion: nil)
         _ = try await retention.read(active.id)
@@ -803,6 +1008,12 @@ import Darwin
             isDirectory: true).appendingPathComponent("macseed-operation-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
+        if CommandLine.arguments.contains("--history-limit-only") {
+            try await storageTests(root)
+            try await capTests(root)
+            try await retentionSettingsTests(root)
+            return
+        }
         try await parentIdentityTests(root)
         try await reviewContextInTail(root)
         try await integrityTests(root)
@@ -812,6 +1023,7 @@ import Darwin
         try diagnosticReliabilityTests()
         try await storageTests(root)
         try await capTests(root)
+        try await retentionSettingsTests(root)
         try await crashTests(root)
         try await runtimeTests(root)
     }
