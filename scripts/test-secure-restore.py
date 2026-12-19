@@ -706,14 +706,26 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertEqual(events[-1]['data']['code'], expected_code, events)
         self.assertTrue(events[-1]['data']['publication_occurred'])
         self.assertEqual(events[-1]['data']['secure_restore_status'], secure_status)
+        phases = [(event['type'], event.get('data', {}).get('phase')) for event in events
+                  if event['type'] in ('phase_started', 'phase_completed')]
+        self.assertIn(('phase_completed', 'publication'), phases)
+        self.assertEqual(('phase_started', 'secure_import') in phases, secure_status == 'failed')
+        self.assertNotIn('secure_publication_started', [event['type'] for event in events])
         self.assertFalse(challenges, 'symlink cannot redirect the staged input')
         self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertFalse((self.home / '.ssh').exists())
+        return events[-1]['data']
 
     def test_post_publication_ciphertext_symlink_rejected_before_import(self):
-        # The post-publication stage fingerprint now rejects this before Secure Import.
-        self.check_ciphertext_symlink('                event("phase_completed", {"phase": "publication"})',
-                                      'publication_failed', 'selected_pending')
+        # The configuration was committed before the stage validation failed.
+        data = self.check_ciphertext_symlink(
+            '                event("phase_completed", {"phase": "publication"})',
+            'internal_error', 'selected_pending')
+        self.assertTrue(data['publication_started'])
+        self.assertEqual((data['effect_scope'], data['effect_status']), ('configuration', 'committed'))
+        self.assertEqual(data['execution_status'], 'failed_before_mutation')
+        self.assertEqual(data['bootstrap_status'], 'not_started')
+        self.assertFalse(data['unknown_consequences'])
 
     def test_stage_ciphertext_symlink_rejected(self):
         # Exercise the importer's own guard after the stage fingerprint has passed.

@@ -8966,11 +8966,12 @@ private struct CaptureRefinementHost: View {
             + #"\s*includeSecure\s*:\s*includeSecure\s*,\s*preparedID\s*:\s*plan\.preparedPlanID\s*,"#
             + #"\s*selection\s*:\s*selection\s*,\s*secureComparison\s*:\s*plan\.secureComparison\s*\)\s*,\s*restoreDestinations\s*:\s*privateDestinations\s*,"#
             + #"\s*sshApprovals\s*:\s*privateSSHApprovals\s*,\s*shellScriptIDs\s*:\s*\(plan\.shellScripts\s*\?\?\s*\[\]\)\.map\(\\\.id\)\s*,"#
-            + #"\s*shellScriptSelection\s*:\s*shellScriptSelection\s*,\s*starshipActivationIDs\s*:\s*plan\.starshipActivationIDs\s*\?\?\s*\[\]\s*\)"#
+            + #"\s*shellScriptSelection\s*:\s*shellScriptSelection\s*,\s*starshipActivationIDs\s*:\s*plan\.starshipActivationIDs\s*\?\?\s*\[\]\s*,"#
+            + #"\s*expectedPlanComponents\s*:\s*plan\.planDiagnostics\s*\)"#
         let modelCode = restoreModel.filter { !$0.isWhitespace }
         precondition(modelCode.components(separatedBy: ".restoreExecute(").count == 2
             && restoreModel.range(of: executePattern, options: .regularExpression) != nil,
-            "The model must bind Execute to the selected scope, prepared comparison, destinations and explicit approvals")
+            "The model must bind Execute to the selected scope, prepared comparison, destinations, explicit approvals and prepared plan diagnostics")
         let methods = restoreModel.components(separatedBy: "func ").dropFirst()
         guard let confirmRebuild = methods.first(where: { $0.hasPrefix("confirmRebuild(") })?.filter({ !$0.isWhitespace }),
               let dispatch = confirmRebuild.range(of: "runtime.start(request,location:location)") else {

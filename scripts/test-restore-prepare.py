@@ -5097,14 +5097,18 @@ exit 0
         module = self.project / 'modules/bootstrap/workspace/folders.sh'
         original = module.read_text()
         start = original.index('preview_workspace_folders()')
-        end = original.index('bootstrap_workspace_folders()', start)
+        # Change only the final return of the preview function, even when helpers follow it.
+        end = original.index('\n}', start)
         preview = original[start:end]
-        offset = preview.rfind('return 0')
-        preview = preview[:offset] + preview[offset:].replace('return 0', 'return 1', 1)
+        self.assertTrue(preview.endswith('\n    return 0'))
+        preview = preview[:-len('return 0')] + 'return 1'
         module.write_text(original[:start] + preview + original[end:])
         self.pack()
         plan = self.plan_result()
+        self.assertTrue(any(row['domain'] == 'workspace-folders' for row in plan['plan']))
         self.assertTrue(all(row['disposition'] == 'satisfied' for row in plan['plan']))
+        self.assertIn(('preview_workspace_folders', 'warning'),
+                      [(item['module'], item['status']) for item in plan['modules']])
         self.assertEqual(plan['scope_warnings'], ['workspace-folders'])
         self.assertTrue(plan['readiness']['ready'])
 
