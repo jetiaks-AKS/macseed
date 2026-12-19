@@ -8,7 +8,7 @@ set -u
 
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEST_ROOT="$(mktemp -d)"
-trap 'rm -rf "$TEST_ROOT"' EXIT INT TERM
+trap 'close_logger; rm -rf "$TEST_ROOT"' EXIT
 
 BLUEPRINT_FILE="$TEST_ROOT/config/blueprint.conf"
 BLUEPRINT_GENERATED_DIR="$TEST_ROOT/generated"
@@ -37,8 +37,9 @@ pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; ((TEST_FAILURES++)); }
 
 reset_selector_log() {
-    LOG_FILE="$TEST_ROOT/selector.log"
-    : > "$LOG_FILE"
+    close_logger
+    init_logger
+    [[ "$LOGGER_STATUS" == active ]] || fail "selector logger unavailable"
 }
 
 seed_selector_items() {
@@ -133,8 +134,6 @@ expect_parse "zero in numeric selection is invalid" "1,0" 10 invalid
 expect_parse "negative number is invalid" "-1" 10 invalid
 
 LOG_DIR="$TEST_ROOT/logs"
-LOG_HISTORY_DIR="$LOG_DIR/history"
-LATEST_LOG="$LOG_DIR/latest.log"
 init_logger
 if [[ "$LOG_PREFIX" == blueprint &&
       "$(basename "$LOG_FILE")" == blueprint-*.log &&

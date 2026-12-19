@@ -578,6 +578,101 @@ check_defaults_config "$TEST_CONFIG" finder >/dev/null || exit 95
             self.assertTrue(all(r['duration_ms'] >= 0 and r['quiescent'] for r in rows))
 
 
+    def test_primary_failures_use_the_actual_operation_and_category(self):
+        # A previous change and a previous record owner must not bleed into
+        # subsequent failed observations. Exercise real hooks and classifications.
+        script = """
+source modules/core/common/common.sh
+source modules/core/verification/verification.sh
+source modules/bootstrap/workspace/repositories-helpers.sh
+source modules/settings/macos/macos.sh
+verification_reset restore
+MODE=--bootstrap
+MODULE_CHANGED=false
+VERBOSE=false
+error() { :; }
+success() { :; }
+detail() { :; }
+blueprint_category_enabled() { [[ "$1" == macos-finder || "$1" == macos-dock ]]; }
+check_finder() { return 1; }
+observations=0
+check_defaults_record() { ((observations++)); if [[ $observations == 1 ]]; then return 1; fi; return 2; }
+defaults() { [[ "$1" == write ]]; }
+apply_finder_settings() { apply_defaults_record com.apple.finder ShowPathbar bool true finder; }
+check_dock() { return 2; }
+apply_macos_components
+[[ $? == 2 && "$MODULE_CHANGED" == true && $observations == 2 ]] || exit 3
+repository_exists() { return 0; }
+repository_is_git() { return 0; }
+repository_origin() { printf '%s' match; }
+repository_branch() { return 2; }
+repository_verify fixture match main PRIVATE_REPOSITORY
+[[ $? == 2 ]] || exit 4
+"""
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(['bash', '-c', script], cwd=ROOT, timeout=10,
+                                    env=dict(os.environ, MACSEED_REPORT_FD=str(output.fileno())),
+                                    pass_fds=(output.fileno(),), capture_output=True)
+            self.assertEqual((result.returncode, result.stderr), (0, b''))
+            output.seek(0)
+            rows = [json.loads(line) for line in output]
+        self.assertNotIn('PRIVATE_REPOSITORY', json.dumps(rows))
+        owners = [row for row in rows if row['kind'] == 'operation']
+        self.assertEqual([row['domain'] for row in owners], ['macos-finder', 'macos-dock', 'git-repositories'])
+        self.assertEqual(len({row['record_id'] for row in owners}), 3)
+        self.assertEqual([row['record_id'] for row in rows if row['kind'] == 'diagnostic'],
+                         [row['record_id'] for row in owners])
+        self.assertEqual([(row['domain'], row['changed']) for row in rows if row['kind'] == 'lifecycle'],
+                         [('macos-finder', True), ('macos-dock', False)])
+        write, other, branch = map(reporting.operation_evidence, owners)
+        self.assertEqual((write['phase'], write['failure_class'], write['effect_status'], write['postcheck_failed']),
+                         ('post_apply', 'observation_unavailable', 'committed', True))
+        for facts in (other, branch):
+            self.assertEqual(facts['failure_class'], 'observation_unavailable')
+            self.assertNotIn('effect_status', facts)
+
+    def test_partial_observation_evidence_is_bounded_and_independent(self):
+        before = self.snapshot()
+        with reporting.observation_reporting():
+            path = Path(os.environ[reporting.OBSERVATION_REPORT])
+            reporting.observation_failure(['brew', 'list', '--formula', 'PRIVATE_ITEM'],
+                                           'external_observation_native', .02, 17, True)
+            first = path.read_bytes()
+            self.assertEqual(reporting.observation_failures()[0]['domain'], 'homebrew-packages')
+            malformed = [b'\xff', b'null', b'{"probe":[]}', b'{"reason":"PRIVATE_TOKEN"}',
+                         first.replace(b'{', b'{"tool":"PRIVATE_TOKEN",', 1).strip()]
+            with path.open('ab') as stream:
+                stream.write(b'\n'.join(malformed) + b'\n')
+            reporting.observation_failure(['code', '--list-extensions'], 'external_observation_deadline', .5, -9, False)
+            with path.open('ab') as stream:
+                stream.write(b'{"private":"truncated')
+            facts = reporting.observation_evidence()
+            self.assertEqual(facts['observation_status'], 'partial')
+            self.assertTrue(facts['observation_damaged'])
+            rows = facts['observation_diagnostics']
+            self.assertEqual([(r['domain'], r['probe'], r['quiescent']) for r in rows],
+                             [('homebrew-packages', 'inventory', True), ('vscode-extensions', 'extensions', False)])
+            self.assertEqual((rows[0]['native_exit_code'], rows[1]['native_signal']), (17, 9))
+            self.assertNotIn('PRIVATE', json.dumps(facts))
+            path.write_bytes(first * 65)
+            facts = reporting.observation_evidence()
+            self.assertEqual((len(facts['observation_diagnostics']), facts['observation_status']), (64, 'truncated'))
+            path.write_bytes(first * 300)
+            self.assertTrue(reporting.observation_evidence()['observation_truncated'])
+            path.write_bytes(b'bad\n')
+            self.assertEqual(reporting.observation_evidence(), dict(observation_status='invalid', observation_damaged=True))
+            path.write_bytes(first)
+            with patch.object(reporting.os, 'write', return_value=0):
+                reporting.observation_failure(['git', 'config'], 'external_observation_failed', 0, None, True)
+            self.assertEqual(reporting.observation_evidence()['observation_status'], 'partial')
+            path.unlink()
+            self.assertEqual(reporting.observation_evidence(), {'observation_status': 'unavailable'})
+            path.symlink_to(self.root / 'absent')
+            reporting.observation_failure(['defaults'], 'external_observation_failed', 0, None, True)
+            self.assertFalse((self.root / 'absent').exists())
+            self.assertEqual(reporting.observation_evidence(), {'observation_status': 'unavailable'})
+        self.assertEqual(before, self.snapshot())
+
     def test_observation_failure_is_not_empty_success_or_permission_to_mutate(self):
         original = observation.ProcessTree.stop
         def unconfirmed(tree):

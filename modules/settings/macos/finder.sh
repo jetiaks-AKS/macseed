@@ -29,12 +29,12 @@ apply_finder_settings() {
         return 2
     fi
 
-    if [[ "$DEFAULTS_CONFIG_CHANGED" == true ]] && ! killall Finder >/dev/null 2>&1; then
-        error "Failed to restart Finder"
-        return 2
+    if [[ "$DEFAULTS_CONFIG_CHANGED" == true ]]; then
+        macos_restart_process finder Finder || return 2
     fi
 
     if ! check_finder; then
+        macos_operation finder scope verify failure postcondition_failed
         error "Failed to verify Finder"
         return 2
     fi

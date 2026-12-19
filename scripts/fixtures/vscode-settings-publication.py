@@ -46,6 +46,23 @@ def exchange(a, source, b, destination, flag):
 
 
 os.mkdir, settings.fs.write_file, settings.fs.rename = directory, stage, exchange
+if mode in ('backup-reread', 'target-reread'):
+    publish = settings.fs.publish_content
+
+    def fail_read(*args, **kwargs):
+        record('reread-failed')
+        raise OSError('PRIVATE_READ_ERROR')
+
+    def inject_after_publication(home, path, *args, **kwargs):
+        result = publish(home, path, *args, **kwargs)
+        if mode == 'backup-reread' and Path(path).name == settings.BACKUP:
+            settings.observe = fail_read
+        if mode == 'target-reread' and Path(path).name == settings.NAME:
+            settings.file_state = fail_read
+        return result
+
+    settings.fs.publish_content = inject_after_publication
+
 try:
     sys.exit(settings.main(*args))
 except (OSError, ValueError) as exc:

@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from performance_trace import timed, add, ENABLED
 from time import monotonic
 from external_tool import diagnostic_valid
-from reporting import opaque, observation_reporting, observation_failures
+from reporting import OBSERVATION_REPORT, opaque, observation_reporting, observation_evidence
 from homebrew_stop import Controller, StopAccepted
 import external_state
 import restore_selection
@@ -87,8 +87,9 @@ def ssh_plan(stage, *, approvals=None, bundle_id=None, destinations=None, authen
 
 
 def ssh_review(operation_id, path, selection, *, proposals=None, destinations=None, channel=None, event=None, include_secure=False):
+    from secret_input import PrivateTemporaryDirectory
     source_id = restore_fingerprint(Path(path))
-    with tempfile.TemporaryDirectory(prefix='mbt-ssh-review-', dir=os.environ.get('TMPDIR')) as temporary:
+    with PrivateTemporaryDirectory(prefix='mbt-ssh-review-', dir=os.environ.get('TMPDIR')) as temporary:
         stage = Path(temporary) / 'stage'
         stage.mkdir(mode=0o700)
         restore_unpack(Path(path), stage, os.environ['HOME'], workspace_preview=True)
@@ -106,7 +107,7 @@ def ssh_review(operation_id, path, selection, *, proposals=None, destinations=No
             if proposals is None or not any(row['identity_id'] is not None for row in proposals['items']):
                 raise SecureError('ssh_approval_invalid')
             if destinations is not None and destinations['bundle_id'] != source_id:
-                raise SecureError('stale_plan')
+                raise ExecuteFailed('stale_plan', **freshness('secure_selection', 'secure-ssh-identities'))
             compare_secure(ROOT, stage / 'secure.age', channel, operation_id, event,
                            destinations=destinations, identity_evidence=authenticated)
         elif proposals and any(row['identity_id'] is not None for row in proposals['items']):
@@ -115,7 +116,7 @@ def ssh_review(operation_id, path, selection, *, proposals=None, destinations=No
             os.environ['HOME'], proposals=proposals, bundle_id=source_id,
             destinations=destinations, authenticated=authenticated)
         if restore_fingerprint(Path(path)) != source_id:
-            raise SecureError('stale_plan')
+            raise ExecuteFailed('stale_plan', **freshness('secure_source', 'ssh-configuration'))
         restore_destinations.publish_inventory(operation_id, source_id, rows, name=ssh_resolution.REVIEW)
     return {'status': 'reviewed'}
 
@@ -129,7 +130,8 @@ class InvalidSelection(Exception):
 
 
 class PreviewFailed(Exception):
-    pass
+    def __init__(self, **facts):
+        self.facts = facts
 
 
 class Cancelled(Exception):
@@ -137,17 +139,33 @@ class Cancelled(Exception):
 
 
 class ExecuteFailed(Exception):
-    def __init__(self, code, selected_item_index=None, diagnostic=None):
+    def __init__(self, code, selected_item_index=None, diagnostic=None, **facts):
+        self.facts = facts
         self.code = code
         self.selected_item_index = selected_item_index
         self.diagnostic = diagnostic
 
 
+def freshness(check, domain='orchestration', delta='changed', evidence='available'):
+    return dict(failure_class='freshness', freshness_check=check, domain=domain,
+                delta_class=delta, evidence_status=evidence)
+
+
+def source_failure(error, path):
+    # Missing private stage or evidence files cannot establish source absence.
+    if error.filename is not None and Path(os.fsdecode(error.filename)) == Path(path):
+        return 'bundle_unavailable'
+    return 'internal_error'
+
+
 def emit(sequence, kind, operation_id, data=None):
     if kind in {'result', 'failed', 'cancelled'}:
-        failures = observation_failures()
-        if failures:
-            data = dict(data or {}, observation_diagnostics=failures)
+        evidence = observation_evidence()
+        if evidence:
+            data = dict(data or {}, **evidence)
+        if data and data.get('code') in ('secure_target_changed', 'reference_changed') and 'freshness_check' not in data:
+            data = dict(data, **(freshness('secure_target', 'secure-ssh-identities')
+                                 if data['code'] == 'secure_target_changed' else freshness('bundle')))
     record = {
         "protocol_version": PROTOCOL_VERSION,
         "operation_id": operation_id,
@@ -251,6 +269,7 @@ def valid_comparison(value):
 
 def secure_restore_compare(operation_id, path, disabled_groups, expected_id, selection, channel, destinations=None, inventory=False, ssh_approvals=None, shell_script_selection=None):
     sequence = 1
+    failure_facts = {}
     def event(kind, data=None):
         nonlocal sequence
         sequence += 1
@@ -262,7 +281,7 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
                 path, disabled_groups, True, selection, cancellation=cancellation, workspace_preview=True,
                 destinations=destinations, ssh_approvals=ssh_approvals, shell_script_selection=shell_script_selection) as (plan, stage, source_id, _):
             if not inventory and plan['prepared_plan_id'] != expected_id:
-                raise ExecuteFailed('stale_plan')
+                raise ExecuteFailed('stale_plan', **freshness('prepared_plan_id', delta='unclassified', evidence='unavailable'))
             if any(row['domain'] == 'secure-ssh-identities' and row.get('scope') != 'execution_launch'
                    and row['status'] not in ('satisfied', 'safely_satisfiable') for row in plan['readiness']['conditions']):
                 raise SecureError('secure_comparison_unavailable')
@@ -273,7 +292,7 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
             compared = compare_secure(ROOT, stage / 'secure.age', channel, operation_id, event,
                                       destinations=destinations, inventory=inventory, identity_evidence=authenticated, control_snapshot=control_snapshot)
             if restore_fingerprint(Path(path)) != source_id:
-                raise ExecuteFailed('stale_plan')
+                raise ExecuteFailed('stale_plan', **freshness('secure_source', 'secure-ssh-identities'))
             if inventory:
                 restore_destinations.publish_inventory(operation_id, source_id, compared)
                 event('result', {'status': 'authenticated'})
@@ -288,7 +307,7 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
             dependencies = ((ssh_resolution.dependencies.projection(resolved['dependencies']), resolved['dependency_digest'])
                             if resolved else ssh_dependencies(stage, plan['selection'], authenticated=authenticated, destinations=destinations))
             if restore_fingerprint(Path(path)) != source_id:
-                raise ExecuteFailed('stale_plan')
+                raise ExecuteFailed('stale_plan', **freshness('secure_source', 'ssh-configuration'))
             if dependencies is not None:
                 # Aggregate dependency evidence remains separate from configuration
                 # semantic conformity; sensitive relations stay private.
@@ -305,7 +324,7 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
                 raw = bundle.checked_file(stage / 'generated/ssh/config.snapshot')
                 detail = ssh_hosts.observe(raw, os.environ['HOME'])
                 if detail is None or detail['observation_id'] != plan['ssh_host_presentation']['observation_id']:
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('ssh_dependencies', 'ssh-configuration'))
                 current = dict(plan, readiness=dict(plan['readiness'],
                     ready=plan['readiness']['ready'] and compared['decision'] != 'conflict'))
                 if 'ssh_resolution' in result:
@@ -318,19 +337,24 @@ def secure_restore_compare(operation_id, path, disabled_groups, expected_id, sel
             return 0
     except (SecureError, ExecuteFailed) as exc:
         code = exc.code
+        if isinstance(exc, ExecuteFailed):
+            failure_facts = exc.facts
     except Cancelled:
         code = 'secure_cancelled'
     except RecoveryRequired:
         code = 'recovery_required'
     except InvalidSelection:
         code = 'invalid_selection'
-    except (bundle.Invalid, bundle.Unsupported, PreviewFailed, OSError, ValueError, TypeError, KeyError, tarfile.TarError):
+    except PreviewFailed as exc:
+        code = 'secure_comparison_failed'
+        failure_facts = exc.facts
+    except (bundle.Invalid, bundle.Unsupported, OSError, ValueError, TypeError, KeyError, tarfile.TarError):
         code = 'secure_comparison_failed'
     finally:
         if channel is not None:
             channel.close()
     event('cancelled' if code == 'secure_cancelled' else 'failed',
-          {'code': code, 'publication_occurred': False, 'target_mutation_may_have_started': False})
+          {'code': code, 'publication_occurred': False, 'target_mutation_may_have_started': False, **failure_facts})
     return 130 if code == 'secure_cancelled' else 2
 
 
@@ -349,6 +373,20 @@ def assisted_only(selection, include_secure):
     return not include_secure and not selection['categories'] and set(selection['items']) == {'app-store'}
 
 
+class SecureSelectionChanged(ExecuteFailed):
+    """The selected private control belongs to another Bundle."""
+
+
+def bound_selection(domain, reader, *args):
+    try:
+        return reader(*args)
+    except SecureError as exc:
+        # Keep the domain validator authoritative, including its non-stale refusals.
+        if exc.code != 'stale_plan':
+            raise
+        raise SecureSelectionChanged(exc.code, **freshness('secure_selection', domain)) from None
+
+
 @contextmanager
 def prepared_restore(path, disabled_groups, include_secure, selection=None, installer_preparations=None, *, cancellation, workspace_preview=False, destinations=None, ssh_approvals=None, shell_script_selection=None):
     if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
@@ -360,7 +398,8 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
     # unpack performs authoritative archive/path/Blueprint validation. Bind that
     # read to the source identity instead of validating the same archive twice.
     source_identity = restore_fingerprint(input_path)
-    destination_state = restore_destinations.preparation(destinations, source_identity) if destinations else None
+    destination_state = (bound_selection('secure-ssh-identities', restore_destinations.preparation,
+                                         destinations, source_identity) if destinations else None)
     with tempfile.TemporaryDirectory(prefix="mbt-bundle-", dir=os.environ.get("TMPDIR") or "/tmp") as temporary:
         private = Path(temporary).resolve()
         operation_reason, observed_owner = external_state.inspect(include_completed_owner=True)
@@ -375,7 +414,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         finally:
             cancellation.check()
         if restore_fingerprint(input_path) != source_identity:
-            raise bundle.Invalid("Bundle changed during preparation")
+            raise ExecuteFailed('bundle_invalid', **freshness('bundle'))
         if include_secure and not (stage / "secure.age").is_file():
             raise InvalidSelection()
         try:
@@ -439,7 +478,8 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             source_version, _, _, source_profiles = ssh_resolution.config.snapshot(original)
             if source_version in (2, 3, 4, 5) and source_profiles:
                 bundle.write_file(private / 'ssh-original.snapshot', original)
-                effective = ssh_resolution.effective(original, ssh_approvals, source_identity)
+                effective = bound_selection('ssh-configuration', ssh_resolution.effective,
+                                            original, ssh_approvals, source_identity)
                 if effective != original:
                     snapshot_file.write_bytes(effective)
                 cause = 'unresolved'
@@ -482,7 +522,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                     else:
                         os.environ[name] = value
             if restore_fingerprint(input_path) != source_identity:
-                raise ExecuteFailed('stale_plan')
+                raise ExecuteFailed('stale_plan', **freshness('bundle'))
         if topology_files is not None:
             topology_files = restore_selection.staged_files(stage)
             bundle.write_file(preview_blueprint, bundle.capture_preview(stage, os.environ['HOME'], topology_folders=True, typed_runtime=True))
@@ -506,10 +546,12 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             raise PreviewFailed() from None
         if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
             raise RecoveryRequired()
-        if preview_status not in (0, 1, 2) or bundle.fingerprint(stage) != stage_identity:
+        if preview_status not in (0, 1, 2):
             raise PreviewFailed()
+        if bundle.fingerprint(stage) != stage_identity:
+            raise ExecuteFailed('preview_failed', **freshness('configuration'))
         if restore_fingerprint(input_path) != source_identity:
-            raise bundle.Invalid("Bundle changed during preparation")
+            raise ExecuteFailed('bundle_invalid', **freshness('bundle'))
         modules = []
         for line in summary_file.read_text().splitlines():
             fields = line.split("\t")
@@ -772,7 +814,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             # install action can supply a missing provider in this operation.
             contract = bundle.shell_functions_contract()
             if contract.plan(function_value, os.environ['HOME'], packages=packages).evidence != shell_evidence:
-                raise PreviewFailed()
+                raise PreviewFailed(**freshness('shell_observation', 'shell-zsh'))
             packages &= planned_integrations(records)
             typed_plan = contract.plan(function_value, os.environ['HOME'], packages=packages)
             shell_evidence = typed_plan.evidence
@@ -820,7 +862,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
         identity = {"bundle": source_identity, "stage": stage_identity,
                     "disabled_groups": sorted(disabled_groups), "summary": identity_summary}
         if external_state.inspect(include_completed_owner=True) != (operation_reason, observed_owner):
-            raise PreviewFailed()
+            raise PreviewFailed(**freshness('recovery'))
         if operation_reason == 'clear' and observed_owner is not None:
             # Local to this recomputation. A previous successful no-op must
             # not invalidate a client's otherwise unchanged prepared ID.
@@ -829,7 +871,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             identity['operation_predecessor'] = operation_binding
             bundle.write_file(private / 'operation-predecessor', operation_binding.encode())
         if homebrew_lifecycle.resource_binding() != cask_binding:
-            raise PreviewFailed()
+            raise PreviewFailed(**freshness('recovery', 'homebrew-casks'))
         if cask_binding is not None:
             identity['cask_predecessor'] = cask_binding
             bundle.write_file(private / 'cask-predecessor', cask_binding.encode())
@@ -855,7 +897,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             identity['secure_destinations'] = destination_state
         if ssh_evidence is not None:
             if ssh_observation() != ssh_evidence:
-                raise PreviewFailed()
+                raise ExecuteFailed('preview_failed', **freshness('ssh_dependencies', 'ssh-configuration'))
             identity['ssh_observation'] = ssh_evidence
             if resolved and resolved['controls']:
                 identity['ssh_control_directories'] = resolved['controls']
@@ -863,7 +905,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             current_shell_evidence = (bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], packages=packages).evidence
                 if function_value is not None else bundle.shell_contract().evidence(shell_value, os.environ['HOME']))
             if current_shell_evidence != shell_evidence:
-                raise PreviewFailed()
+                raise PreviewFailed(**freshness('shell_observation', 'shell-zsh'))
             identity['shell_observation'] = shell_evidence
         if topology_preview is not None:
             identity['workspace_observation'] = topology_preview['fingerprint']
@@ -883,14 +925,13 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
                       "parameters": {"disabled_groups": sorted(disabled_groups), "include_secure": include_secure},
                       "plan": identity_summary["plan"], "readiness": identity_summary["readiness"],
                       "modules": identity_summary["modules"]}
-        if ssh_evidence is not None:
-            components['ssh_observation'] = ssh_evidence
-            if 'ssh_control_directories' in identity:
-                components['ssh_control_directories'] = identity['ssh_control_directories']
-        if topology_preview is not None:
-            components['workspace_observation'] = topology_preview['fingerprint']
-            if git_ssh_evidence['rules']:
-                components['git_ssh_observation'] = git_ssh_evidence['fingerprint']
+        # Restrict optional comparisons to measured inputs already bound into
+        # this plan. A missing input must not produce a synthetic fingerprint.
+        for key in ('ssh_observation', 'ssh_control_directories', 'workspace_observation', 'git_ssh_observation',
+                    'shell_observation', 'settings_observation', 'git_observation', 'operation_predecessor',
+                    'cask_predecessor', 'ssh_identity_dependencies', 'ssh_approvals', 'secure_destinations'):
+            if key in identity:
+                components[key] = identity[key]
         summary["plan_diagnostics"] = {key: hashlib.sha256(json.dumps(value, sort_keys=True,
             separators=(",", ":")).encode()).hexdigest() for key, value in components.items()}
         # This identifies observed inputs and this module summary, never authorizes Apply.
@@ -912,7 +953,7 @@ def prepared_restore(path, disabled_groups, include_secure, selection=None, inst
             raw = bundle.checked_file(stage / 'generated/ssh/config.snapshot')
             detail = ssh_hosts.observe(raw, os.environ['HOME'])
             if ssh_observation() != ssh_evidence:
-                raise PreviewFailed()
+                raise ExecuteFailed('preview_failed', **freshness('ssh_dependencies', 'ssh-configuration'))
             if detail is not None and detail['observation_id'] == ssh_evidence:
                 detail = ssh_hosts.preview(detail, summary, raw)
                 if detail is not None:
@@ -1081,8 +1122,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
              "secure_restore_status": "selected_pending" if include_secure else "not_selected",
              "verification": {"status": "not_run", "verdict": "incomplete", "details": {
                  "status": "not_run", "verification_records": [], "coverage_records": [],
-                 "operation_records": [], "diagnostics": [], "module_outcomes": []}},
-             "warning_count": 0, "error_count": 0}
+                 "operation_records": [], "diagnostics": [], "module_outcomes": []}}}
     owned = None
     control = None
     control_directory = None
@@ -1104,6 +1144,23 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
             rows = details.setdefault(bucket, [])
             if not any(row.get('domain') == record['domain'] and row.get('item_id') == record['item_id'] for row in rows):
                 rows.append(record)
+
+    def preserve_verification(worker, *, bootstrap):
+        # A launched worker can lose its final frame. Retain the proven entry
+        # and details independently. Exit status cannot supply exact counts.
+        summary = worker.verification
+        if summary is not None:
+            verification = {key: value for key, value in summary.items() if not key.startswith('bootstrap_')}
+            if bootstrap:
+                state['warning_count'] = summary['bootstrap_warning_count']
+                state['error_count'] = summary['bootstrap_error_count']
+        else:
+            interrupted = (worker.verification_started and worker.verification_issue is None
+                           and worker.details['status'] == 'partial')
+            verification = {'status': 'incomplete' if interrupted else 'unavailable', 'verdict': 'incomplete',
+                            'reason': worker.verification_issue or 'verification_summary_missing'}
+        state['verification'] = dict(verification, details=worker.details)
+        preserve_secure_records()
 
     def event(kind, data=None):
         nonlocal sequence
@@ -1146,7 +1203,6 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         state["execution_status"] = ("failed_after_mutation_may_have_started"
                                      if state["target_mutation_may_have_started"]
                                      else "failed_before_mutation")
-        state["error_count"] = max(1, state["error_count"])
         if recovery_lease is not None and recovery_lease.value and recovery_lease.descriptor is not None:
             # Synchronous publication has its own recovery marker. Before a
             # worker launch we can account for a handled, mutation-free exit.
@@ -1191,18 +1247,18 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 if plan["prepared_plan_id"] != expected_id:
                     state["plan_validation"] = {"check": "prepared_plan_id", "expected_id": expected_id,
                         "recomputed_id": plan["prepared_plan_id"], "components": plan["plan_diagnostics"]}
-                    raise ExecuteFailed("stale_plan")
+                    raise ExecuteFailed('stale_plan', **freshness('prepared_plan_id', delta='unclassified', evidence='unavailable'))
                 state["prepared_plan_id"] = plan["prepared_plan_id"]
                 if assisted_only(plan['selection'], include_secure):
                     raise ExecuteFailed('no_executable_work')
                 if include_secure and destinations is not None and secure_comparison is None:
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('secure_selection', 'secure-ssh-identities', 'unclassified', 'unavailable'))
                 if secure_comparison is not None:
                     if (not include_secure or not valid_comparison(secure_comparison) or
                             secure_comparison['prepared_plan_id'] != expected_id or
                             secure_comparison['source_fingerprint'] != plan['plan_diagnostics']['bundle'] or
                             secure_comparison['selection'] not in (plan['selection'], selection)):
-                        raise ExecuteFailed('stale_plan')
+                        raise ExecuteFailed('stale_plan', **freshness('secure_selection', 'secure-ssh-identities', 'unclassified'))
                     if secure_comparison['decision'] == 'conflict':
                         raise ExecuteFailed('secure_target_conflict')
                     if (secure_comparison['decision'] == 'all_match' and not (stage.parent / 'operation-predecessor').exists()
@@ -1212,7 +1268,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                                       destinations=destinations, pending_secure=include_secure)
                 if ssh_before and ssh_before['controls'] and (
                         restore_destinations.digest(ssh_before['controls']) != plan['plan_diagnostics'].get('ssh_control_directories')):
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('ssh_dependencies', 'ssh-configuration'))
                 if ssh_before is not None and not ssh_before['corrections_qualified']:
                     if (not include_secure or secure_comparison is None or
                             not secure_comparison.get('ssh_resolution', {}).get('ready')):
@@ -1240,7 +1296,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         workspace_environment = create_context(path, stage, source_id, stage_id, plan,
                             approved_paths=[row['reference'] for row in (ssh_approvals or {}).get('items', [])], destinations=destinations)
                     except ValueError:
-                        raise ExecuteFailed('stale_plan') from None
+                        raise ExecuteFailed('stale_plan', **freshness('input_recheck', 'workspace', 'unclassified')) from None
                 workspace_clone = workspace_environment.get('MACSEED_WORKSPACE_CLONE_REQUIRED', 'false')
                 readiness(stage, include_secure, channel is not None, secure_only,
                           pkg_preparation.context(source_id, stage_id),
@@ -1258,7 +1314,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         "stage_changed_after_prepare": current_stage != stage_id}
                     if current_source is not None:
                         state["plan_validation"]["bundle_changed_after_prepare"] = current_source != source_id
-                    raise ExecuteFailed("stale_plan")
+                    raise ExecuteFailed('stale_plan', **freshness('input_recheck'))
                 if bundle.RECOVERY.exists() or bundle.RECOVERY.is_symlink():
                     raise RecoveryRequired()
                 ssh_environment = {}
@@ -1269,7 +1325,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         packages = planned_integrations(plan['plan']).intersection(sections.get('homebrew-packages', ()))
                         current_functions = bundle.shell_functions_contract().plan(function_value, os.environ['HOME'], packages=packages)
                         if bundle.checked_file(stage.parent / 'shell-observation').decode() != current_functions.evidence:
-                            raise ExecuteFailed('stale_plan')
+                            raise ExecuteFailed('stale_plan', **freshness('shell_observation', 'shell-zsh'))
                         if (current_functions.skipped != set(plan.get('shell_skipped_items', ())) or
                                 any(status not in ('matching', 'missing') and row['id'] not in current_functions.skipped
                                     for row, status, _ in current_functions.rows)):
@@ -1291,7 +1347,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     if shell_value is not None and shell_value['version'] in (2, 3, 4, 5):
                         current_shell = bundle.shell_contract().evidence(shell_value, os.environ['HOME'])
                         if bundle.checked_file(stage.parent / 'shell-observation').decode() != current_shell:
-                            raise ExecuteFailed('stale_plan')
+                            raise ExecuteFailed('stale_plan', **freshness('shell_observation', 'shell-zsh'))
                         shell_environment['MACSEED_SHELL_EXPECTED_EVIDENCE'] = current_shell
                         shell_environment['MACSEED_SHELL_SCRIPT_APPROVALS'] = json.dumps(shell_script_ids)
                 if categories.get('ssh-configuration'):
@@ -1299,7 +1355,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     bound_ssh = hashlib.sha256(json.dumps(current_ssh, sort_keys=True,
                                                          separators=(',', ':')).encode()).hexdigest()
                     if bound_ssh != plan['plan_diagnostics']['ssh_observation']:
-                        raise ExecuteFailed('stale_plan')
+                        raise ExecuteFailed('stale_plan', **freshness('ssh_dependencies', 'ssh-configuration'))
                     # Bind existing config through Bootstrap too. Fresh creation
                     # keeps its no-clobber path; Secure Import may create .ssh.
                     if any(row['domain'] == 'ssh-configuration' and
@@ -1316,7 +1372,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 if homebrew_lifecycle.pending():
                     raise ExecuteFailed('privileged_lifecycle_unknown')
                 if homebrew_lifecycle.resource_binding() != expected:
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('recovery', 'homebrew-casks'))
                 operation_file = stage.parent / 'operation-predecessor'
                 if operation_file.exists():
                     recovery_lease = external_state.Lifecycle().reserve(bundle.checked_file(operation_file, 64).decode('ascii'))
@@ -1333,28 +1389,28 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     if retained_tool_reason() or homebrew_lifecycle.pending():
                         raise ExecuteFailed('privileged_lifecycle_unknown')
                     if homebrew_lifecycle.resource_binding() != expected:
-                        raise ExecuteFailed('stale_plan')
+                        raise ExecuteFailed('stale_plan', **freshness('recovery', 'homebrew-casks'))
                     recovery_lease.__enter__()
                     event("phase_started", {"phase": "publication"})
-                    state["publication_started"] = True
+                    state.update(publication_started=True, effect_scope='configuration', effect_status='unknown')
                     bundle.publish(stage, lock=config_fd, expected=stage_id, **({'workspace_execute': True} if topology else {}))
-                    state["publication_occurred"] = True
+                    state.update(publication_occurred=True, effect_status='committed')
                 except bundle.PublicationCleanupFailed:
                     # Record the commit before unmasking a pending cancellation.
-                    state["publication_occurred"] = True
+                    state.update(publication_occurred=True, effect_status='committed')
                     raise
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                 event("phase_completed", {"phase": "publication"})
                 checkpoint()
                 if bundle.fingerprint(stage) != stage_id:
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('configuration'))
                 secure_evidence = None
                 authenticated = []
                 if include_secure:
                     def secure_mutation():
                         state["target_mutation_may_have_started"] = True
-                        event("secure_publication_started")
+                        event("secure_publication_started", dict(effect_scope='secure_import', effect_status='attempted'))
                     state["secure_restore_status"] = "running"
                     secure_evidence = import_secure(ROOT, stage / "secure.age", channel,
                                                     operation_id, event, secure_mutation, record=record_event,
@@ -1369,7 +1425,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     current = ssh_plan(stage, approvals=ssh_approvals, bundle_id=source_id, destinations=destinations,
                                        authenticated=authenticated, verified_import=include_secure)
                     if current['controls'] != ssh_before['controls']:
-                        raise ExecuteFailed('stale_plan')
+                        raise ExecuteFailed('stale_plan', **freshness('ssh_dependencies', 'ssh-configuration'))
                     original = bundle.checked_file(stage.parent / ssh_resolution.ORIGINAL)
                     ssh_execution = (ssh_resolution.execution_context(original, current, approvals=ssh_approvals,
                         bundle_id=source_id, destinations=destinations, authenticated=authenticated), original)
@@ -1386,7 +1442,7 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                 environment.pop("MACSEED_SECURE_EVIDENCE_FD", None)
                 environment.pop("MACSEED_APPLICATION_SECURE_VERIFY_ONLY", None)
                 if bundle.fingerprint(stage) != stage_id:
-                    raise ExecuteFailed('stale_plan')
+                    raise ExecuteFailed('stale_plan', **freshness('configuration'))
                 environment.update(BLUEPRINT_FILE=str(stage / 'blueprint.conf'),
                                    BLUEPRINT_GENERATED_DIR=str(stage / 'generated'))
                 for name in ("SSH_SNAPSHOT_FILE", "ZSH_SNAPSHOT_FILE"):
@@ -1432,27 +1488,19 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                     bootstrap_exit = owned.wait()
                 except BaseException:
                     if owned is not None:
+                        state.pop('bootstrap_status', None)  # Launched, final exit not confirmed.
                         owned.cancel()
-                        state["target_mutation_may_have_started"] |= owned.mutation_may_have_started
-                        state["verification"]["details"] = owned.details
                     raise
-                state["target_mutation_may_have_started"] |= owned.mutation_may_have_started
-                state['unknown_consequences'] = getattr(owned, 'unknown_consequences', False)
+                finally:
+                    if owned is not None:
+                        state["target_mutation_may_have_started"] |= owned.mutation_may_have_started
+                        state['unknown_consequences'] |= getattr(owned, 'unknown_consequences', False)
+                        preserve_verification(owned, bootstrap=True)
                 if getattr(owned, 'predecessor_disposition', None):
                     state['predecessor_disposition'] = owned.predecessor_disposition
                 if getattr(owned, 'external_lifecycle_cause', None):
                     state['external_lifecycle_cause'] = owned.external_lifecycle_cause
                 state["bootstrap_status"] = ({0: "success", 1: "warning"}.get(bootstrap_exit, "failure"))
-                if owned.verification is not None:
-                    state["verification"] = {key: value for key, value in owned.verification.items()
-                                             if not key.startswith("bootstrap_")}
-                    state["warning_count"] = owned.verification["bootstrap_warning_count"]
-                    state["error_count"] = owned.verification["bootstrap_error_count"]
-                elif bootstrap_exit in (0, 1):
-                    state["verification"] = {"status": "unavailable", "verdict": "incomplete"}
-                    state["warning_count"] = 1 if bootstrap_exit == 1 else 0
-                state["verification"]["details"] = owned.details
-                preserve_secure_records()
                 state["independent_work_completed"] = getattr(owned, "independent_work_completed", False)
                 if bootstrap_exit == 132:
                     return restore_graceful_result(state, owned, failure)
@@ -1499,12 +1547,9 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
                         observer.wait()
                     except BaseException:
                         observer.cancel()
-                        state["verification"]["details"] = observer.details
                         raise
-                if observer.verification is not None:
-                    state["verification"] = {key: value for key, value in observer.verification.items()
-                                             if not key.startswith("bootstrap_")}
-                state["verification"]["details"] = observer.details
+                    finally:
+                        preserve_verification(observer, bootstrap=False)
             except Cancelled:
                 state["secure_restore_status"] = "cancelled"
                 return failure("cancelled", 130)
@@ -1513,6 +1558,11 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         state["secure_restore_status"] = "cancelled" if exc.code == "secure_cancelled" else "failed"
         return failure(exc.code, 130 if exc.code == "secure_cancelled" else 2)
     except ExecuteFailed as exc:
+        state.update(exc.facts)
+        if isinstance(exc, SecureSelectionChanged):
+            state['secure_restore_status'] = 'failed'
+        if exc.diagnostic:
+            state['diagnostic'] = exc.diagnostic
         if exc.code == 'privileged_lifecycle_unknown':
             state['unknown_consequences'] = True
         return failure(exc.code, selected_item_index=exc.selected_item_index)
@@ -1520,11 +1570,13 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         return failure("recovery_required")
     except InvalidSelection:
         return failure("invalid_selection")
-    except PreviewFailed:
+    except PreviewFailed as exc:
+        state.update(exc.facts)
         return failure("preview_failed")
     except Cancelled:
         return restore_cancelled_result(state, owned, failure)
     except bundle.PublicationCleanupFailed:
+        state.update(cleanup_failed=True, failure_class='cleanup')
         return failure("publication_cleanup_failed")
     except bundle.Unsupported:
         return failure("unsupported_bundle")
@@ -1533,13 +1585,16 @@ def restore_execute(operation_id, path, disabled_groups, include_secure, expecte
         bootstrap_handoff = False
         return failure("process_observation_unavailable")
     except (external_state.AdmissionChanged, bundle.AdmissionBusy):
+        state.update(freshness('recovery', delta='unclassified'))
         return failure('stale_plan')
     except ExternalStateUnavailable:
         state['unknown_consequences'] = True
         return failure('privileged_lifecycle_unknown')
-    except (FileNotFoundError, PermissionError):
-        return failure("bundle_unavailable")
+    except (FileNotFoundError, PermissionError) as exc:
+        return failure(source_failure(exc, path))
     except (bundle.Invalid, tarfile.TarError, ValueError, TypeError, KeyError, UnicodeError):
+        if state['publication_occurred']:
+            return failure('internal_error')
         return failure("publication_failed" if state["publication_started"] else "bundle_invalid")
     except Exception:
         return failure("internal_error")
@@ -1629,7 +1684,7 @@ def secure_check(operation_id, path, expected_bundle_id, channel, *, inventory=F
     return 130 if code == 'secure_cancelled' else 2
 
 
-def environment_compare(operation_id, parameters):
+def environment_compare(operation_id, parameters, *, observation_report=None):
     sequence = 1
     owned = None
     source = None
@@ -1706,6 +1761,9 @@ def environment_compare(operation_id, parameters):
                                BLUEPRINT_FILE=blueprint or str(Path(temporary) / "absent-blueprint"),
                                MACSEED_APPLICATION_COMPARE="true", MAS_NO_AUTO_INDEX="1",
                                HOMEBREW_NO_AUTO_UPDATE="1", PYTHONDONTWRITEBYTECODE="1")
+            # The child can report only to scratch allocated by this dispatch.
+            if observation_report is not None:
+                environment[OBSERVATION_REPORT] = observation_report
             if workspace_files is not None:
                 environment['MACSEED_WORKSPACE_COMPARE'] = 'true'
             if source is not None and state['secure_check']['status'] == 'absent':
@@ -1723,7 +1781,7 @@ def environment_compare(operation_id, parameters):
             if source is not None and bundle.archive_read(source) != source_identity:
                 raise ExecuteFailed("reference_changed")
             if staged_identity is not None and bundle.fingerprint(stage) != staged_identity:
-                raise ExecuteFailed("reference_changed")
+                raise ExecuteFailed("reference_changed", **freshness('configuration'))
             # Display-only metadata reuses the Bundle/Restore taxonomy and labels.
             names = {}
             if source is not None:
@@ -1778,6 +1836,9 @@ def environment_compare(operation_id, parameters):
             if typed_functions is not None:
                 state['shell_functions'] = dict(version=1, predicate='function_definition',
                     activation='unknown', dependencies='unknown', execution_tested=False)
+            if owned.verification_issue:
+                state["verification"] = {"status": "unavailable", "verdict": "incomplete",
+                                         "reason": owned.verification_issue}
             if owned.details["status"] != "complete" or owned.comparison is None or owned.verification is None:
                 raise ExecuteFailed("comparison_reporting_incomplete")
             # Labels belong only to successful display metadata, never diagnostic/failure records.
@@ -1818,8 +1879,9 @@ def environment_compare(operation_id, parameters):
             event("result", dict(state, reference_presentation=presentation))
             if status != 0:
                 codes = {row["code"] for row in owned.details["diagnostics"]}
-                raise ExecuteFailed("reference_invalid" if "input_invalid" in codes else
-                                    "reference_changed" if "input_changed" in codes else "comparison_failed")
+                if "input_changed" in codes and "input_invalid" not in codes:
+                    raise ExecuteFailed("reference_changed", **freshness('input_recheck', delta='unclassified'))
+                raise ExecuteFailed("reference_invalid" if "input_invalid" in codes else "comparison_failed")
             event("completed", {"read_only": True, "target_mutation_may_have_started": False})
             return 0
     except Cancelled:
@@ -1830,7 +1892,7 @@ def environment_compare(operation_id, parameters):
         event("cancelled", state)
         return 130
     except ExecuteFailed as exc:
-        event("failed", dict(state, code=exc.code))
+        event("failed", dict(state, code=exc.code, **exc.facts))
         return 2
     except bundle.Unsupported:
         event("failed", dict(state, code="unsupported_bundle"))
@@ -1841,7 +1903,7 @@ def environment_compare(operation_id, parameters):
     except (FileNotFoundError, PermissionError) as exc:
         # Missing staging/reporting files (including during cancellation cleanup)
         # do not establish that the selected source Bundle is unavailable.
-        source_unavailable = source is not None and exc.filename is not None and Path(exc.filename) == source
+        source_unavailable = source is not None and exc.filename is not None and Path(os.fsdecode(exc.filename)) == source
         code = "bundle_unavailable" if source_unavailable else (
             "comparison_unavailable" if "bundle_path" in parameters else "reference_unavailable")
         event("failed", dict(state, code=code))
@@ -1855,16 +1917,16 @@ def environment_compare(operation_id, parameters):
 
 
 def main(version, channel=None):
-    with observation_reporting():
-        return dispatch(version, channel)
+    with observation_reporting() as observation_report:
+        return dispatch(version, channel, observation_report=observation_report)
 
 
-def dispatch(version, channel=None):
+def dispatch(version, channel=None, *, observation_report=None):
     # Python providers called before shell Preview are also application reads.
     # This flag confers no mutation or Restore lifecycle authority.
     os.environ['MACSEED_APPLICATION_OBSERVATION'] = 'true'
     operation_id = None
-    for name in ("MACSEED_APPLICATION_SECURE_READY", "MACSEED_APPLICATION_SECURE_ONLY",
+    for name in ("MACSEED_APPLICATION_OPERATION_ID", "MACSEED_APPLICATION_SECURE_READY", "MACSEED_APPLICATION_SECURE_ONLY",
                  "MACSEED_APPLICATION_SECURE_VERIFY_ONLY", "MACSEED_SECURE_EVIDENCE_FD",
                  "MACSEED_SECURE_ATTEMPT", "MACSEED_SECURE_EXIT", "MACSEED_REPORT_FD",
                  "MACSEED_REPORT_COUNT", "MACSEED_REPORT_INVALID", "MACSEED_APPLICATION_CAPTURE",
@@ -1884,6 +1946,10 @@ def dispatch(version, channel=None):
         if not isinstance(candidate, str) or not OPERATION_ID.fullmatch(candidate):
             raise ValueError("invalid operation id")
         operation_id = candidate
+        # Desktop supplies UUIDs. V1 also accepts arbitrary request IDs which
+        # must never become persisted technical-log correlation values.
+        if re.fullmatch(r'[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}', operation_id):
+            os.environ['MACSEED_APPLICATION_OPERATION_ID'] = operation_id
         if type(value["protocol_version"]) is not int or value["protocol_version"] != PROTOCOL_VERSION:
             code = "unsupported_protocol" if type(value["protocol_version"]) is int else "invalid_request"
             emit(1, "failed", operation_id, {"code": code})
@@ -2100,20 +2166,29 @@ def dispatch(version, channel=None):
             sequence += 1
             emit(sequence, kind, operation_id, data)
         try:
-            result = ssh_review(operation_id, path, parameters['selection'], proposals=ssh_approvals,
-                destinations=destinations, channel=channel, event=review_event, include_secure=include_secure)
+            with restore_signals():
+                result = ssh_review(operation_id, path, parameters['selection'], proposals=ssh_approvals,
+                    destinations=destinations, channel=channel, event=review_event, include_secure=include_secure)
+        except ExecuteFailed as exc:
+            review_event('failed', dict(code=exc.code, **exc.facts))
+        except SecureError as exc:
+            review_event('failed', {'code': exc.code})
+            return 130 if exc.code == 'secure_cancelled' else 2
+        except Cancelled:
+            review_event('failed', {'code': 'cancelled'})
+            return 130
+        except Exception:
+            review_event('failed', {'code': 'ssh_review_unavailable'})
+        else:
+            # Only publish success after review staging and signal cleanup.
             review_event('result', result)
             review_event('completed')
             return 0
-        except SecureError as exc:
-            review_event('failed', {'code': exc.code})
-        except Exception:
-            review_event('failed', {'code': 'ssh_review_unavailable'})
         return 2
     if operation == 'secure_restore_inventory':
         return secure_restore_compare(operation_id, path, [], None, {'categories': [], 'items': {}}, channel, inventory=True)
     if operation == "environment_compare":
-        return environment_compare(operation_id, parameters)
+        return environment_compare(operation_id, parameters, observation_report=observation_report)
     if operation in ('capture_prepare', 'capture_execute', 'capture_identity_inspect', 'capture_script_inspect'):
         from capture import capture, CaptureError
         sequence = 1
@@ -2176,12 +2251,12 @@ def dispatch(version, channel=None):
                 if result.get('restore_supported') is not False:
                     result["restore_selection"], _ = restore_selection.inventory(bundle.validate_archive(input_path))
                 if bundle.archive_read(input_path) != source_identity:
-                    raise bundle.Invalid("Bundle changed during inspection")
+                    raise ExecuteFailed('bundle_invalid', **freshness('bundle'))
         except SecureError as exc:
             emit(2, "failed", operation_id, {"code": exc.code})
             return 2
         except ExecuteFailed as exc:
-            data = {"code": exc.code}
+            data = {"code": exc.code, **exc.facts}
             if exc.code == 'pkg_preparation_failed' and exc.diagnostic:
                 data['diagnostic'] = exc.diagnostic
             emit(2, "failed", operation_id, data)
@@ -2195,8 +2270,8 @@ def dispatch(version, channel=None):
         except bundle.WorkspaceSelectionInvalid as exc:
             emit(2, "failed", operation_id, {"code": exc.code})
             return 2
-        except PreviewFailed:
-            emit(2, "failed", operation_id, {"code": "preview_failed"})
+        except PreviewFailed as exc:
+            emit(2, "failed", operation_id, {"code": "preview_failed", **exc.facts})
             return 2
         except Cancelled:
             emit(2, "failed", operation_id, {"code": "cancelled"})
@@ -2204,8 +2279,8 @@ def dispatch(version, channel=None):
         except bundle.Unsupported:
             emit(2, "failed", operation_id, {"code": "unsupported_bundle"})
             return 2
-        except (FileNotFoundError, PermissionError):
-            emit(2, "failed", operation_id, {"code": "bundle_unavailable"})
+        except (FileNotFoundError, PermissionError) as exc:
+            emit(2, "failed", operation_id, {"code": source_failure(exc, path)})
             return 2
         except (bundle.Invalid, tarfile.TarError, ValueError, TypeError, KeyError, UnicodeError):
             emit(2, "failed", operation_id, {"code": "bundle_invalid"})

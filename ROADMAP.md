@@ -276,9 +276,17 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    [Corrective A Core safety fixes](docs/qualification/README.md#corrective-a-core-safety)
    and [Corrective B Native and Recovery](docs/qualification/README.md#corrective-b-native-and-recovery)
    separately from that run. Hosted qualification of both corrections remains
-   open. The next checkpoint is the mandatory comprehensive cross-domain Logging
-   & Diagnostics Audit. Preserve real-Mac interruption, recovery and independent
-   security qualification.
+   open. The December 16 Logging & Diagnostics Audit is accepted.
+   [Logging & Diagnostics Corrective A](docs/qualification/README.md#logging-and-diagnostics-corrective-a)
+   covers local evidence and causal facts.
+   [Logging & Diagnostics Corrective B](docs/qualification/README.md#logging-and-diagnostics-corrective-b)
+   covers completion integrity and support locally.
+   [Corrective C](docs/qualification/README.md#logging-and-diagnostics-corrective-c)
+   addresses the six blocking integrated review findings locally.
+   [Corrective D](docs/qualification/README.md#logging-and-diagnostics-corrective-d)
+   covers the remaining six findings in focused local checks. Publication, hosted and
+   manual acceptance, real-Mac interruption, recovery and independent security
+   qualification remain open.
 6. **Remaining Stage 16 functional completion.** Close outstanding implementation
    gaps in existing supported capabilities, including remaining 16I/16K work, without
    reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve

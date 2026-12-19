@@ -1521,7 +1521,7 @@ class ShellParser(unittest.TestCase):
             application(2, 'diagnostic\tshell_preflight_completion_install_unverified')
             failed.write_bytes(b'[]')
             with patch.object(functions.sources, 'publish_content', side_effect=AssertionError('unexpected write')):
-                application(0, 'matching')
+                application(0, 'matching\ntransition\tshell_completion_transition_verified')
                 with self.assertRaisesRegex(ValueError, 'target_changed'):
                     apply(approvals=['unexpected'])
                 extra = self.source_file(site, '_other', b'#compdef other\n')

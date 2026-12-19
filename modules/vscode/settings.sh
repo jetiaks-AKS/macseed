@@ -35,7 +35,7 @@ vscode_settings_failure_reason() {
 vscode_settings_failure() {
     error "$1 ($VSCODE_SETTINGS_REASON)"
     if declare -F verification_application_operation_hook >/dev/null; then
-        verification_application_operation_hook vscode-settings settings.json replace_with_backup failure "$VSCODE_SETTINGS_REASON"
+        verification_application_operation_hook vscode-settings settings.json replace_with_backup failure "$VSCODE_SETTINGS_REASON" '' "${publication_steps:-}"
     fi
 }
 
@@ -79,7 +79,7 @@ apply_vscode_settings() {
     local target_dir="$HOME/Library/Application Support/Code/User"
     local target_file="$target_dir/settings.json"
     local inspection_result
-    local publication result
+    local publication result step publication_steps="" target_published=false
 
     validate_vscode_settings_source "$source_file"
     local source_result=$?
@@ -106,20 +106,33 @@ apply_vscode_settings() {
 
     publication="$(python3 -B "$VSCODE_SETTINGS_HELPER" apply "$source_file" "$VSCODE_SETTINGS_OBSERVATION")"
     result=$?
-    # shellcheck disable=SC2034
-    if [[ "$publication" == changed* ]]; then MODULE_CHANGED=true; fi
-    if [[ $result -ne 0 || "$publication" != changed* ]]; then
+    while IFS= read -r step; do
+        case "$step" in
+            backup_attempt|target_attempt|postcheck_failed) ;;
+            directory_created|backup_published|target_published)
+                # shellcheck disable=SC2034
+                MODULE_CHANGED=true
+                if [[ "$step" == target_published ]]; then target_published=true; fi ;;
+            *) continue ;;
+        esac
+        publication_steps="${publication_steps:+$publication_steps }$step"
+    done <<< "$publication"
+    if [[ $result -ne 0 || "$target_published" != true ]]; then
         vscode_settings_failure_reason "$publication"
         vscode_settings_failure "VS Code Settings publication failed. Review settings, backup and retained recovery files."
         return 2
     fi
 
     if ! inspect_vscode_settings "$source_file" "$target_file"; then
+        publication_steps+=" postcheck_failed"
         VSCODE_SETTINGS_REASON=vscode_settings_verification_uncertain
         vscode_settings_failure "Failed to verify VS Code Settings"
         return 2
     fi
 
+    if declare -F verification_application_operation_hook >/dev/null; then
+        verification_application_operation_hook vscode-settings settings.json replace_with_backup success '' '' "$publication_steps"
+    fi
     success "VS Code Settings applied successfully"
     return 0
 

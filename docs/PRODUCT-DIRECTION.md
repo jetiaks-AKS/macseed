@@ -274,8 +274,10 @@ Follow [Roadmap's current execution order](../ROADMAP.md#current-practical-execu
 for the remaining qualification gates. Stage 3C implements receipt-bound recovery
 through fresh Preview and explicit Rebuild. [CI #202](qualification/README.md#stage-3c2-recovery-lifecycle)
 closed hosted qualification for Stage 3C. Functional scope is frozen until
-Alpha / Early Access. Corrective work, Recovery follow-ups, the mandatory
-cross-domain Logging & Diagnostics Audit and the real-Mac and security gates remain open.
+Alpha / Early Access. The cross-domain Logging & Diagnostics Audit is accepted.
+Its [corrective work](qualification/README.md#logging-and-diagnostics-corrective-b)
+has focused local evidence. Hosted and manual acceptance, Recovery follow-ups
+and the real-Mac and security gates remain open.
 
 ### Checkpoint 7 — Stage 17, Early Access and Macseed 1.0
 

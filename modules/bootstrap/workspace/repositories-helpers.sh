@@ -240,6 +240,7 @@ repository_preview() {
             return 0
             ;;
         2)
+            preview_record git-repositories "$repository" none blocked observation_failed
             error "Failed to inspect repository destination"
             return 2
             ;;
@@ -248,6 +249,7 @@ repository_preview() {
     repository_is_git "$path"
     inspection_result=$?
     if [[ $inspection_result -eq 2 ]]; then
+        preview_record git-repositories "$repository" none blocked observation_failed
         error "Failed to inspect Git worktree"
         return 2
     fi
@@ -258,6 +260,7 @@ repository_preview() {
     fi
 
     if ! current_remote=$(repository_origin "$path") || [[ -z "$current_remote" ]]; then
+        preview_record git-repositories "$repository" none blocked observation_failed
         error "Failed to observe repository origin"
         return 2
     fi
@@ -269,6 +272,7 @@ repository_preview() {
     fi
 
     if ! current_branch=$(repository_branch "$path"); then
+        preview_record git-repositories "$repository" none blocked observation_failed
         error "Failed to observe repository branch"
         return 2
     fi
@@ -281,6 +285,7 @@ repository_preview() {
     repository_is_clean "$path"
     inspection_result=$?
     if [[ $inspection_result -eq 2 ]]; then
+        preview_record git-repositories "$repository" none blocked observation_failed
         error "Failed to inspect repository changes"
         return 2
     fi
@@ -319,6 +324,8 @@ repository_verify() {
     repository_exists "$path"
     inspection_result=$?
     if [[ $inspection_result -eq 2 ]]; then
+        declare -F verification_application_operation_hook >/dev/null &&
+            verification_application_operation_hook git-repositories "$repository_subject" inspect failure observation_failed
         error "Failed to inspect repository destination"
         return 2
     fi
@@ -355,6 +362,8 @@ repository_verify() {
     repository_is_git "$path"
     inspection_result=$?
     if [[ $inspection_result -eq 2 ]]; then
+        declare -F verification_application_operation_hook >/dev/null &&
+            verification_application_operation_hook git-repositories "$repository_subject" inspect failure observation_failed
         error "Failed to inspect Git worktree"
         return 2
     fi
@@ -373,6 +382,8 @@ repository_verify() {
     local current_remote
 
     if ! current_remote=$(repository_origin "$path") || [[ -z "$current_remote" ]]; then
+        declare -F verification_application_operation_hook >/dev/null &&
+            verification_application_operation_hook git-repositories "$repository_subject" inspect failure observation_failed
         error "Failed to observe repository origin"
         return 2
     fi
@@ -396,6 +407,8 @@ repository_verify() {
     local current_branch
 
     if ! current_branch=$(repository_branch "$path"); then
+        declare -F verification_application_operation_hook >/dev/null &&
+            verification_application_operation_hook git-repositories "$repository_subject" inspect failure observation_failed
         error "Failed to observe repository branch"
         return 2
     fi
@@ -407,6 +420,8 @@ if [[ "$current_branch" != "$expected_branch" ]]; then
     repository_is_clean "$path"
     inspection_result=$?
     if [[ $inspection_result -eq 2 ]]; then
+        declare -F verification_application_operation_hook >/dev/null &&
+            verification_application_operation_hook git-repositories "$repository_subject" inspect failure observation_failed
         error "Failed to inspect repository changes"
         return 2
     fi
@@ -424,7 +439,7 @@ if [[ "$current_branch" != "$expected_branch" ]]; then
     repository_checkout "$path" "$expected_branch"
     checkout_result=$?
     if [[ $checkout_result -ne 0 ]]; then
-        declare -F verification_operation_hook >/dev/null && verification_operation_hook git-repositories "$repository_subject" checkout failure
+        declare -F verification_operation_hook >/dev/null && verification_operation_hook git-repositories "$repository_subject" checkout failure execution_failed
         error "Failed to restore branch"
         if [[ $checkout_result -eq 1 && -n "$checkout_before" ]]; then
             checkout_after="$(repository_checkout_failure_snapshot "$path" "$expected_branch" "$expected_remote")" || checkout_after=""
@@ -444,6 +459,7 @@ if [[ "$current_branch" != "$expected_branch" ]]; then
     declare -F verification_operation_hook >/dev/null && verification_operation_hook git-repositories "$repository_subject" checkout success
 
     if ! current_branch=$(repository_branch "$path"); then
+        declare -F verification_application_post_hook >/dev/null && verification_application_post_hook 2
         error "Failed to observe repository branch"
         return 2
     fi

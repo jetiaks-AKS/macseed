@@ -37,9 +37,22 @@ private actor DelayedLogPage {
         let first = try await store.page(session.id)
         let unchanged = try await store.page(session.id, after: first.cursor)
         check(unchanged.bytesRead == 0 && unchanged.records.isEmpty && unchanged.cursor.offset == first.cursor.offset)
+        // Simulate an interrupted append while the exclusive writer is live.
+        // Restore this fixture's exact prefix before resuming the writer.
+        let append = try FileHandle(forWritingTo: store.directory.appendingPathComponent(session.id.uuidString + ".jsonl"))
+        let offset = try append.seekToEnd()
+        try append.write(contentsOf: Data("{\"partial\"".utf8))
+        let pausedPage = try await store.page(session.id, after: first.cursor)
+        check(pausedPage.active && pausedPage.atEnd && !pausedPage.damaged && pausedPage.records.isEmpty)
+        check(pausedPage.cursor.offset == first.cursor.offset && pausedPage.bytesRead > 0)
+        await model.poll(); await model.waitForReport()
+        check(!model.hasMore && !model.report.damaged && !model.report.unavailable)
+        try append.truncate(atOffset: offset); try append.close()
         session.receive(try event(2, "diagnostic_record", id: request.operationID,
             data: ["code": .string("observation_failed"), "severity": .string("warning"), "item_id": .string("private-user-folder")]))
         await model.load()
+        await model.waitForReport()
+        check(model.report.issues.contains { $0.code == "observation_failed" })
         check(model.rows.filter { $0.record.sequence == 2 }.count == 1)
         let incremental = try await store.page(session.id, after: first.cursor)
         check(incremental.records.count == 1 && incremental.records[0].sequence == 2 && incremental.bytesRead <= 64 * 1024)
@@ -84,7 +97,8 @@ private actor DelayedLogPage {
         check(reopened.history.map(\.id) == [active.id])
         check(FileManager.default.fileExists(atPath: foreign.path))
         check(try await resumedStore.page(active.id).active)
-        let stop = try event(2, "completed", id: activeRequest.operationID)
+        active.receive(try event(2, "result", id: activeRequest.operationID))
+        let stop = try event(3, "completed", id: activeRequest.operationID)
         active.receive(stop); _ = await active.finish(outcome(stop), error: nil)
         print("PASS: history after a new Runtime, confirmed-store clearing, active lock protection and preservation of foreign files")
 
@@ -92,8 +106,12 @@ private actor DelayedLogPage {
         let capped = OperationLogStore(directory: root.appendingPathComponent("capped"), limits: limits)
         let cappedRequest = CoreRequest(.restorePrepare(path: "/private/input", disabledGroups: [], includeSecure: false))
         let cappedSession = capped.begin(cappedRequest, coreVersion: nil)
-        for sequence in 1...100 { cappedSession.receive(try event(sequence, "execution_event", id: cappedRequest.operationID, data: ["state": .string("started")])) }
-        _ = await cappedSession.finish(outcome(try event(101, "completed", id: cappedRequest.operationID)), error: nil)
+        cappedSession.receive(try event(1, "started", id: cappedRequest.operationID))
+        for sequence in 2...101 { cappedSession.receive(try event(sequence, "execution_event", id: cappedRequest.operationID, data: ["state": .string("started")])) }
+        cappedSession.receive(try event(103, "result", id: cappedRequest.operationID))
+        let completed = try event(106, "completed", id: cappedRequest.operationID)
+        cappedSession.receive(completed)
+        _ = await cappedSession.finish(outcome(completed), error: nil)
         let truncated = OperationLogViewerModel(store: capped, target: cappedSession.id)
         await truncated.refreshHistory(); await truncated.load(); await truncated.waitForReport()
         check(truncated.truncated && truncated.incomplete && truncated.report.truncated)
@@ -239,6 +257,8 @@ private actor DelayedLogPage {
         application.run()
     }
     static func diagnosticReportIntegrationChecks() {
+        causalIdentityChecks()
+        supportChecks()
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
         let viewer = try! String(contentsOf: sources.appendingPathComponent("OperationLogView.swift"))
         let action = viewer.components(separatedBy: "Button(\"Diagnostic Report\")")[1].components(separatedBy: "Spacer()")[0]
@@ -250,6 +270,100 @@ private actor DelayedLogPage {
         check(!report.contains("CoreRuntime.shared") && !report.contains("operationLogStore.history"))
         print("PASS: selected operation captured for Diagnostic Report, shared store, immutable UTF-8 preview and no reader/runtime substitution")
     }
+    static func causalIdentityChecks() {
+        let id = UUID().uuidString
+        let base: [String: CoreJSON] = ["domain": .string("shell-zsh"), "item_id": .string("PRIVATE_FUNCTION"),
+            "outcome": .string("failure"), "action": .string("restore"), "reason": .string("shell_staging_metadata_copy_mismatch")]
+        let first = base.merging(["record_id": .string("o:0")]) { _, new in new }
+        let second = first.merging(["record_id": .string("o:5"), "item_id": .string("PRIVATE_SECOND")]) { _, new in new }
+        let other = first.merging(["item_id": .string("PRIVATE_THIRD")]) { _, new in new }
+        check(restoreDiagnosticOwners([first, first, second])["o:0"] == first)
+        check(restoreDiagnosticOwners([first, other, first])["o:0"] == nil)
+        var sanitizer = OperationLogSanitizer(), report = OperationLogReport()
+        let terminal = try! event(4, "failed", id: id, data: ["code": .string("bootstrap_failed"),
+            "operation_failures": .array([.object(first), .object(second)]),
+            "verification": .object(["details": .object(["operation_records": .array([.object(first), .object(second)])])])])
+        report.receive(sanitizer.event(try! event(1, "operation_record", id: id, data: first), at: Date()))
+        report.receive(sanitizer.event(terminal, at: Date()))
+        let issues = OperationLogPresentation.importantIssues(report)
+        check(issues.filter { $0.contains("shell_staging_metadata_copy_mismatch") }.count == 2)
+        check(!issues.joined().contains("PRIVATE_") && !issues.joined().contains("anon-"))
+        var secure: [String: CoreJSON] = ["record_id": .string("v:secure:0"), "domain": .string("secure-ssh-identities"),
+            "item_id": .string("encrypted_identity_set"), "predicate": .string("identity_set_matches_package"),
+            "conformity": .string("verified"), "support": .string("supported")]
+        let ordinary = secure.merging(["record_id": .string("v:0"), "domain": .string("ssh-identities"),
+            "item_id": .string("PRIVATE_KEY"), "predicate": .string("identity_pair_matches_package")]) { _, new in new }
+        func summary() -> RestoreVerificationSummary {
+            RestoreVerificationSummary(payload: ["verification": .object(["status": .string("complete"),
+                "selected_count": .integer(1), "verified_count": .integer(1), "mismatch_count": .integer(0),
+                "unverified_count": .integer(0), "unresolved_count": .integer(0), "warning_count": .integer(0),
+                "error_count": .integer(0), "verdict": .string("selected_requirements_verified"),
+                "details": .object(["status": .string("complete"),
+                    "verification_records": .array([.object(secure), .object(ordinary)])])])])
+        }
+        check(summary().selectionVerified && summary().selected == 1)
+        secure["record_id"] = .string("v:0")
+        check(!summary().selectionVerified)
+        print("PASS: distinct same-domain failures, replay deduplication and one counted key alongside a uniquely owned package")
+    }
+    static func supportChecks() {
+        let id = UUID().uuidString
+        var sanitizer = OperationLogSanitizer()
+        func row(_ n: Int, _ type: String, _ codes: [String: CoreJSON]) -> OperationLogRecord {
+            sanitizer.event(try! event(n, type, id: id, data: codes), at: Date())
+        }
+        func issues(_ events: [OperationLogRecord]) -> [String] {
+            var report = OperationLogReport()
+            events.forEach { report.receive($0) }
+            return OperationLogPresentation.importantIssues(report)
+        }
+        for code in ["secure_cancelled", "cancelled"] {
+            let cancelled = row(2, "failed", ["code": .string(code)])
+            check(issues([cancelled]).isEmpty && OperationLogPresentation.tone(cancelled) == .neutral)
+            check(OperationLogPresentation.title(cancelled) == "Core Reported Cancellation")
+        }
+        let info = row(3, "diagnostic_record", ["severity": .string("info"), "code": .string("shell_activation_unknown"),
+                                                   "phase": .string("scope")])
+        let normal = row(5, "operation_record", ["outcome": .string("success"), "effect_scope": .string("target"),
+            "effect_status": .string("committed"), "domain": .string("vscode-settings")])
+        check(issues([info, normal]).isEmpty && OperationLogPresentation.tone(info) == .neutral)
+        let unknown = row(6, "verification_record", ["domain": .string("shell-zsh"), "conformity": .string("unverified"),
+            "predicate": .string("variable_declaration"), "item_id": .string("PRIVATE_SCRIPT")])
+        check(OperationLogPresentation.tone(unknown) == .warning)
+        let blocked = row(7, "result", [
+            "plan": .array([.object(["domain": .string("vscode-settings"), "item_id": .string("PRIVATE_PATH"),
+                "action": .string("replace_with_backup"), "disposition": .string("blocked"),
+                "reason": .string("vscode_settings_recovery_pending")])]),
+            "comparison_records": .array([.object(["domain": .string("git-configuration"), "comparison_kind": .string("differing")])])])
+        let material = issues([unknown, blocked]).joined()
+        for code in ["unverified", "variable_declaration", "vscode_settings_recovery_pending", "differing", "git-configuration"] {
+            check(material.contains(code))
+        }
+        check(material.contains("Preserve") && !material.contains("PRIVATE_") && !material.contains("anon-"))
+        let interrupted = row(8, "failed", ["code": .string("privileged_lifecycle_unknown"),
+            "unknown_consequences": .bool(true), "recovery_reason": .string("operation_active")])
+        let partial = issues([normal, interrupted]).joined()
+        check(partial.contains("target=committed") && partial.contains("operation_active") &&
+              partial.contains("unknown_consequences") && partial.contains("Preserve"))
+
+        var saturated = OperationLogReport()
+        for n in 1...80 {
+            saturated.receive(row(n, "operation_record", ["domain": .string("shell-zsh"),
+                "outcome": .string("failure"), "reason": .string("shell_preflight_target_changed"),
+                "record_id": .string("o:\(n)")]))
+        }
+        let late = row(100, "operation_record", ["domain": .string("vscode-settings"), "outcome": .string("failure"),
+            "reason": .string("vscode_settings_staging_metadata_copy_failed"), "failure_class": .string("publication"),
+            "backup_published": .bool(true), "effect_scope": .string("target"), "effect_status": .string("not_committed")])
+        saturated.receive(late)
+        let saved = OperationLogPresentation.importantIssues(saturated)
+        check(saturated.issues.count == 64 && saturated.overflow == 17)
+        check(saved.filter { $0.contains("shell_preflight_target_changed") }.count == 63)
+        check(saved.contains { $0.contains("vscode_settings_staging_metadata_copy_failed") })
+        check(saved.contains { $0.contains("backup_published") && $0.contains("target=not_committed") })
+        print("PASS: cancellation, informational limits, primary domains under pressure, independent failures and scoped recovery guidance")
+    }
+
     @MainActor static func runChecks() async throws {
         if CommandLine.arguments.contains("--diagnostic-report-only") {
             diagnosticReportIntegrationChecks(); presentationUXChecks(); closeUXChecks()
@@ -370,7 +484,7 @@ private actor DelayedLogPage {
         check(!model.rows.contains { $0.record.sequence == 1601 })
         check(model.report.keys.contains { $0.eventType == "failed" })
         check(model.report.keys.contains { $0.kind == .finish })
-        check(model.report.issues.keys.contains { $0.contains("observation_failed") })
+        check(model.report.issues.contains { $0.code == "observation_failed" })
         check(OperationLogPresentation.summary(model.report.summaries).contains { $0.contains("Verified: 127") && $0.contains("Mismatches: 1") })
         check(model.report.verificationIssues.values.contains("Verification: 1 item did not match"))
         var seen: [Int] = []
@@ -384,7 +498,7 @@ private actor DelayedLogPage {
         check(seen == Array(1...1601))
         model.select(session.id, fromBeginning: true)
         check(!model.report.loading && model.report.keys.contains { $0.eventType == "failed" })
-        check(model.report.issues.keys.contains { $0.contains("observation_failed") })
+        check(model.report.issues.contains { $0.code == "observation_failed" })
         await model.load()
         check(model.rows.first?.record.kind == .header && model.rows.contains { $0.record.sequence == 1 })
         model.close()
@@ -414,7 +528,7 @@ private actor DelayedLogPage {
         check(all.contains { $0.rows.count == 1 && $0.rows[0].record.sequence == 5 })
         var report = OperationLogReport()
         rows.forEach { report.receive($0.record) }
-        check(report.issues.values.reduce(0, +) >= 3)
+        check(report.issues.count >= 3)
         var result = row(9, "result").record
         result.evidence = [OperationLogFacts(codes: ["section": "verification"], counts: ["verified_count": 4, "unsupported_count": 1])]
         var failed = row(10, "failed", ["code": "bootstrap_failed"]).record
@@ -422,9 +536,10 @@ private actor DelayedLogPage {
         let failedSummary = OperationLogPresentation.summary([failed])
         check(failedSummary.contains("Reason: bootstrap_failed"))
         check(failedSummary.contains { $0.contains("Verified: 127") && $0.contains("Mismatches: 1") })
-        let summary = OperationLogPresentation.summary(rows.map(\.record) + [result])
-        check(summary.contains("Reason: bootstrap_failed"))
+        let summary = OperationLogPresentation.summary(rows.dropLast().map(\.record) + [result])
         check(summary.contains { $0.contains("Verified: 4") && $0.contains("Unsupported: 1") })
+        let conflicting = OperationLogPresentation.summary(rows.map(\.record) + [result])
+        check(conflicting.contains("Reason: bootstrap_failed") && !conflicting.contains { $0.contains("Verified: 4") })
         check(!summary.joined().contains("Changed") && !summary.joined().contains("Tailscale"))
         check(OperationLogPresentation.summary([]).isEmpty)
         let details = (0..<123).map { "safe detail \($0)" }
@@ -443,8 +558,10 @@ private actor DelayedLogPage {
         let safeRecords = [sanitizer.event(owner, at: Date()), sanitizer.event(diagnostic, at: Date())]
         var shellReport = OperationLogReport()
         safeRecords.forEach { shellReport.receive($0) }
-        check(shellReport.issues.keys.contains { $0.contains("shell-zsh") && $0.contains("shell_staging_metadata_copy_mismatch") })
-        check(shellReport.issues.keys.contains { $0.contains("shell-zsh") && $0.contains("operation_failed") })
+        check(shellReport.issues.contains { $0.domain == "shell-zsh" && $0.code == "shell_staging_metadata_copy_mismatch" })
+        check(shellReport.issues.contains { $0.domain == "shell-zsh" && $0.code == "operation_failed" })
+        let primary = OperationLogPresentation.importantIssues(shellReport)
+        check(primary.contains { $0.contains("shell_staging_metadata_copy_mismatch") } && !primary.contains { $0.contains("operation_failed") })
         let shellRows = safeRecords.enumerated().map { OperationLogRow(id: .init(operation: id, revision: revision, ordinal: $0.offset + 11), record: $0.element) }
         check(OperationLogPresentation.timeline(shellRows, mode: .all).flatMap(\.rows).map(\.id) == shellRows.map(\.id))
         check(OperationLogPresentation.timeline(shellRows, mode: .important).isEmpty) // Findings stay in the existing issues summary.
@@ -462,10 +579,19 @@ private actor DelayedLogPage {
         finish.eventType = "failed"; finish.exitCode = 2; finish.terminalValid = true; finish.incomplete = false
         finish.runtimeError = "bootstrap_failed"; finish.verificationStatus = "complete"; finish.detailStatus = "complete"
         var report = OperationLogReport(); report.receive(failed); report.receive(finish)
-        report.issues["Execution · homebrew-casks · error, failure · cask_execution_requirements_unsupported"] = 2
-        report.issues["Execution · homebrew-casks · warning · cask_execution_requirements_unsupported"] = 1
-        report.issues["Verification · homebrew-casks · unsupported · cask_execution_requirements_unsupported"] = 1
-        report.issues["Diagnostic · workspace · warning · observation_failed"] = 1
+        let owner = ["record_id": "anon-" + String(repeating: "1", count: 24)]
+        let reason = "cask_execution_requirements_unsupported"
+        var item = OperationLogRecord(.event)
+        item.eventType = "operation_record"; item.sequence = 2
+        item.facts = .init(codes: ["domain": "homebrew-casks", "severity": "error", "outcome": "failure", "reason": reason], references: owner)
+        report.receive(item); report.receive(item)
+        item.facts?.codes["severity"] = "warning"; report.receive(item)
+        item.eventType = "verification_record"; item.sequence = 3
+        item.facts = .init(codes: ["domain": "homebrew-casks", "support": "unsupported", "reason": reason])
+        report.receive(item)
+        item.eventType = "diagnostic_record"; item.sequence = 4
+        item.facts = .init(codes: ["domain": "workspace", "severity": "warning", "code": "observation_failed"])
+        report.receive(item)
         let original = report.issues
         let issues = OperationLogPresentation.importantIssues(report)
         check(issues.contains("Verification: 1 item did not match"))
@@ -503,6 +629,7 @@ private actor DelayedLogPage {
     }
 
     @MainActor static func summaryPolishChecks() {
+        evidenceSummaryChecks()
         var failure = OperationLogRecord(.event)
         failure.sequence = 1; failure.eventType = "failed"
         failure.facts = OperationLogFacts(codes: ["code": "bootstrap_failed"], counts: ["error_count": 1, "warning_count": 0])
@@ -515,7 +642,7 @@ private actor DelayedLogPage {
         check(rows.map(\.id) == ["process", "verification", "execution", "counters", "reason"])
         check(rows[0].value == "Failed" && rows[1].value == "Complete")
         check(rows[2].value == "Errors: 1 · Warnings: 0") // Never substitutes Verification Errors: 9.
-        check(rows[3].value == "Verified: 127 · Unverified: 0 · Mismatches: 1 · Unresolved: 0 · Warnings: 1 · Selected: 128")
+        check(rows[3].value == "Verified: 127 · Unverified: 0 · Mismatches: 1 · Unresolved: 0 · Warnings: 1 · Errors: 9 · Selected: 128")
         check(rows[4].value == "bootstrap_failed")
         finish.eventType = "completed"; finish.exitCode = 0; finish.runtimeError = nil; finish.incomplete = true
         let success = OperationLogSummaryPresentation.rows(finish: finish, active: false, records: [])
@@ -544,6 +671,61 @@ private actor DelayedLogPage {
         check(summary.contains("maxWidth: 560") && !summary.contains("maxWidth: .infinity"))
         check(!summary.contains("WorkspaceCardSurface") && !summary.contains("Color.orange") && !summary.contains("padding(12)"))
         print("PASS: compact aligned Summary; Failed Restore with Complete Verification; source-separated known counters, success, Not Run, Unknown/Running, confirmed Cancelled and empty-counter Inspect/Preview")
+    }
+
+    static func evidenceSummaryChecks() {
+        var finish = OperationLogRecord(.finish)
+        finish.terminalValid = true; finish.incomplete = false; finish.eventType = "completed"; finish.exitCode = 0
+        let states: [(String?, String)] = [(nil, "Unknown"), ("not_applicable", "Not applicable"), ("not_run", "Not Run"),
+            ("invalid", "Invalid"), ("unavailable", "Unavailable"), ("incomplete", "Incomplete"), ("complete", "Complete")]
+        for (status, expected) in states {
+            finish.verificationStatus = status; finish.detailStatus = status
+            let rows = OperationLogSummaryPresentation.rows(finish: finish, active: false, records: [finish])
+            check(rows.first { $0.id == "verification" }?.value == expected)
+        }
+        finish.detailStatus = "truncated"
+        check(OperationLogPresentation.verificationValue(finish) == "Complete · Details truncated")
+        var header = OperationLogRecord(.header)
+        header.storageID = UUID(); header.operation = .capturePrepare
+        var result = OperationLogRecord(.event)
+        result.eventType = "result"; result.sequence = 9
+        result.evidence = [.init(codes: ["section": "summary"], counts: ["selected_items": 223, "selected_domains": 4])]
+        let capture = OperationLogPresentation.counterGroups([header, result])
+        check(capture.map(\.id) == ["selection"] && capture[0].counters.map(\.value).sorted() == [4, 223])
+        let rows = OperationLogSummaryPresentation.rows(finish: nil, active: true, records: [header, result])
+        check(rows.map(\.id) == ["process", "verification", "selection"])
+        header.operation = .restorePrepare
+        result.facts = .init(counts: ["warning_count": 1])
+        result.evidence = [.init(codes: ["section": "plan"], counts: ["planned_count": 4, "manual_count": 1, "auxiliary_count": 2])]
+        let preview = OperationLogPresentation.counterGroups([header, result])
+        check(preview.map(\.id) == ["plan", "manual", "auxiliary"])
+        var stopped = OperationLogRecord(.event)
+        stopped.sequence = 11; stopped.eventType = "failed"; stopped.facts = .init(codes: ["code": "cancelled"])
+        let refresh = OperationLogPresentation.totals([header, result, stopped])
+        check(!refresh.conflict && refresh.counts.isEmpty)
+        stopped.facts = .init(codes: ["code": "bootstrap_failed"])
+        check(OperationLogPresentation.totals([header, result, stopped]).conflict)
+        header.operation = .restoreExecute
+        result.evidence = [.init(codes: ["section": "operation_records"], counts: ["executed_count": 3, "manual_count": 1]),
+                           .init(codes: ["section": "verification"], counts: ["selected_count": 11, "verified_count": 9])]
+        let execute = OperationLogPresentation.counterGroups([header, result])
+        check(execute.map(\.id) == ["execution", "verification", "manual"])
+        check(execute[0].counters.map(\.value).sorted() == [1, 3] && execute[1].counters.map(\.value).sorted() == [9, 11])
+        var repeated = result; repeated.sequence = 11
+        check(OperationLogPresentation.counterGroups([header, result, repeated]).isEmpty)
+        header.operation = .environmentCompare
+        result.facts = nil
+        result.evidence = [.init(codes: ["section": "comparison"], counts: ["matching": 77]),
+                           .init(codes: ["section": "verification"], counts: ["selected_count": 11])]
+        var failure = OperationLogRecord(.event)
+        failure.sequence = 21; failure.eventType = "failed"; failure.facts = .init(codes: ["code": "reference_changed"])
+        let partial = OperationLogPresentation.counterGroups([header, result, failure])
+        check(partial.map(\.id) == ["comparison", "verification"])
+        check(partial[0].counters.map(\.value) == [77] && partial[1].counters.map(\.value) == [11])
+        failure.evidence = [.init(codes: ["section": "comparison"], counts: ["missing": 2])]
+        let replacement = OperationLogPresentation.counterGroups([header, result, failure])
+        check(replacement.map(\.id) == ["comparison"] && replacement[0].counters.map(\.value) == [2])
+        print("PASS: unknown versus explicit verification states, scoped totals, result conflicts and independent Check units")
     }
 
     @MainActor static func largeDetailsChecks() async throws {
@@ -640,7 +822,8 @@ private actor DelayedLogPage {
                     data: ["code": .string("observation_failed"), "severity": .string(count == 1 ? "error" : "warning")]))
                 if index % 50 == 0 { _ = try await store.page(session.id) }
             }
-            let terminal = try event(count + 2, count == 1 ? "failed" : "completed", id: request.operationID,
+            if count != 1 { session.receive(try event(count + 2, "result", id: request.operationID)) }
+            let terminal = try event(count + 3, count == 1 ? "failed" : "completed", id: request.operationID,
                                      data: count == 1 ? ["code": .string("observation_failed")] : [:])
             session.receive(terminal)
             _ = await session.finish(CoreProcessOutcome(terminal: terminal, exitCode: count == 1 ? 2 : 0,

@@ -1,5 +1,20 @@
 import Foundation
 
+// Live records can be repeated in the terminal details. An exact replay is
+// harmless, but two distinct owners must never explain one another's failure.
+func restoreDiagnosticOwners(_ rows: [[String: CoreJSON]]) -> [String: [String: CoreJSON]] {
+    var byID: [String: [String: CoreJSON]] = [:]
+    var ambiguous = Set<String>()
+    for row in rows {
+        guard let id = row["record_id"]?.string, !id.isEmpty, id != "run", !ambiguous.contains(id) else { continue }
+        if let prior = byID[id], prior != row {
+            byID[id] = nil
+            ambiguous.insert(id)
+        } else if byID.count + ambiguous.count < 8192 { byID[id] = row }
+    }
+    return byID
+}
+
 // One logical package requirement, projected from Core's validated importer receipt.
 // Neither an exit code nor a phase-completed event proves imported-state conformity.
 struct CoreSecureRestoreEvidence {

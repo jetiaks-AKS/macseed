@@ -372,7 +372,11 @@ bootstrap_zsh() {
         alias_result="$(zsh_selected_state apply "$ZSH_SNAPSHOT_FILE")"
         alias_status=$?
         alias_diagnostic="${alias_result##*$'\n'}"
-        if [[ "$alias_diagnostic" =~ ^diagnostic$'\t'(shell_[a-z_]+)$ ]]; then
+        if [[ $alias_status -eq 0 && "$alias_result" == $'matching\ntransition\tshell_completion_transition_verified' ]]; then
+            alias_result=matching
+            declare -F verification_application_operation_hook >/dev/null &&
+                verification_application_operation_hook shell-zsh scope restore noop shell_completion_transition_verified
+        elif [[ "$alias_diagnostic" =~ ^diagnostic$'\t'(shell_[a-z_]+)$ ]]; then
             alias_diagnostic="${BASH_REMATCH[1]}"
             detail "$state_label restoration: $alias_diagnostic"
             declare -F verification_application_operation_hook >/dev/null &&

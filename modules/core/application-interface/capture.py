@@ -32,6 +32,11 @@ CAPTURE_EVIDENCE = 'capture-binding.json'
 class CaptureError(Exception):
     def __init__(self, code, **facts):
         self.code = code
+        if code == 'stale_prepared_capture':
+            delta = facts.get('discrepancy')
+            facts.update(failure_class='freshness', freshness_check='capture',
+                         delta_class=delta if delta in ('observation_failed', 'unclassified') else 'changed',
+                         evidence_status='unavailable' if delta in ('observation_failed', 'unclassified') else 'available')
         self.facts = facts
         super().__init__(code)
 
@@ -99,12 +104,19 @@ def binding_mismatch(binding, expected):
     return CaptureError('stale_prepared_capture', **facts)
 
 
-def run(root, command, environment, output=None, progress=None):
+def run(root, command, environment, output=None, progress=None, failure=None, phase=None):
     from observation import read, ObservationError, PHASE_SECONDS
     try:
         result = read(command, PHASE_SECONDS, cwd=root, env=environment, progress=progress)
-    except ObservationError:
+    except ObservationError as exc:
+        if failure:
+            raise CaptureError(failure, phase=phase, failure_class='observation_unavailable',
+                               reason=exc.reason, quiescent=exc.quiescent) from None
         return 2
+    if failure and result.returncode not in (0, 1):
+        field = 'native_signal' if result.returncode < 0 else 'native_exit_code'
+        raise CaptureError(failure, phase=phase, failure_class='execution',
+                           **{field: abs(result.returncode)})
     if output is not None:
         output.write(result.stdout)
     return result.returncode
@@ -230,9 +242,10 @@ def scan(root, stage, event):
             if row['domain'] != 'shell-zsh':
                 event('capture_category', {key: row[key] for key in ('domain', 'status', 'reason')})
         emitted = len(lines)
-    status = run(root, ['./bootstrap.sh', '--discover'], environment, progress=progress)
+    status = run(root, ['./bootstrap.sh', '--discover'], environment, progress=progress,
+                 failure='capture_discovery_failed', phase='discovery')
     if status not in (0, 1) or not inventory.is_file() or inventory.stat().st_size > MAX_INVENTORY:
-        raise CaptureError('capture_discovery_failed')
+        raise CaptureError('capture_discovery_failed', phase='discovery', failure_class='observation_unavailable')
     rows = [json.loads(line) for line in inventory.read_text().splitlines()]
     expected = set(bundle.SELECTABLE_ITEMS) | set(bundle.CATEGORIES)
     if len(rows) != len(expected) or {row['domain'] for row in rows} != expected:
@@ -470,8 +483,11 @@ def capture(root, operation, parameters, channel, event):
         return 0
     target = destination(parameters['destination'], parameters.get('replacement_sha256')) if operation == 'capture_execute' else None
     published = False
+    publication_started = False
+    staged_result = None
     try:
-        with PrivateTemporaryDirectory(prefix='macseed-capture-', dir='/private/tmp') as temporary:
+        def capture_staged(temporary):
+            nonlocal publication_started, published
             stage = Path(temporary)
             os.chmod(stage, 0o700)
             paths = operation_paths(parameters['_operation_id']) if parameters.get('external_identities') else []
@@ -479,9 +495,7 @@ def capture(root, operation, parameters, channel, event):
                 if len(paths) != 1:
                     raise CaptureError('external_identity_invalid_request')
                 entry = external_inventory(root, stage, paths)[0]
-                event('result', {'identity': {k: v for k, v in entry.items() if not k.startswith('_')}})
-                event('completed')
-                return 0
+                return {'identity': {k: v for k, v in entry.items() if not k.startswith('_')}}
             rows, secure, environment = scan(root, stage, event)
             environment_requested = parameters.get('shell_environment', False)
             observed_functions = functions.Observation(root, environment=environment_requested, settings=parameters.get('shell_settings', False), completion=parameters.get('shell_completion', False), brew_environment=parameters.get('homebrew_environment', False), starship=parameters.get('starship', False), integrations=parameters.get('shell_integrations', False))
@@ -567,9 +581,7 @@ def capture(root, operation, parameters, channel, event):
                                         parts=binding_evidence(private['binding'], expected)))
                     except (SecureError, OSError, ValueError):
                         pass  # Optional diagnostics can neither authorize nor block a save.
-                event('result', result)
-                event('completed')
-                return 0
+                return result
             event('phase_started', {'phase': 'validation'})
             if parameters['expected_prepared_capture_id'] != result['prepared_capture_id']:
                 raise binding_mismatch(private['binding'], parameters['expected_prepared_capture_id'])
@@ -617,8 +629,8 @@ def capture(root, operation, parameters, channel, event):
             # The selected Blueprint/input validators and portability checks remain production-owned.
             preview = stage / '.capture-preview.conf'
             bundle.write_file(preview, bundle.capture_preview(stage, os.environ['HOME']))
-            if run(root, ['./bootstrap.sh', '--dry-run'], dict(environment, BLUEPRINT_FILE=str(preview))) not in (0, 1):
-                raise CaptureError('capture_validation_failed')
+            run(root, ['./bootstrap.sh', '--dry-run'], dict(environment, BLUEPRINT_FILE=str(preview)),
+                failure='capture_validation_failed', phase='validation')
             event('phase_completed', {'phase': 'validation'})
             if identities:
                 selected = stage / 'secure-selection.json'
@@ -653,21 +665,27 @@ def capture(root, operation, parameters, channel, event):
             try:
                 # Execute has freshly recomputed and checked the effective scope.
                 # Packing must not make another optional network-dependent decision.
+                publication_started = True
                 bundle.pack(stage, target, os.environ['HOME'], replacement_sha256=parameters.get('replacement_sha256'),
                             apply_precedence=False)
                 published = True
-                result = {'publication_occurred': True, 'destination': str(target),
+                result = {'publication_occurred': True, 'effect_scope': 'bundle', 'effect_status': 'committed',
+                          'destination': str(target),
                           'bundle': bundle.inspect_bundle(target, os.environ['HOME']),
                           'prepared_capture_id': result['prepared_capture_id']}
             except bundle.PublicationCleanupFailed:
                 published = True
-                raise CaptureError('publication_cleanup_failed') from None
+                raise CaptureError('publication_cleanup_failed', failure_class='cleanup', cleanup_failed=True,
+                                   effect_scope='bundle', effect_status='committed') from None
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             event('phase_completed', {'phase': 'bundle_creation'})
-            event('result', result)
-            event('completed')
-            return 0
+            return result
+
+        # A successful stage can still fail cleanup or deliver pending cancellation.
+        # Publish neither V1 success event until the private directory has closed.
+        with PrivateTemporaryDirectory(prefix='macseed-capture-', dir='/private/tmp') as temporary:
+            staged_result = capture_staged(temporary)
     except CaptureError as exc:
         event('failed', {'code': exc.code, 'publication_occurred': published, **exc.facts})
         return 2
@@ -680,8 +698,24 @@ def capture(root, operation, parameters, channel, event):
         if exc.__class__.__name__ == 'Cancelled' or isinstance(exc, KeyboardInterrupt):
             event('failed', {'code': 'cancelled', 'publication_occurred': published})
             return 130
-        event('failed', {'code': 'capture_failed', 'publication_occurred': published})
+        if staged_result is not None:
+            facts = dict(code='capture_failed', publication_occurred=published,
+                         failure_class='cleanup', cleanup_failed=True)
+            if published:
+                facts.update(code='publication_cleanup_failed', effect_scope='bundle', effect_status='committed')
+            event('failed', facts)
+            return 2
+        facts = {}
+        if publication_started:
+            facts = dict(effect_scope='bundle', effect_status='committed' if published else 'unknown',
+                         failure_class='postcondition' if published else 'publication')
+            if published:
+                facts['postcheck_failed'] = True
+        event('failed', {'code': 'capture_failed', 'publication_occurred': published, **facts})
         return 2
+    event('result', staged_result)
+    event('completed')
+    return 0
 
 
 def workspace_row(destination_path, source, status, reason):

@@ -179,6 +179,9 @@ exit 0
         self.assertFalse(Path(fixture.environment['TEST_CASK_LOG']).exists())
         records = events[-1]['data']['verification']['details']['operation_records']
         self.assertTrue(any(row['outcome'] == 'skipped' and row['reason'] == 'cask_target_conflict' for row in records), records)
+        conflict = next(row for row in records if row['reason'] == 'cask_target_conflict')
+        self.assertEqual((conflict['failure_class'], conflict['phase']), ('target_conflict', 'validation'))
+        self.assertNotIn('effect_status', conflict)
         self.assertEqual(events[-1]['data']['verification']['status'], 'complete')
 
     def test_bundle_provenance_optional_and_version_not_a_gate(self):

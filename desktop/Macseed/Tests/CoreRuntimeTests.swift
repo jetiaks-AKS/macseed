@@ -113,6 +113,222 @@ private final class SecureTestClock: @unchecked Sendable {
         await runtime.waitForCompletion()
         return runtime
     }
+    @MainActor static func completionChecks(_ directory: URL) async throws {
+        let started = encodedEvent(1, "started")
+        let result = encodedEvent(5, "result", data: .object(["read_only": .bool(true)]))
+        let progress = encodedEvent(7, "future_detail", data: .object(["extra": .integer(1)]))
+        let completed = encodedEvent(9, "completed")
+        let failed = encodedEvent(9, "failed", data: .object(["code": .string("reference_invalid"), "read_only": .bool(true)]))
+        let cancelled = encodedEvent(9, "cancelled")
+        func check(_ operation: CoreOperation, _ lines: [String], _ exit: Int32, invalid: Bool = false) throws {
+            var events = CoreEventStream(operationID: "test", operation: operation)
+            var results = 0
+            do {
+                try events.append(Data(stream(lines).utf8)) { if $0.type == "result" { results += 1 } }
+                _ = try events.finish(exitCode: exit, signalled: false)
+                precondition(!invalid, "Invalid stream accepted for \(operation)")
+            } catch {
+                precondition(invalid && error as? CoreRuntimeError == .invalidLifecycle,
+                             "Unexpected lifecycle failure for \(operation)")
+            }
+            precondition(results <= 1)
+        }
+        for operation in CoreOperation.allCases {
+            try check(operation, [started, result, progress, completed], 0)
+            try check(operation, [failed], 2)
+            try check(operation, [started, completed], 0, invalid: true)
+            try check(operation, [started, result, encodedEvent(6, "result"), completed], 0, invalid: true)
+            try check(operation, [started, result, failed], 2, invalid: operation != .environmentCompare)
+            let cancellable = operation == .environmentCompare || operation == .restorePrepare
+            try check(operation, [started, result, progress, cancelled], 130, invalid: !cancellable)
+            try check(operation, [started, result, encodedEvent(9, "failed", data: .object([
+                "code": .string("cancelled")]))], 130, invalid: !cancellable)
+            let guidance = operation.quitGuidance
+            switch operation {
+            case .captureExecute: precondition(guidance.contains("published file"))
+            case .restoreExecute: precondition(guidance.contains("Completed changes"))
+            case .capturePrepare: precondition(guidance.contains("scan will stop"))
+            default: precondition(guidance.contains("read-only") && !guidance.contains("changes"))
+            }
+        }
+        try check(.environmentCompare, [started, result, encodedEvent(8, "failed", data: .object([
+            "code": .string("comparison_failed"), "read_only": .bool(false)]))], 2, invalid: true)
+        try check(.restoreExecute, [started, encodedEvent(2, "result", data: .object([
+            "verification": .object(["status": .string("complete")])])),
+            encodedEvent(4, "completed", data: .object(["verification": .object(["status": .string("not_run")])]))],
+            0, invalid: true)
+        let compared = await run(try fixture(directory, body: script([started, result, failed], exit: 2)),
+                                 command: .environmentCompareBundle(path: "/fixture.mbt"))
+        precondition(compared.error == .coreFailure("reference_invalid") && compared.latestResult == nil)
+        precondition(compared.events.map(\.sequence) == [1, 5, 9])
+
+        let command = CoreCommand.restoreExecute(path: "/fixture.mbt", disabledGroups: [], includeSecure: false,
+                                                 preparedID: String(repeating: "a", count: 64))
+        let publishing = encodedEvent(3, "execution_event", data: .object(["publication_occurred": .bool(true)]))
+        let conflicts = [started, publishing, result, encodedEvent(6, "result", data: .object([
+            "publication_occurred": .bool(false)])), completed]
+        let store = OperationLogStore(directory: directory.appendingPathComponent("conflicting"))
+        let rejected = CoreRuntime(operationLogs: store)
+        rejected.start(CoreRequest(command, operationID: "test"), location: try fixture(directory, body: script(conflicts)))
+        await rejected.waitForCompletion()
+        precondition(rejected.error == .invalidLifecycle && rejected.latestResult == nil && rejected.state == .failed)
+        precondition(rejected.publicationOccurred == true, "Publication lost on conflict")
+        precondition(rejected.operationLogStatus == .incomplete, "Unexpected conflict journal state \(rejected.operationLogStatus)")
+        let history = try await store.history()
+        let saved = try await store.read(history[0].id)
+        precondition(saved.incomplete && saved.records.last?.runtimeError == "invalid_lifecycle")
+        precondition(saved.records.filter { $0.eventType == "result" }.count <= 1)
+        print("PASS: all operation result contracts, partial Compare, independent publication, legal gaps and read-only Quit guidance")
+    }
+
+    @MainActor static func quitChecks(_ directory: URL) async throws {
+        let command = CoreCommand.capturePrepare(selection: nil)
+        func launch(_ runtime: CoreRuntime) throws {
+            let request = CoreRequest(command)
+            let lines = [encodedEvent(1, "started", id: request.operationID),
+                         encodedEvent(3, "result", data: .object([:]), id: request.operationID),
+                         encodedEvent(4, "completed", id: request.operationID)]
+            runtime.start(request, location: try fixture(directory, body: script(lines)))
+        }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(condition(), "The expected finalization boundary was not reached")
+        }
+        // Hold the real writer on its serial queue at the finish boundary.
+        // Two generations remain owned while the current operation changes.
+        let entered = SecureTestBox(0)
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); gate.signal() }
+        let store = OperationLogStore(directory: directory.appendingPathComponent("pending"), beforeFinish: {
+            entered.update { $0 += 1 }
+            precondition(gate.wait(timeout: .now() + 10) == .success)
+        })
+        let runtime = CoreRuntime(operationLogs: store)
+        try launch(runtime)
+        await runtime.waitForOperation()
+        try await waitUntil { entered.read() == 1 }
+        precondition(!runtime.isActive && runtime.state == .completed && runtime.needsQuitWait)
+        let first = runtime.operationID
+        try launch(runtime)
+        await runtime.waitForOperation()
+        precondition(runtime.state == .completed && runtime.operationID != first && runtime.operationLogStatus == .recording)
+        let returned = SecureTestBox(false)
+        let quit = Task { @MainActor in
+            let response = await runtime.prepareForQuit()
+            returned.update { $0 = true }
+            return response
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!returned.read())
+        gate.signal()
+        try await waitUntil { entered.read() == 2 }
+        precondition(!returned.read() && runtime.operationLogStatus == .recording)
+        gate.signal()
+        let response = await quit.value
+        precondition(response == .ready && !runtime.needsQuitWait && runtime.operationLogStatus == .complete)
+        let history = try await store.history()
+        precondition(history.count == 2)
+        for entry in history {
+            let read = try await store.read(entry.id)
+            precondition(!read.incomplete && read.records.last?.terminalValid == true)
+        }
+
+        let blocked = SecureTestBox(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let delayedStore = OperationLogStore(directory: directory.appendingPathComponent("delayed"), beforeFinish: {
+            blocked.update { $0 = true }
+            precondition(release.wait(timeout: .now() + 10) == .success)
+        })
+        let delayed = CoreRuntime(operationLogs: delayedStore)
+        try launch(delayed)
+        await delayed.waitForOperation()
+        try await waitUntil { blocked.read() }
+        let start = ContinuousClock.now
+        let timedOut = await delayed.prepareForQuit()
+        let elapsed = start.duration(to: .now)
+        precondition(timedOut == .loggingTimedOut && elapsed >= .seconds(2) && elapsed < .seconds(6))
+        precondition(delayed.operationLogStatus == .incomplete && delayed.needsQuitWait && delayed.state == .completed)
+        release.signal()
+        try await waitUntil { !delayed.needsQuitWait }
+
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        let held = SecureTestBox(false)
+        let backlogStore = OperationLogStore(directory: directory.appendingPathComponent("backlog"), beforeFinish: {
+            if !held.read() {
+                held.update { $0 = true }
+                precondition(hold.wait(timeout: .now() + 10) == .success)
+            }
+        })
+        let backlog = CoreRuntime(operationLogs: backlogStore)
+        for index in 1...5 {
+            try launch(backlog)
+            await backlog.waitForOperation()
+            if index == 1 { try await waitUntil { held.read() } }
+            precondition(backlog.state == .completed)
+            precondition(backlog.operationLogStatus == (index <= 4 ? .recording : .unavailable))
+        }
+        precondition(backlog.operationLogReference(matching: backlog.operationID) == nil)
+        hold.signal()
+        try await waitUntil { !backlog.needsQuitWait }
+        let retained = try await backlogStore.history()
+        precondition(retained.count == 4 && backlog.operationLogStatus == .unavailable)
+
+        let active = CoreRuntime(operationLogs: nil)
+        let event = encodedEvent(1, "started")
+        let cancelled = encodedEvent(2, "failed", data: .object(["code": .string("cancelled")]))
+        let body = "#!/bin/bash\n/bin/cat >/dev/null\ntrap '/bin/cat <<\"EVENT\"\n\(cancelled)\nEVENT\nexit 130' TERM\nprintf '%s\\n' '\(event)'\nwhile true; do /bin/sleep 0.05; done\n"
+        active.start(CoreRequest(.capabilities, operationID: "test"), location: try fixture(directory, body: body))
+        try await waitUntil { active.state == .running }
+        let staleQuit = await active.prepareForQuit(stopping: UUID())
+        precondition(staleQuit == .operationStillActive && active.isActive && !active.stopping)
+        let stopped = await active.prepareForQuit(stopping: active.activeQuitToken)
+        precondition(stopped == .ready && active.state == .cancelled && active.termination?.exitCode == 130)
+
+        let file = directory.appendingPathComponent("unavailable")
+        try Data("preserve".utf8).write(to: file)
+        let failedStore = CoreRuntime(operationLogs: OperationLogStore(directory: file))
+        try launch(failedStore)
+        await failedStore.waitForOperation()
+        let drained = await failedStore.prepareForQuit()
+        let bytes = try Data(contentsOf: file)
+        precondition(drained == .ready && failedStore.state == .completed && failedStore.operationLogStatus == .unavailable)
+        precondition(bytes == Data("preserve".utf8))
+        // Displace a real journal between the terminal and finish writes.
+        // The writer must refuse the new destination and leave the prefix alone.
+        let reached = SecureTestBox(false), resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let displaced = OperationLogStore(directory: directory.appendingPathComponent("displaced"), beforeFinish: {
+            reached.update { $0 = true }
+            precondition(resume.wait(timeout: .now() + 10) == .success)
+        })
+        let disrupted = CoreRuntime(operationLogs: displaced)
+        try launch(disrupted)
+        await disrupted.waitForOperation()
+        try await waitUntil { reached.read() }
+        let reference = disrupted.operationLogReference(matching: disrupted.operationID)!
+        let journal = displaced.directory.appendingPathComponent(reference.id.uuidString + ".jsonl")
+        let prefix = directory.appendingPathComponent("preserved-prefix")
+        try FileManager.default.moveItem(at: journal, to: prefix)
+        let saved = try Data(contentsOf: prefix)
+        precondition(String(decoding: saved, as: UTF8.self).contains("completed"))
+        try bytes.write(to: journal, options: .withoutOverwriting)
+        resume.signal()
+        let interrupted = await disrupted.prepareForQuit()
+        let replacement = try Data(contentsOf: journal), after = try Data(contentsOf: prefix)
+        precondition(interrupted == .ready && disrupted.state == .completed && disrupted.operationLogStatus == .unavailable)
+        precondition(replacement == bytes && after == saved && !String(decoding: after, as: UTF8.self).contains("finish"))
+        let missing = CoreRuntime(resolver: CoreLocationResolver(resources: nil),
+                                  operationLogs: OperationLogStore(directory: directory.appendingPathComponent("prelaunch")))
+        missing.start(CoreRequest(command))
+        await missing.waitForOperation()
+        let failedQuit = await missing.prepareForQuit()
+        precondition(failedQuit == .ready && missing.state == .failed && missing.operationLogStatus == .incomplete)
+        precondition(missing.termination?.processLaunched == false)
+        print("PASS: immediate Quit waits across operation generations, remains bounded for stalled storage and handles unavailable or prelaunch failure")
+    }
     @MainActor static func main() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-runtime-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -187,6 +403,15 @@ private final class SecureTestClock: @unchecked Sendable {
             print("PASS: Swift private control FD, capability binding, repeated Graceful Stop, continued events and real cancellation terminal without TERM/KILL")
             return
         }
+        // Foundation can abbreviate the temporary directory to the /var symlink.
+        // Only use a physical path for the store's no-follow tests.
+        let journalRoot = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp",
+            isDirectory: true).appendingPathComponent("macseed-journal-tests-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: journalRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: journalRoot) }
+        try await completionChecks(journalRoot)
+        try await quitChecks(journalRoot)
+        if CommandLine.arguments.contains("--diagnostic-completion-only") { return }
         try await agentEnvironment(directory)
         let valid = [encodedEvent(1, "started"), encodedEvent(2, "result", data: caps), encodedEvent(3, "completed")]
         let success = try fixture(directory, body: script(valid, before: "printf 'not JSON and secrets must not be rendered\\n' >&2"))

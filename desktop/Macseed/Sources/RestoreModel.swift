@@ -891,7 +891,7 @@ struct RestoreProgressRow {
             preparedID: plan.preparedPlanID, selection: selection, secureComparison: plan.secureComparison),
             restoreDestinations: privateDestinations, sshApprovals: privateSSHApprovals,
             shellScriptIDs: (plan.shellScripts ?? []).map(\.id), shellScriptSelection: shellScriptSelection,
-            starshipActivationIDs: plan.starshipActivationIDs ?? [])
+            starshipActivationIDs: plan.starshipActivationIDs ?? [], expectedPlanComponents: plan.planDiagnostics)
     }
     func requestRebuild() {
         guard canRebuild, let source, let plan = preparation else { return }
@@ -1456,14 +1456,16 @@ struct RestoreExecutionPresentation {
         let unexplainedObservation = observationRows.contains { $0["conformity"]?.string != "verified" && !isSkippedItem($0) }
         let unexplainedDiagnostic: Bool
         if case .array(let values) = details?["diagnostics"] {
+            let owners = restoreDiagnosticOwners(operationRows + observationRows)
             unexplainedDiagnostic = values.compactMap(\.object).contains { row in
                 guard row["severity"]?.string == "error" else { return false }
-                let owner = row["record_id"]?.string
+                guard let owner = row["record_id"]?.string, let linked = owners[owner] else { return true }
                 if row["code"]?.string == "confirmed_mismatch" {
-                    return !observationRows.contains { $0["record_id"]?.string == owner && owner != nil && isSkippedItem($0) }
+                    return !observationRows.contains(linked) || !isSkippedItem(linked)
                 }
                 if row["code"]?.string == "operation_failed" {
-                    return !operationRows.contains { $0["record_id"]?.string == owner && owner != nil && $0["domain"]?.string == "orchestration" && $0["item_id"]?.string == "bootstrap" && $0["action"]?.string == "execute" && $0["outcome"]?.string == "failure" }
+                    return !operationRows.contains(linked) || linked["domain"]?.string != "orchestration" ||
+                        linked["item_id"]?.string != "bootstrap" || linked["action"]?.string != "execute" || linked["outcome"]?.string != "failure"
                 }
                 return true
             }
@@ -1750,11 +1752,11 @@ struct RestoreResultFindings {
             guard let domain = row["domain"]?.string, let item = row["item_id"]?.string else { continue }
             issue(domain, item, "unresolved", "Some selected requirements could not be resolved.", status: .unresolved)
         }
+        let owners = restoreDiagnosticOwners(userOperations + records("verification_records").compactMap(\.object) + records("coverage_records").compactMap(\.object))
         for row in records("diagnostics").compactMap(\.object) {
             guard ["error", "warning"].contains(row["severity"]?.string ?? ""), let code = row["code"]?.string else { continue }
             let owner = row["record_id"]?.string
-            let ownerRows = userOperations + records("verification_records").compactMap(\.object) + records("coverage_records").compactMap(\.object)
-            if let linked = ownerRows.first(where: { owner != nil && $0["record_id"]?.string == owner }) {
+            if let owner, let linked = owners[owner] {
                 let domain = linked["domain"]?.string ?? ""
                 let item = linked["item_id"]?.string ?? "scope"
                 if ["confirmed_mismatch", "operation_failed", "selected_input_unresolved", "observation_failed"].contains(code) && (affectedItems.contains(domain + ":" + item) || (domain == "orchestration" && item == "bootstrap" && payload?["code"]?.string == "bootstrap_failed" && !issues.isEmpty)) { continue }

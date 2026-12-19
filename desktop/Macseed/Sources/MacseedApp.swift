@@ -119,27 +119,20 @@ private struct MacseedSettingsScene: Scene {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let runtime = CoreRuntime.shared
-        guard runtime.isActive else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Stop the operation and quit?"
-        if runtime.operation == .restorePrepare || runtime.operation == .bundleInspect {
-            alert.informativeText = "The read-only inspection will stop. Prepare a fresh Rebuild Preview before rebuilding."
-        } else if runtime.operation == .capturePrepare {
-            alert.informativeText = "The scan will stop. Scan this Mac again before another attempt."
-        } else if runtime.operation == .captureExecute {
-            alert.informativeText = "Capture will stop. A published file or temporary state may remain. Scan again before another attempt."
-        } else {
-            alert.informativeText = runtime.operation == .environmentCompare || runtime.operation == .capabilities || runtime.operation == .captureScriptInspect
-                ? "The read-only check will stop. Check again to inspect current state."
-                : "Completed changes may remain. Inspect current state before another rebuild."
+        guard runtime.needsQuitWait else { return .terminateNow }
+        let token = runtime.activeQuitToken
+        if token != nil {
+            guard let operation = runtime.operation else { return .terminateCancel }
+            let alert = NSAlert()
+            alert.messageText = "Stop the operation and quit?"
+            alert.informativeText = operation.quitGuidance
+            alert.addButton(withTitle: "Keep Working")
+            alert.addButton(withTitle: "Stop and Quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
-        alert.addButton(withTitle: "Keep Working")
-        alert.addButton(withTitle: "Stop and Quit")
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        runtime.cancel()
         Task {
-            await runtime.waitForCompletion()
-            sender.reply(toApplicationShouldTerminate: true)
+            let outcome = await runtime.prepareForQuit(stopping: token)
+            sender.reply(toApplicationShouldTerminate: outcome != .operationStillActive)
         }
         return .terminateLater
     }

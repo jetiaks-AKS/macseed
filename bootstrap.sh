@@ -900,6 +900,8 @@ fi
 # Initialize Logger
 # ==========================================
 
+# run_mode owns the writer in this subshell. Also reap on early Stop and error exits.
+trap 'close_logger "$?"' EXIT
 init_logger
 
 if [[ "$MODE" == --verification-internal ||
@@ -907,7 +909,6 @@ if [[ "$MODE" == --verification-internal ||
         "${MACSEED_APPLICATION_SECURE_VERIFY_ONLY:-false}" == true ) ]]; then
     verification_operation orchestration bootstrap execute "${3:-not_run}"
     verification_run
-    close_logger
     exit 0
 fi
 
@@ -929,7 +930,7 @@ echo
 if [[ "$MODE" == "--blueprint" ]]; then
     blueprint_selector_run
     blueprint_result=$?
-    close_logger
+    close_logger "$blueprint_result"
     if [[ "${WORKFLOW_ACTIVE:-false}" == true && $blueprint_result -le 1 &&
           "${BLUEPRINT_SELECTOR_SAVED:-false}" != true ]]; then
         exit 3 # Internal cancellation signal; standalone selector is unchanged.
@@ -942,14 +943,12 @@ if [[ "$MODE" == "--compare" ]]; then
     show_summary
     toolkit_exit_code
     result=$?
-    close_logger
     exit "$result"
 fi
 
 if [[ "$MODE" == "--bootstrap" || "$MODE" == "--dry-run" ]]; then
     if ! bootstrap_run_startup_validation; then
         show_summary
-        close_logger
         exit 2
     fi
 fi
@@ -981,12 +980,11 @@ bootstrap_final_verification() {
 
 if [[ "$MODE" == --bootstrap && "${MACSEED_APPLICATION_EXECUTION:-false}" == true &&
       "${MACSEED_APPLICATION_SECURE_ONLY:-false}" == true ]]; then
-    [[ "${GV_SECURE_STATE:-}" == received ]] || { close_logger; exit 2; }
+    [[ "${GV_SECURE_STATE:-}" == received ]] || exit 2
     bootstrap_final_verification
     show_summary
     toolkit_exit_code
     result=$?
-    close_logger
     exit "$result"
 fi
 
@@ -1008,7 +1006,6 @@ if [[ $? -ne 0 ]]; then
     ((ERROR_COUNT++))
 
     show_summary
-    close_logger
     exit 2
 
 fi
@@ -1062,7 +1059,6 @@ case "$MODE" in
             error "Application execution signal unavailable; Bootstrap stopped before mutation"
             ((ERROR_COUNT++))
             show_summary
-            close_logger
             exit 2
         }
 
@@ -1077,7 +1073,6 @@ case "$MODE" in
                 show_summary
                 toolkit_exit_code
                 prerequisite_result=$?
-                close_logger
                 exit "$prerequisite_result"
             fi
         fi
@@ -1129,7 +1124,7 @@ case "$MODE" in
 
         if [[ "${MACSEED_APPLICATION_CAPTURE:-false}" == true && "${MACSEED_APPLICATION_EXECUTION:-false}" == true ]]; then
             source modules/core/application-interface/capture-discovery.sh
-            capture_discovery || { close_logger; exit 2; }
+            capture_discovery || exit 2
         else
             run_discovery
         fi
@@ -1158,11 +1153,10 @@ fi
 if [[ "$MODE" == --dry-run && "${WORKFLOW_ACTIVE:-false}" == true &&
       $result -le 1 && "$PREVIEW_HAS_CHANGES" == false ]]; then
     success "No changes to apply"
-    close_logger
+    close_logger "$result"
     exit $((result + 3)) # Internal no-plan signal; public Preview stays 0/1/2.
 fi
 
-close_logger
 exit "$result"
 
 )

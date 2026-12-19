@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Focused Stage 15B/15C structured Core checks."""
 
+from contextlib import ExitStack
+import importlib.util
 import io
+import os
+import stat
+from unittest.mock import patch
 import json
 import pathlib
 import subprocess
@@ -22,6 +27,276 @@ def invoke(payload):
         ["bash", str(CORE)], input=payload, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, cwd=ROOT, check=False,
     )
+
+
+class TechnicalLoggerTests(unittest.TestCase):
+    """Production writer, Bash call sites and separate structured FD on disposable storage."""
+
+    session = """
+source modules/core/common/common.sh
+source modules/core/logger/logger.sh
+MODE=--dry-run
+VERBOSE=false
+LOG_DIR="$HOME/logs"
+umask 000
+trap 'close_logger "$?"' EXIT
+"""
+    operation = 'B2749695-84F4-4B3A-AA17-C35196175DFC'
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name).resolve()
+        self.logs = self.root / 'logs'
+        self.latest = self.logs / 'latest.log'
+        self.env = dict(PATH=os.environ['PATH'], HOME=str(self.root), TMPDIR=str(self.root),
+                        MACSEED_APPLICATION_EXECUTION='true', MACSEED_APPLICATION_OPERATION_ID=self.operation)
+
+    def shell(self, body, **env):
+        return subprocess.run(['/bin/bash', '-uc', self.session + body], env={**self.env, **env},
+                              cwd=ROOT, timeout=15, capture_output=True, text=True)
+
+    def test_logger_concurrent_and_same_second(self):
+        result = self.shell("""
+for n in 1 2 3 4; do
+    (
+        trap 'close_logger "$?"' EXIT
+        init_logger
+        [[ "$LOGGER_STATUS" == active ]] || exit 2
+        log "Modules Checked : $n"
+        close_logger
+        [[ "$LOGGER_STATUS" == closed ]]
+    ) &
+    active[$n]=$!
+done
+for pid in "${active[@]}"; do wait "$pid" || exit 2; done
+""")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        history = self.logs / 'history'
+        files = list(history.glob('preview-*.log'))
+        self.assertEqual(len(files), 4)
+        self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in [history, self.logs]}, {0o700})
+        bodies = [path.read_text() for path in files]
+        self.assertIn(self.latest.read_text(), bodies)
+        for path in files + [self.latest]:
+            self.assertEqual((stat.S_IMODE(path.stat().st_mode), path.stat().st_nlink), (0o600, 1))
+            self.assertIn('Operation: ' + self.operation, path.read_text())
+            self.assertEqual(path.read_text().count('Modules Checked : '), 1)
+            self.assertTrue(path.read_text().endswith('Status   : Completed\n'))
+        self.assertEqual({body.split('Modules Checked : ')[1][0] for body in bodies}, set('1234'))
+        # Force two invocations into the exact same second, independent of host load.
+        logger = self.writer()
+        with patch.object(logger.time, 'strftime', return_value='2001-01-01_00-00-00'), ExitStack() as stack:
+            first = logger.History(stack, str(self.logs), 'check')
+            second = logger.History(stack, str(self.logs), 'check')
+            self.assertNotEqual(first.name, second.name)
+            self.assertNotEqual(os.fstat(first.fd).st_ino, os.fstat(second.fd).st_ino)
+
+    @staticmethod
+    def writer():
+        spec = importlib.util.spec_from_file_location('technical', ROOT / 'modules/core/logger/technical.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_logger_unknown_legacy_and_hostile_storage(self):
+        sentinel = self.root / 'unrelated'
+        sentinel.write_bytes(b'preserve')
+        sentinel.chmod(0o600)
+        target = self.root / 'elsewhere'
+        target.mkdir()
+        self.logs.symlink_to(target)
+        self.assertIn('failed_initialization', self.shell('init_logger').stderr)
+        self.assertFalse(list(target.iterdir()))
+        self.logs.unlink()
+        self.logs.mkdir(mode=0o700)
+        history = self.logs / 'history'
+        history.symlink_to(target)
+        self.assertIn('failed_initialization', self.shell('init_logger').stderr)
+        self.assertFalse(list(target.iterdir()))
+        history.unlink()
+        for kind in ('symlink', 'hardlink', 'unknown', 'fifo'):
+            with self.subTest(kind=kind):
+                if kind == 'symlink':
+                    self.latest.symlink_to(sentinel)
+                elif kind == 'hardlink':
+                    os.link(sentinel, self.latest)
+                elif kind == 'fifo':
+                    os.mkfifo(self.latest)
+                else:
+                    self.latest.write_bytes(b'foreign')
+                    self.latest.chmod(0o600)
+                before = self.latest.lstat()
+                self.assertIn('failed_initialization', self.shell('init_logger').stderr)
+                self.assertTrue(os.path.samestat(before, self.latest.lstat()))
+                self.assertEqual(sentinel.read_bytes(), b'preserve')
+                self.latest.unlink()
+        self.logs.chmod(0o777)
+        self.assertIn('failed_initialization', self.shell('init_logger').stderr)
+        self.logs.chmod(0o755)
+        history.mkdir(mode=0o755)
+        (history / 'prior.log').write_bytes(b'prior')
+        legacy = b'2001-01-01 01:23:45 ' + b'=' * 42 + b'\n2001-01-01 01:23:45  Macseed legacy\n'
+        self.latest.write_bytes(legacy)
+        self.assertEqual(self.shell('init_logger; close_logger').stderr, '')
+        self.assertEqual(self.latest.read_bytes(), legacy)
+        self.assertEqual((history / 'prior.log').read_bytes(), b'prior')
+        self.assertTrue((self.logs / 'managed/latest.log').is_file())
+
+    def test_logger_reattachment_and_private_projection(self):
+        result = self.shell(r"""
+source modules/bootstrap/workspace/folders.sh
+blueprint_exists() { return 1; }
+blueprint_generated_file() { echo fixture; }
+workspace_read_bootstrap_folders() { echo SECRET_FOLDER; }
+workspace_bootstrap_path_valid() { return 0; }
+init_logger
+preview_workspace_folders || exit 2
+detail $'SECRET_TOKEN\n[ERROR] injected\r\033\u2028'
+detail 'https://user:SECRET@invalid/remote'
+detail 'VS Code CLI result: exit_code=37 reason=unknown'
+detail 'Zsh Function restoration: shell_staging_metadata_copy_mismatch'
+preview_action 'Would change macOS setting: SECRET (old -> new)'
+log '[BLUEPRINT] RESULT: CANCELLED'
+close_logger
+[[ "$LOGGER_STATUS" == closed ]]
+""", MACSEED_APPLICATION_OPERATION_ID='SECRET_ID')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertIn('SECRET_FOLDER', result.stdout)
+        body = self.latest.read_text()
+        self.assertIn('Would create workspace folder [item omitted]', body)
+        self.assertIn('Would change macOS setting [item omitted]', body)
+        self.assertIn('exit_code=37 reason=unknown', body)
+        self.assertIn('shell_staging_metadata_copy_mismatch', body)
+        self.assertIn('[BLUEPRINT] RESULT: CANCELLED', body)
+        for private in ('SECRET', 'injected', 'old -> new', 'https:', str(self.root), 'Operation:', '\x1b'):
+            self.assertNotIn(private, body)
+        for attack in ('mv "$LOG_FILE" "$HOME/moved"; echo foreign > "$LOG_FILE"',
+                       'ln "$LOG_FILE" "$HOME/extra"',
+                       'mv "$LOG_DIR/history" "$HOME/prior"; mkdir -m 700 "$LOG_DIR/history"'):
+            result = self.shell('init_logger; ' + attack + '; log ""; close_logger; echo "$LOGGER_STATUS"')
+            self.assertRegex(result.stdout, r'failed_(write|latest)')
+            self.assertEqual(self.latest.read_text(), body)
+
+    def test_logger_failures_preserve_protocol_and_exit(self):
+        # A wrapper patches exactly the writer syscall under test. Failures are
+        # armed after readiness so a generic startup error cannot satisfy them.
+        helper = self.root / 'fault.py'
+        helper.write_text(f"""
+import errno, os, sys
+sys.path.insert(0, {str(ROOT / 'modules/core/logger')!r})
+import technical
+original = technical.History.__init__
+def armed(self, *args):
+    kind = os.environ['FAULT']
+    call = getattr(os, kind)
+    ready = False
+    def fail(fd, *values):
+        if ready and fd == self.fd:
+            if kind == 'close':
+                call(fd)
+            raise OSError(errno.ENOSPC, 'SYNTHETIC_SECRET')
+        return call(fd, *values)
+    setattr(os, kind, fail)
+    original(self, *args)
+    ready = True
+technical.History.__init__ = armed
+sys.exit(technical.serve())
+""")
+        for fault in ('write', 'fsync', 'close'):
+            with self.subTest(fault=fault):
+                result = self.shell("""
+LOGGER_HELPER="$HOME/fault.py"
+MACSEED_REPORT_FD=1
+init_logger
+[[ "$LOGGER_STATUS" == active ]] || exit 90
+log 'Modules Inspected : 1'
+application_record module install_brew_packages finished 2 false
+close_logger 2
+[[ "$LOGGER_CLOSED" == false ]] || exit 91
+exit 2
+""", FAULT=fault)
+                self.assertEqual(result.returncode, 2, result)
+                self.assertIn('failed_' + ('sync' if fault == 'fsync' else fault), result.stderr)
+                self.assertNotIn('SYNTHETIC_SECRET', result.stderr + result.stdout)
+                self.assertEqual(json.loads(result.stdout)['reason'], 'module_failed')
+        prior = self.latest.read_bytes()
+        result = self.shell("""
+init_logger
+mv "$LOG_DIR/latest.log" "$HOME/preserved"
+ln -s "$HOME/preserved" "$LOG_DIR/latest.log"
+close_logger
+exit 1
+""")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('failed_latest', result.stderr)
+        self.assertTrue(self.latest.is_symlink())
+        self.assertEqual(self.latest.read_bytes(), prior)
+
+    def test_logger_interruption_and_permission_denied(self):
+        self.logs.mkdir(mode=0o500)
+        try:
+            denied = self.shell('init_logger; close_logger; exit 1')
+            self.assertEqual(denied.returncode, 1)
+            self.assertIn('failed_initialization', denied.stderr)
+        finally:
+            self.logs.chmod(0o700)
+        stopped = self.shell('init_logger; kill -TERM "$$"; exit 91')
+        self.assertEqual(stopped.returncode, 130)
+        self.assertEqual(stopped.stderr, '')
+        self.assertTrue(self.latest.read_text().endswith('Status   : Interrupted\n'))
+
+    def test_logger_displaced_and_damaged_latest_preserved(self):
+        created = self.shell('init_logger; close_logger')
+        self.assertEqual(created.stderr, '')
+        initial = self.latest.read_bytes()
+        # A well-formed marker and terminal cannot authorize replacing edited bytes.
+        edited = initial.replace(b'Preview', b'foreign')
+        self.assertNotEqual(initial, edited)
+        self.latest.write_bytes(edited)
+        self.assertIn('failed_latest', self.shell('init_logger; close_logger').stderr)
+        self.assertEqual(self.latest.read_bytes(), edited)
+        self.latest.write_bytes(initial)
+
+        writer = self.writer()
+        install = writer.install
+        unrelated = self.logs / 'foreign'
+        unrelated.write_bytes(b'preserve even across exchange')
+        unrelated.chmod(0o600)
+        original = unrelated.stat()
+
+        def intervene(root, temp, replace):
+            self.assertTrue(replace)
+            os.replace(unrelated, self.latest)
+            install(root, temp, replace)
+
+        with ExitStack() as stack:
+            history = writer.History(stack, str(self.logs), 'check')
+            history.line('Status   : Completed')
+            with patch.object(writer, 'install', side_effect=intervene) as swap:
+                with self.assertRaises(ValueError):
+                    history.publish()
+                swap.assert_called_once()
+        displaced, = self.logs.glob('.*.partial')
+        self.assertTrue(os.path.samestat(displaced.stat(), original))
+        self.assertEqual(displaced.read_bytes(), b'preserve even across exchange')
+
+    def test_logger_channels_are_bounded_and_do_not_steal_descriptors(self):
+        occupied = self.shell('exec 70>"$HOME/owned"; init_logger; echo preserved >&70; close_logger')
+        self.assertIn('failed_initialization', occupied.stderr)
+        self.assertEqual((self.root / 'owned').read_text(), 'preserved\n')
+        blocked = self.shell("""
+init_logger
+[[ "$LOGGER_STATUS" == active ]] || exit 91
+kill -STOP "$LOGGER_PID"
+log 'Modules Inspected : 1'
+close_logger
+[[ "$LOGGER_STATUS" == failed_channel && -z "$LOGGER_PID" ]]
+""")
+        self.assertEqual(blocked.returncode, 0, blocked)
+        self.assertIn('failed_channel', blocked.stderr)
+        self.assertFalse(self.latest.exists())
+        self.assertFalse(list(self.root.glob('macseed-log.*')))
 
 
 class CoreInterfaceTests(unittest.TestCase):

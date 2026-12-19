@@ -19,6 +19,7 @@ apply_windows_settings() {
     fi
 
     if ! check_windows; then
+        macos_operation windows scope verify failure postcondition_failed
         error "Failed to verify Window Management"
         return 2
     fi

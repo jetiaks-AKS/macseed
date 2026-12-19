@@ -251,7 +251,7 @@ final class CoreTransport: @unchecked Sendable {
             }
         }
         // Each variable below has a single writer and is read only after group.wait.
-        var stream = CoreEventStream(operationID: request.operationID)
+        var stream = CoreEventStream(operationID: request.operationID, operation: request.command.operation)
         var streamError: CoreRuntimeError?
         var stderr = CoreStderrDiagnostics()
         readers.enter()

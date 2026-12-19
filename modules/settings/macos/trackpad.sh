@@ -30,6 +30,7 @@ apply_trackpad_settings() {
     fi
 
     if ! check_trackpad; then
+        macos_operation trackpad scope verify failure postcondition_failed
         error "Failed to verify Trackpad preferences"
         return 2
     fi

@@ -1,5 +1,6 @@
 """Owned, non-interactive production subprocess for future Core execution."""
 
+from datetime import datetime
 import os
 import json
 import re
@@ -10,7 +11,7 @@ import sys
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reporting import MAX_LINE, MAX_RECORDS, item
+from reporting import MAX_LINE, MAX_RECORDS, item, operation_evidence, unique_report_fields, valid_steps
 import signal
 import stat
 import subprocess
@@ -18,6 +19,195 @@ import tempfile
 import time
 from item_execution import ProcessTree, process_table
 from external_state import Lifecycle, ExternalStateUnavailable, collected_cask, read_state, traversal_marker
+
+
+# Private GV producers emit one predicate per resolved subject, except for
+# legacy checkouts. New predicates must be qualified before they can release
+# recovery evidence. Unsupported observations cannot authorize that release.
+_PREDICATES = {
+    'workspace-folders': {'directory'},
+    'git-repositories': {'topology'},
+    'vscode-workspaces': {'folder_relationships'},
+    'vscode-settings': {'file_content'},
+    'secure-ssh-identities': {'identity_pair_matches_package'},
+    **{domain: {'installed'} for domain in ('homebrew-packages', 'homebrew-casks', 'app-store', 'vscode-extensions')},
+    **{'macos-' + category: {'stored_preference'} for category in
+       ('finder', 'dock', 'windows', 'keyboard', 'trackpad', 'screenshots')},
+}
+_SHELL_PREDICATES = {
+    'shell-alias': {'alias_definition', 'alias_recovery'},
+    'shell-function': {'function_definition'},
+    'shell-variable': {'variable_declaration'},
+    'shell-path-operation': {'path_operation'},
+    'shell-setting': {'setting_declaration'},
+    'shell-starship-config': {'starship_configuration'},
+    'shell-script': {'script_file'},
+    **{prefix: {'initializer_declaration'} for prefix in
+       ('shell-initializer', 'shell-starship-init', 'shell-fzf-init', 'shell-zoxide-init')},
+}
+_OPAQUE_SHELL_PREDICATES = {'file_content'}.union(*_SHELL_PREDICATES.values())
+
+
+def _consistent_requirements(details, complete):
+    coverage = {}
+    for row in details['coverage_records']:
+        key = row['domain'], row['item_id']
+        if key in coverage:
+            return False  # GV has only one coverage owner per subject.
+        coverage[key] = row
+
+    activation = coverage.get(('shell-zsh', 'scope'))
+    activation_owner = None
+    if activation and (activation['disposition'], activation['source_status']) == ('resolved', 'partial'):
+        activation_owner = activation['record_id']
+    for diagnostic in details['diagnostics']:
+        if diagnostic['severity'] == 'info' or diagnostic['code'] == 'shell_activation_unknown':
+            if (activation_owner is None or diagnostic['record_id'] != activation_owner
+                    or diagnostic['phase'] != 'scope' or diagnostic['severity'] != 'info'
+                    or diagnostic['code'] != 'shell_activation_unknown'):
+                return False
+            activation_owner = None
+    if activation_owner is not None:
+        return False
+
+    requirements = {}
+    for row in details['verification_records']:
+        key = row['domain'], row['item_id']
+        owner = coverage.get(key)
+        if owner is None and row['support'] == 'unsupported':
+            continue  # An unsupported predicate may carry its own unverified scope.
+        if owner is None or owner['disposition'] != 'resolved':
+            return False
+        requirements.setdefault(key, set()).add(row['predicate'])
+
+    for (domain, subject), row in coverage.items():
+        if row['disposition'] != 'resolved':
+            continue
+        # Category readers reserve "scope" for the entire domain. Item
+        # inventories can also contain a real folder or package named scope.
+        if (domain in ('ssh-configuration', 'shell-zsh', 'git-configuration', 'vscode-settings')
+                or domain.startswith('macos-')):
+            scope = coverage.get((domain, 'scope'))
+            if scope and scope['disposition'] in ('no_requirement', 'excluded'):
+                return False
+        source = row['source_status']
+        predicates = requirements.get((domain, subject), set())
+        # Observed absence with no requirement is legitimate elsewhere in
+        # the same run. It cannot support a counted observation of this item.
+        if domain == 'shell-zsh' and subject == 'scope':
+            if source != 'partial' or predicates:
+                return False
+            continue
+        if domain == 'ssh-configuration':
+            if subject == 'identity-references':
+                # Declaration coverage alone does not count as a key check.
+                if (requirements.get((domain, 'config')) != {'supported_config_match'}
+                        or source != 'observed_present' or predicates not in (set(), {'identity_references_qualified'})):
+                    return False
+                continue
+            if subject != 'config' or source not in ('observed_present', 'partial'):
+                return False
+            if source == 'partial' and not any(r['domain'] == domain and r['disposition'] == 'unresolved'
+                                               for r in coverage.values()):
+                return False
+            allowed = {'supported_config_match'}
+        elif source not in ('unknown', 'observed_present'):
+            return False
+        elif domain == 'shell-zsh':
+            # zsh_alias_verify dispatches by declaration ID. The older
+            # whole-file observation and opaque subjects have no typed prefix.
+            prefix = subject.partition(':')[0]
+            allowed = _OPAQUE_SHELL_PREDICATES if prefix == 'opaque' else _SHELL_PREDICATES.get(prefix, set())
+        elif domain == 'git-configuration':
+            # The catalog and dynamic profile/alias keys use macseed.* for
+            # compound requirements. Ordinary keys are direct global values.
+            allowed = {'configuration_matches' if subject.startswith('macseed.') else 'direct_global_value'}
+        elif domain == 'macos-screenshots' and subject == 'destination':
+            allowed = {'directory'}
+        else:
+            allowed = _PREDICATES.get(domain, set())
+        if not complete and not predicates:
+            continue  # Failed collection can stop after selecting the subject.
+        if domain == 'git-repositories' and predicates == {'worktree', 'origin', 'branch'}:
+            continue
+        if len(predicates) != 1 or not predicates <= allowed:
+            return False
+    return all(not row.get('postcheck_failed') or row['outcome'] == 'failure'
+               for row in details.get('operation_records', ()))
+
+
+def verified_summary(data, details, secure_pairs):
+    """Reconcile the private v1 summary with its own complete Global Verification rows.
+
+    Compare has different units. The import package is added by Core later,
+    outside this stream. Only individual importer observations count here.
+    """
+    frame = re.fullmatch(rb'v1\t(complete|incomplete)\t([a-z_]{1,48})((?:\t(?:0|[1-9][0-9]{0,3})){9})\n', data)
+    if not frame or details['status'] != 'complete':
+        return None
+    status, verdict, payload = (part.decode('ascii') for part in frame.groups())
+    counts = [int(value) for value in payload.split('\t')[1:]]
+    total, verified, mismatch, unverified, unresolved, warnings, errors, bootstrap_warnings, bootstrap_errors = counts
+    rows = details['verification_records']
+    if (max(counts) > MAX_RECORDS or total != verified + mismatch + unverified or total != len(rows)
+            or verified != sum(row['conformity'] == 'verified' for row in rows)
+            or mismatch != sum(row['conformity'] == 'mismatch' for row in rows)
+            or unverified != sum(row['conformity'] == 'unverified' for row in rows)):
+        return None
+    predicates = set()
+    identities = set()
+    for row in rows:
+        key = row['domain'], row['item_id'], row['predicate']
+        if (not all(key) or key in predicates or row['predicate'] in {'redacted', 'identity_set_matches_package'}
+                or row['support'] not in {'supported', 'unsupported'}
+                or (row['conformity'] != 'unverified' and
+                    (row['support'] != 'supported' or not row['observed_at']))):
+            return None
+        predicates.add(key)
+        if row['domain'] == 'secure-ssh-identities':
+            if row['predicate'] != 'identity_pair_matches_package' or row['support'] != 'supported':
+                return None
+            identities.add((row['item_id'], row['conformity'], row['observed_at']))
+    if identities != secure_pairs:
+        return None
+    coverage = details['coverage_records']
+    diagnostics = details['diagnostics']
+    if (unresolved != sum(row['disposition'] == 'unresolved' for row in coverage)
+            or any(row['disposition'] not in {'resolved', 'unresolved', 'excluded', 'no_requirement'}
+                   or row['source_status'] not in {'observed_present', 'observed_absent', 'partial', 'unobserved', 'unknown'}
+                   for row in coverage)
+            or warnings != sum(row['severity'] == 'warning' for row in diagnostics)
+            or errors != sum(row['severity'] == 'error' for row in diagnostics)
+            or any(row['severity'] not in {'info', 'warning', 'error'} for row in diagnostics)
+            or not _consistent_requirements(details, status == 'complete')):
+        return None
+
+    # Match verification_verdict, including the precedence of input damage
+    # over mismatch and the distinction between unresolved and unverified.
+    expected = 'incomplete'
+    if status == 'complete':
+        if mismatch:
+            expected = 'differences_detected'
+        elif not (unverified or unresolved):
+            if total:
+                expected = 'selected_requirements_verified'
+            elif all(row['disposition'] == 'excluded' or
+                     (row['disposition'], row['source_status']) == ('no_requirement', 'observed_absent')
+                     for row in coverage):
+                # Restore omits excluded rows, so no visible coverage can also
+                # mean unknown scope. Never infer an empty verdict from omission.
+                if coverage or verdict == 'no_managed_requirements':
+                    expected = 'no_managed_requirements'
+    if verdict != expected:
+        return None
+    if verdict == 'selected_requirements_verified' and any(
+            row['severity'] != 'info' and not row['record_id'].startswith('o:') for row in diagnostics):
+        return None  # Only an independent operation failure can coexist with full conformity.
+    return dict(status=status, verdict=verdict, selected_count=total, verified_count=verified,
+                mismatch_count=mismatch, unverified_count=unverified, unresolved_count=unresolved,
+                unsupported_count=sum(row['support'] == 'unsupported' for row in rows),
+                warning_count=warnings, error_count=errors, bootstrap_warning_count=bootstrap_warnings,
+                bootstrap_error_count=bootstrap_errors)
 
 
 class ProcessObservationUnavailable(Exception):
@@ -42,6 +232,7 @@ class OwnedBootstrap:
         self.mutating = mode == '--bootstrap' and environment.get('MACSEED_APPLICATION_SECURE_VERIFY_ONLY') != 'true'
         self.execution_deadline = time.monotonic() + 86400
         self.comparison = None
+        self.comparison_duplicate = False
         self.comparison_records = []
         self.extra_status = []
         self.extra_records = []
@@ -53,6 +244,10 @@ class OwnedBootstrap:
                         "operation_records": [], "diagnostics": [], "module_outcomes": []}
         self.report_buffer = b""
         self.report_count = 0
+        self.record_owners = {}
+        self.verification_started = False
+        self.verification_issue = None
+        self.secure_pairs = set()
         self.reporting_invalid = False
         self.item_state = tempfile.TemporaryDirectory(prefix='macseed-items-', dir='/private/tmp')
         os.chmod(self.item_state.name, 0o700)
@@ -81,6 +276,11 @@ class OwnedBootstrap:
             descriptors += admission
         if secure_evidence is not None:
             raw, attempt, status = secure_evidence
+            # read_evidence has already validated this private one-shot receipt.
+            # Retain only the expected public projection for comparison.
+            for line in raw.decode('ascii').splitlines()[1:-1]:
+                _, name, conformity, observed, _, _ = line.split('\t')
+                self.secure_pairs.add((item('ssh-identities', name), conformity, None if observed == '-' else observed))
             receipt = tempfile.TemporaryFile(dir='/private/tmp')
             receipt.write(raw)
             receipt.seek(0)
@@ -214,6 +414,9 @@ class OwnedBootstrap:
                         record["item_id"] = item(record["domain"], identity)
             record.pop("kind")
             if kind == "comparison_summary":
+                if self.comparison is not None:
+                    self.comparison_duplicate = True
+                    return
                 self.comparison = record
             else:
                 bucket = {"comparison": self.comparison_records, "extra": self.extra_records,
@@ -230,14 +433,17 @@ class OwnedBootstrap:
             return
         fields = {
             "lifecycle": {"domain", "item_id", "action", "state", "reason", "changed"},
-            "operation": {"record_id", "domain", "item_id", "action", "outcome", "reason", "native_exit_code"},
+            "operation": {"record_id", "domain", "item_id", "action", "outcome", "reason", "native_exit_code", "publication_steps"},
             "verification": {"record_id", "domain", "item_id", "predicate", "conformity", "support", "observed_at"},
             "coverage": {"record_id", "domain", "item_id", "disposition", "source_status"},
             "diagnostic": {"record_id", "code", "severity", "phase"},
             "details_complete": set(), "truncated": set(),
         }
-        required = fields[record["kind"]] - {"changed", "native_exit_code"}
+        required = fields[record["kind"]] - {"changed", "native_exit_code", "publication_steps"}
         if not required <= set(record) or set(record) - {"kind"} - fields[record["kind"]]:
+            self.reporting_invalid = True
+            return
+        if 'publication_steps' in record and not valid_steps(record['domain'], record['publication_steps']):
             self.reporting_invalid = True
             return
         for key, value in record.items():
@@ -254,12 +460,14 @@ class OwnedBootstrap:
             self.reporting_invalid = True
             return
         observed = record.get("observed_at")
-        if observed is not None and (not isinstance(observed, str) or not
-                re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", observed)):
-            self.reporting_invalid = True
-            return
+        if observed is not None:
+            if not isinstance(observed, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", observed):
+                self.reporting_invalid = True
+                return
+            datetime.fromisoformat(observed[:-1])  # Invalid dates fail in _drain.
         if "domain" in record:
-            if not isinstance(record.get("item_id"), str):
+            if not record["domain"] or not isinstance(record.get("item_id"), str) or not record["item_id"]:
                 self.reporting_invalid = True
                 return
             identity = record["item_id"]
@@ -273,6 +481,22 @@ class OwnedBootstrap:
             if self.details["status"] != "truncated":
                 self.details["status"] = "complete"
             return
+        # Summary validation happens after live projection. Reject conflicting
+        # owners here so even earlier consumers never see an ambiguous join.
+        if record["kind"] in {"operation", "verification", "coverage"}:
+            owner = record["record_id"]
+            if (owner in self.record_owners or not (owner.startswith(record["kind"][0] + ":")
+                    or (record["kind"] == "operation" and owner.isdecimal()))):
+                # Keep the first evidence row, but a later diagnostic can no
+                # longer be attributed to it once the owner is ambiguous.
+                self.record_owners[owner] = False
+                self.reporting_invalid = True
+                return
+            self.record_owners[owner] = True
+        elif (record["kind"] == "diagnostic" and record["record_id"] != "run"
+              and not self.record_owners.get(record["record_id"])):
+            self.reporting_invalid = True
+            return
         domain = record.get("domain")
         identity = record.get("item_id")
         if domain == "git-repositories":
@@ -280,6 +504,13 @@ class OwnedBootstrap:
         if domain == "ssh-identities":
             record["domain"] = "secure-ssh-identities"
         kind = record.pop("kind")
+        # This stream belongs to Bootstrap. The independent package receipt
+        # merged by Restore later cannot establish entry into Global Verification.
+        if kind == 'verification' or (kind == 'lifecycle' and domain == 'verification'
+                                      and record['action'] == 'verify' and record['state'] == 'verifying'):
+            self.verification_started = True
+        if kind == 'operation':
+            record.update(operation_evidence(record))
         bucket = {"verification": "verification_records", "coverage": "coverage_records",
                   "operation": "operation_records", "diagnostic": "diagnostics"}.get(kind)
         if bucket:
@@ -288,6 +519,67 @@ class OwnedBootstrap:
             self.details["module_outcomes"].append(record)
         if self.on_record:
             self.on_record(kind, record)
+
+    def _comparison_consistent(self):
+        """Check the complete private projection before making a Check claim."""
+        summary = self.comparison
+        if (self.comparison_duplicate or self.details['status'] != 'complete' or
+                self.verification is None or summary['status'] != self.verification['status']):
+            return False
+        rows = self.comparison_records
+        owners = {row['record_id']: row for row in self.details['verification_records']}
+        if len(owners) != len(rows) or set(owners) != {row['record_id'] for row in rows}:
+            return False
+        for row in rows:
+            owner = owners[row['record_id']]
+            if any(row[key] != owner[key] for key in ('domain', 'item_id', 'support')):
+                return False
+            kind = row['comparison_kind']
+            if row['reason'] == 'unknown_difference':
+                if kind != 'unverified' or owner['conformity'] != 'mismatch':
+                    return False
+            elif owner['conformity'] != {'matching': 'verified', 'missing': 'mismatch',
+                                        'differing': 'mismatch', 'unverified': 'unverified'}[kind]:
+                return False
+        counts = summary['counts']
+        for kind in ('matching', 'missing', 'differing', 'unverified'):
+            if counts[kind] != sum(row['comparison_kind'] == kind for row in rows):
+                return False
+        if (counts['unsupported'] != sum(row['support'] == 'unsupported' for row in rows)
+                or counts['unknown_difference'] != sum(row['reason'] == 'unknown_difference' for row in rows)
+                or counts['unresolved'] != self.verification['unresolved_count']
+                or counts['extra'] != len(self.extra_records)):
+            return False
+        # Extras are independent inventory observations, never GV predicates.
+        extras = {'homebrew-casks': 0, 'app-store': 0, 'vscode-extensions': 0}
+        for row in self.extra_records:
+            if row['domain'] not in extras:
+                return False
+            extras[row['domain']] += 1
+        for row in self.extra_status:
+            observed = extras.pop(row['domain'], None)
+            if observed is None:
+                return False
+            if row['status'] == 'available':
+                if row['count'] != observed:
+                    return False
+            elif observed or row['count'] is not None:
+                return False
+        if extras:
+            return False
+        # comparison_project distinguishes extras and unresolved scope from
+        # the selected predicates counted by Global Verification.
+        verdict, also_incomplete = 'incomplete', False
+        if summary['status'] == 'complete':
+            pending = counts['unverified'] + counts['unresolved'] > 0
+            if counts['missing'] or counts['differing'] or counts['extra']:
+                verdict, also_incomplete = 'differences_detected', pending
+            elif not pending:
+                if counts['matching']:
+                    verdict = 'no_differences_detected'
+                elif self.verification['verdict'] == 'no_managed_requirements':
+                    verdict = 'no_comparable_requirements'
+        return summary['verdict'] == verdict and summary['also_incomplete'] == also_incomplete
 
     def _drain(self):
         if self.report_fd is None:
@@ -310,8 +602,8 @@ class OwnedBootstrap:
                     self.reporting_invalid = True
                     continue
                 try:
-                    self._record(json.loads(line))
-                except (ValueError, TypeError, KeyError):
+                    self._record(json.loads(line.decode("utf-8"), object_pairs_hook=unique_report_fields))
+                except (ValueError, TypeError, KeyError, RecursionError):
                     self.reporting_invalid = True
             if len(self.report_buffer) > MAX_LINE:
                 self.reporting_invalid = True
@@ -341,6 +633,11 @@ class OwnedBootstrap:
                         traversal = True
                     except FileNotFoundError:
                         pass
+                    try:
+                        traversal_marker(items, 'verification-active')
+                        self.verification_started = True
+                    except (OSError, ValueError):
+                        pass  # Only an owned marker can prove entry before the first row.
                 finally:
                     os.close(items)
             except (OSError, ValueError):
@@ -376,30 +673,31 @@ class OwnedBootstrap:
             os.set_blocking(descriptor, False)
             try:
                 data = os.read(descriptor, 4096)
+                if attribute == "verification_fd" and os.read(descriptor, 1):
+                    data = None  # More than one bounded frame.
             except BlockingIOError:
-                data = b""
+                data = None  # An open writer cannot prove the final frame.
             os.close(descriptor)
             setattr(self, attribute, None)
             if attribute == "signal_fd":
-                self.mutation_may_have_started |= b"mutation_may_have_started\n" in data
+                self.mutation_may_have_started |= b"mutation_may_have_started\n" in (data or b"")
+            elif data is None or self.reporting_invalid:
+                self.verification_issue = 'verification_summary_invalid'
+            elif self.details['status'] != 'complete' and data:
+                self.verification_issue = 'verification_evidence_incomplete'
             elif data:
-                fields = data.decode("ascii", errors="replace").strip().split("\t")
-                if len(fields) == 12 and fields[0] == "v1":
-                    try:
-                        self.verification = {
-                            "status": fields[1], "verdict": fields[2],
-                            "selected_count": int(fields[3]), "verified_count": int(fields[4]),
-                            "mismatch_count": int(fields[5]), "unverified_count": int(fields[6]),
-                            "unresolved_count": int(fields[7]), "warning_count": int(fields[8]),
-                            "error_count": int(fields[9]),
-                            "bootstrap_warning_count": int(fields[10]),
-                            "bootstrap_error_count": int(fields[11]),
-                        }
-                    except ValueError:
-                        pass
+                self.verification = verified_summary(data, self.details, self.secure_pairs)
+                if self.verification is None:
+                    self.verification_issue = 'verification_summary_invalid'
+            elif self.details['status'] == 'complete' or self.process.returncode in (0, 1):
+                self.verification_issue = 'verification_summary_missing'
+        if getattr(self, 'comparison', None) is not None and not self._comparison_consistent():
+            # Keep independent Verification and observed rows on the failure.
+            self.comparison = None
         if self.external_lifecycle is not None:
             cask = None
-            report_complete = not self.reporting_invalid and self.details['status'] == 'complete'
+            report_complete = (not self.reporting_invalid and self.details['status'] == 'complete'
+                               and self.verification is not None)
             if (confirmed and marker_present and not independent_unknown and report_complete
                     and not (self.graceful and self.graceful.lost)):
                 try:
@@ -410,10 +708,16 @@ class OwnedBootstrap:
                          (not self.mutation_may_have_started or self.independent_work_completed or
                           (self.process.returncode == 132 and self.graceful and self.graceful.accepted)))
             try:
+                # Selection conformity does not erase a separate failed Apply.
                 verified = (confirmed and self.independent_work_completed and report_complete
-                        and self.process.returncode == 0 and self.verification is not None
-                        and self.verification.get('status') == 'complete'
-                        and self.verification.get('verdict') == 'selected_requirements_verified')
+                        and self.process.returncode == 0
+                        and self.verification['status'] == 'complete'
+                        and self.verification['verdict'] == 'selected_requirements_verified'
+                        and not any(self.verification[key] for key in ('warning_count', 'error_count',
+                                    'bootstrap_warning_count', 'bootstrap_error_count'))
+                        and all(row['outcome'] in ('success', 'noop', 'skipped') for row in self.details['operation_records'])
+                        and all(row['state'] in ('changed', 'already_satisfied', 'satisfied', 'completed', 'skipped')
+                                for row in self.details['module_outcomes']))
                 if verified and self.external_lifecycle.owns_active():
                     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shell'))
                     import sources
@@ -452,8 +756,11 @@ class OwnedBootstrap:
                 self.observation_deadline = time.monotonic() + 900
             if self.observation_deadline is not None and time.monotonic() >= self.observation_deadline:
                 self.cancel()
-                self.verification = None
-                self.details['status'] = 'partial'
+                if self.mode == '--application-compare':
+                    self.verification = None
+                    self.details['status'] = 'partial'
+                # Restore keeps independently collected evidence. The timeout
+                # still fails the operation and cancel cannot verify a predecessor.
                 return 2
             self._control_events()
             if self.tree is not None and time.monotonic() - self.last_tree_scan >= .5:

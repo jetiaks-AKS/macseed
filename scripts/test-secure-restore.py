@@ -221,6 +221,68 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertFalse((self.home / '.ssh').exists())
         self.assertFalse(list(self.private_temp.glob('mbt-bundle-*')))
 
+    def verification_worker(self, *, row=True, contradiction=False):
+        # Keep Restore Prepare, admission, publication and both private pipes real.
+        # Either exit before both completion markers, or submit a complete
+        # frame whose own coverage contradicts the positive directory result.
+        bundle.pack(self.stage, self.archive, '/Users/source')
+        result, events = self.invoke()
+        self.assertEqual(result.returncode, 0, events)
+        plan = events[1]['data']['prepared_plan_id']
+        record = dict(kind='verification', record_id='v:0', domain='workspace-folders',
+                      item_id='Projects', predicate='directory', support='supported',
+                      conformity='verified', observed_at='2026-10-01T00:00:00Z')
+        rows = [record] if row else []
+        if contradiction:
+            rows.extend([dict(kind='coverage', domain=record['domain'], item_id=record['item_id'],
+                              record_id='c:0', disposition='no_requirement', source_status='observed_absent'),
+                         dict(kind='details_complete')])
+        report = ''.join("printf '%s\\n' '" + json.dumps(r) + "' >&\"$MACSEED_REPORT_FD\"\n" for r in rows)
+        if contradiction:
+            report += ("printf 'v1\\tcomplete\\tselected_requirements_verified\\t1\\t1\\t0\\t0\\t0\\t0\\t0\\t0\\t0\\n'"
+                       " >&\"$MACSEED_VERIFICATION_FD\"\n")
+        worker = self.project / 'bootstrap.sh'
+        worker.write_text('#!/bin/bash\nif [[ "$1" == --bootstrap ]]; then\n'
+                          '    umask 077\n    : > "$MACSEED_ITEM_STATE_DIR/execution-complete"\n'
+                          f'{report}    exit {0 if contradiction else 2}\nfi\n' + worker.read_text())
+        result, events = self.execute(plan)
+        if contradiction:
+            self.assertEqual((result.returncode, events[-2]['type'], events[-1]['type']), (0, 'result', 'completed'))
+            terminal = events[-2]['data']
+            self.assertEqual(terminal['verification']['reason'], 'verification_summary_invalid')
+            self.assertEqual(terminal['verification']['status'], 'unavailable')
+        else:
+            terminal = events[-1]['data']
+            self.assertEqual((result.returncode, events[-1]['type'], terminal['code']), (2, 'failed', 'bootstrap_failed'))
+        self.assertTrue(terminal['publication_occurred'])
+        self.assertTrue(terminal['independent_work_completed'])
+        self.assertFalse(terminal['target_mutation_may_have_started'])
+        self.assertFalse((self.root / 'mutations').exists())
+        details = terminal['verification']['details']
+        self.assertEqual(details['status'], 'complete' if contradiction else 'partial')
+        del record['kind']
+        self.assertEqual(details['verification_records'], [record] if row else [])
+        self.assertEqual([e['data'] for e in events if e['type'] == 'verification_record'],
+                         details['verification_records'])
+        return result, events
+
+    def assert_missing_verification(self, terminal, status):
+        verification = terminal['verification']
+        self.assertEqual(verification['status'], status)
+        self.assertEqual(verification['verdict'], 'incomplete')
+        self.assertEqual(verification['reason'], 'verification_summary_missing')
+        self.assertFalse(any(key.endswith('_count') for key in verification))
+        self.assertNotIn('warning_count', terminal)
+        self.assertNotIn('error_count', terminal)
+
+    def test_interrupted_verification_retains_ordinary_row(self):
+        _, events = self.verification_worker()
+        self.assert_missing_verification(events[-1]['data'], 'incomplete')
+
+    def test_missing_verification_entry_is_unavailable(self):
+        _, events = self.verification_worker(row=False)
+        self.assert_missing_verification(events[-1]['data'], 'unavailable')
+
     def test_secure_only_final_verification_deadline(self):
         private, public = self.fixture()
         verifier = self.project / 'modules/verification/verification.sh'
@@ -254,6 +316,7 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertEqual(data['secure_restore_status'], 'completed')
         self.assertEqual((self.home / '.ssh/id_disposable').read_bytes(), private)
         self.assertEqual((self.home / '.ssh/id_disposable.pub').read_bytes(), public)
+        self.assert_missing_verification(data, 'incomplete')
 
     def test_real_secure_import_and_global_verification(self):
         private, public = self.fixture()
@@ -263,6 +326,7 @@ class SecureRestoreTests(unittest.TestCase):
         data = events[-2]['data']
         self.assertEqual(data['secure_restore_status'], 'completed')
         self.assertTrue(data['target_mutation_may_have_started'])
+        self.assertEqual(data['verification']['status'], 'complete')
         self.assertEqual(data['verification']['verified_count'], 1, data)
         self.assertTrue(data['independent_work_completed'])
         details = data['verification']['details']
@@ -354,6 +418,9 @@ class SecureRestoreTests(unittest.TestCase):
         self.assertEqual(events[-1]['data']['verification']['details']['status'], 'complete')
         self.assertTrue(any(row['outcome'] == 'skipped' and row['reason'] == 'target_conflict' for row in
                             events[-1]['data']['verification']['details']['operation_records']))
+        package = next(row for row in events[-1]['data']['verification']['details']['operation_records']
+                       if row['item_id'] == 'encrypted_identity_set')
+        self.assertEqual((package['effect_scope'], package['effect_status']), ('secure_import', 'unknown'))
 
         self.assertEqual((ssh / 'id_disposable').read_bytes(), b'preserved existing identity')
         self.assertEqual(events[-1]['data']['verification']['status'], 'complete', events)
@@ -388,10 +455,31 @@ class SecureRestoreTests(unittest.TestCase):
 
     def test_stale_plan(self):
         self.fixture()
-        _, events, challenges = self.peer(plan='0' * 64)
-        self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        for operation in ('restore_execute', 'secure_restore_compare'):
+            with self.subTest(operation=operation):
+                status, events, challenges = self.peer(operation=operation, plan='0' * 64)
+                self.assertEqual(status, 2)
+                self.assertFalse(challenges)
+                failure = events[-1]['data']
+                if operation == 'restore_execute':
+                    self.assertFalse(failure['publication_started'])
+                self.assertFalse(failure['publication_occurred'])
+                self.assertFalse(failure['target_mutation_may_have_started'])
+                self.assertEqual(tuple(failure.get(key) for key in
+                    ('code', 'freshness_check', 'delta_class', 'evidence_status')),
+                    ('stale_plan', 'prepared_plan_id', 'unclassified', 'unavailable'))
+        # A proven recheck has its own facts and preserves the Compare code.
+        copied = self.project / 'modules/core/application-interface/core.py'
+        original = copied.read_text()
+        boundary = '        if homebrew_lifecycle.resource_binding() != cask_binding:'
+        self.assertEqual(original.count(boundary), 1)
+        copied.write_text(original.replace(boundary, '        cask_binding = "e" * 64\n' + boundary))
+        status, events, challenges = self.peer(operation='secure_restore_compare')
+        self.assertEqual(status, 2)
         self.assertFalse(challenges)
-        self.assertFalse(events[-1]['data']['publication_started'])
+        failure = events[-1]['data']
+        self.assertEqual((failure['code'], failure.get('freshness_check'), failure.get('domain')),
+                         ('secure_comparison_failed', 'recovery', 'homebrew-casks'))
 
     def test_age_absent(self):
         self.fixture()
@@ -810,6 +898,25 @@ os.execv(native,[native,*args])
         self.assertTrue(any(row['domain'] == 'ssh-configuration' and row['predicate'] == 'supported_config_match'
                             and row['conformity'] == 'verified' for row in proofs))
         self.assertFalse(any(row['predicate'] == 'identity_references_qualified' for row in proofs))
+        verification = events[-2]['data']['verification']
+        self.assertEqual(len(proofs), verification['selected_count'] + 1)
+        self.assertEqual(verification['selected_count'], verification['verified_count'])
+        owners = set()
+        for kind in ('operation', 'coverage', 'verification'):
+            rows = verification['details'][kind + '_records']
+            live = [event['data'] for event in events if event['type'] == kind + '_record']
+            self.assertCountEqual(rows, live)
+            self.assertTrue(any(row['domain'] == 'ssh-configuration' for row in rows), rows)
+            package = [row for row in rows if row['item_id'] == 'encrypted_identity_set']
+            self.assertEqual(len(package), 1)
+            self.assertEqual(package[0]['record_id'], kind[0] + ':secure:0')
+            if kind == 'operation':
+                self.assertEqual((package[0]['effect_scope'], package[0]['effect_status']), ('secure_import', 'committed'))
+            for row in rows:
+                self.assertNotIn(row['record_id'], owners, rows)
+                owners.add(row['record_id'])
+        for diagnostic in verification['details']['diagnostics']:
+            self.assertIn(diagnostic['record_id'], owners | {'run'})
         self.assertEqual(events[-2]['data']['ssh_identity_dependencies'],
                          dict(version=1, findings=['local_satisfied'], reasons=['verified_import_pair']))
 
@@ -880,6 +987,24 @@ os.execv(native,[native,*args])
         changed = json.loads(json.dumps(approval)); changed['items'][0]['reference'] = '~/.ssh/id_disposable'
         status, events, _ = self.peer(plan=plan['prepared_plan_id'], mapping=mapping, approvals=changed, comparison=receipt)
         self.assertEqual(status, 2); self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        validation = events[-1]['data']['plan_validation']
+        self.assertNotIn('ssh_approvals', blocked['plan_diagnostics'])
+        with self.subTest(component='ssh_approvals'):
+            self.assertNotEqual(plan['plan_diagnostics'].get('ssh_approvals'), validation['components'].get('ssh_approvals'))
+            for components in (plan['plan_diagnostics'], validation['components']):
+                self.assertRegex(components.get('ssh_approvals', ''), r'^[0-9a-f]{64}$')
+                self.assertRegex(components.get('ssh_identity_dependencies', ''), r'^[0-9a-f]{64}$')
+            self.assertNotIn('id_disposable', json.dumps(validation))
+        with self.subTest(binding='ssh_approvals'):
+            status, events, challenges = self.peer(plan=plan['prepared_plan_id'], mapping=mapping,
+                approvals=dict(approval, bundle_id='0' * 64), comparison=receipt)
+            self.assertEqual(status, 2)
+            self.assertFalse(challenges)
+            failure = events[-1]['data']
+            self.assertFalse(failure['publication_occurred'])
+            self.assertEqual(failure['secure_restore_status'], 'failed')
+            self.assertEqual((failure['code'], failure.get('freshness_check'), failure.get('domain')),
+                             ('stale_plan', 'secure_selection', 'ssh-configuration'))
         status, events, _ = self.peer(plan=plan['prepared_plan_id'], mapping=mapping, approvals=approval, comparison=receipt)
         self.assertEqual(status, 0, events)
         self.assertTrue((directory / 'id_disposable').exists()); self.assertFalse((self.home / '.ssh/id_disposable').exists())
@@ -903,6 +1028,100 @@ os.execv(native,[native,*args])
         self.assertEqual(receipt['ssh_host_presentation']['hosts'][0]['state'], 'matching')
         self.assertEqual(before, [(str(path.relative_to(self.home)), path.stat().st_ino, path.stat().st_mtime_ns,
             path.read_bytes() if path.is_file() else None) for path in sorted(self.home.rglob('*'))])
+
+    def test_ssh_review_cancelled_challenge_has_single_terminal(self):
+        fixtures.RestorePrepareTests.pack(self, secure=True)
+        self.dependency_snapshot(['/old-home/id_disposable'])
+        proposal = dict(version=1, bundle_id=bundle.fingerprint(self.archive), items=[dict(
+            host_id='restore:' + hashlib.sha256(b'ssh-configuration\0private-host').hexdigest(), index=0,
+            original='/old-home/id_disposable', reference='~/.ssh/id_disposable', identity_id='a' * 64, approved=False)])
+        # The disposable helper only asks a question. Real Core validates the
+        # response on the private socket before forwarding anything to it.
+        helper = self.project / 'scripts/ssh-identity-migrate.sh'
+        helper.parent.mkdir()
+        helper.write_text("""#!/usr/bin/env python3
+import sys
+sys.path.insert(0, 'modules/migration')
+from secret_input import Input
+assert sys.argv[1] == 'application-compare'
+channel = Input(int(sys.argv[sys.argv.index('--application-channel-fd') + 1]),
+                sys.argv[sys.argv.index('--operation-id') + 1])
+channel.ask('bundle_unlock')
+raise AssertionError('unexpected response')
+""")
+        helper.chmod(0o700)
+
+        def wrong_nonce(challenge, *_):
+            nonce = bytes.fromhex(challenge['challenge_id'])
+            return struct.pack('!I', 17) + bytes([nonce[0] ^ 1]) + nonce[1:] + b'C'
+
+        for answer, code, status in ((wrong_nonce, 'secure_channel_invalid', 2),
+                                     (lambda *_: 'cancel', 'secure_cancelled', 130)):
+            with self.subTest(code=code):
+                actual, events, challenges = self.peer(answer, plan='unused', operation='ssh_restore_review',
+                                                       approvals=proposal)
+                self.assertEqual([row['kind'] for row in challenges], ['bundle_unlock'])
+                self.assertEqual([row['type'] for row in events],
+                                 ['started', 'phase_started', 'secure_challenge_waiting', 'failed'])
+                self.assertEqual(events[1]['data']['phase'], 'secure_compare')
+                self.assertEqual(events[-1]['data']['code'], code)
+                for private in (challenges[0]['challenge_id'], 'id_disposable', 'private-host', str(self.home)):
+                    self.assertNotIn(private, json.dumps(events))
+                self.assertFalse((self.private_temp / 'ssh-restore-references.json').exists())
+                self.assertFalse(list(self.private_temp.glob('mbt-ssh-review-*')))
+                self.assertFalse(list(self.home.iterdir()))
+                self.assertFalse((self.root / 'mutations').exists())
+                self.assertEqual(actual, status, events)
+
+    def test_ssh_review_exit_and_cancellation_boundaries(self):
+        fixtures.RestorePrepareTests.pack(self)
+        self.dependency_snapshot(['/old-home/id_disposable'])
+        request = dict(protocol_version=1, operation_id='ssh-review', operation='ssh_restore_review',
+                       parameters=dict(path=str(self.archive), selection=dict(categories=['ssh-configuration'], items={})))
+        child = """
+import os, signal, sys, tempfile
+sys.path.insert(0, 'modules/core/application-interface')
+import core
+mode = sys.argv[1]
+def interrupt(*args):
+    print(mode, file=sys.stderr, flush=True)
+    os.kill(os.getpid(), signal.SIGTERM)
+if mode == 'before':
+    core.restore_fingerprint = interrupt
+original = tempfile.TemporaryDirectory.__exit__
+def finish(directory, *args):
+    result = original(directory, *args)
+    if os.path.basename(directory.name).startswith('mbt-ssh-review-'):
+        if mode == 'cleanup-error':
+            raise OSError('private-cleanup-detail')
+        if mode == 'cleanup-term':
+            interrupt()
+    return result
+tempfile.TemporaryDirectory.__exit__ = finish
+sys.exit(core.main('3.4.0'))
+"""
+        inventory = self.private_temp / 'ssh-restore-references.json'
+        for mode, status, code in (('success', 0, None), ('cleanup-error', 2, 'ssh_review_unavailable'),
+                                   ('before', 130, 'cancelled'), ('cleanup-term', 130, 'cancelled')):
+            with self.subTest(mode=mode):
+                inventory.unlink(missing_ok=True)
+                proc = subprocess.run([sys.executable, '-I', '-B', '-c', child, mode], input=json.dumps(request).encode(),
+                                      capture_output=True, env=self.environment, cwd=self.project, timeout=30)
+                events = [json.loads(line) for line in proc.stdout.splitlines()]
+                if status == 130:
+                    self.assertIn(mode.encode(), proc.stderr)
+                self.assertEqual(proc.returncode, status, events)
+                if code is None:
+                    self.assertEqual([row['type'] for row in events], ['started', 'result', 'completed'])
+                    self.assertEqual(events[1]['data']['status'], 'reviewed')
+                    self.assertEqual(json.loads(inventory.read_bytes())['operation_id'], 'ssh-review')
+                else:
+                    self.assertEqual([row['type'] for row in events], ['started', 'failed'])
+                    self.assertEqual(events[-1]['data']['code'], code)
+                for private in ('private-cleanup-detail', 'id_disposable', 'private-host', str(self.home)):
+                    self.assertNotIn(private, json.dumps(events))
+                self.assertFalse(list(self.private_temp.glob('mbt-ssh-review-*')))
+                self.assertFalse(list(self.home.iterdir()))
 
     def test_inline_secure_review_is_explicit_read_only_and_destination_bound(self):
         self.fixture(protected=True); self.dependency_snapshot(['/old-home/id_disposable'])
@@ -1335,14 +1554,30 @@ os.execv(native,[native,*args])
         target = self.root.resolve() / 'custom'; target.mkdir(mode=0o700)
         mapping, _ = self.inventory_mapping([target])
         plan, comparison = self.destination_comparison(mapping)
+        status, prepared = self.destination_prepare(mapping)
+        self.assertEqual(status, 0, prepared)
+        self.assertEqual(prepared[1]['data']['prepared_plan_id'], plan)
+        initial = prepared[1]['data']['plan_diagnostics']
+        with self.subTest(binding='secure_destinations'):
+            status, events = self.destination_prepare(dict(mapping, bundle_id='0' * 64))
+            self.assertEqual(status, 2)
+            failure = events[-1]['data']
+            self.assertEqual((failure['code'], failure.get('freshness_check'), failure.get('domain')),
+                             ('stale_plan', 'secure_selection', 'secure-ssh-identities'))
         target.rename(target.with_name('old-custom')); target.mkdir(mode=0o700)
         status, events, challenges = self.peer(mapping=mapping, plan=plan, comparison=comparison)
         self.assertNotEqual(status, 0); self.assertEqual(events[-1]['data']['code'], 'stale_plan')
         self.assertFalse(challenges); self.assertEqual(list(target.iterdir()), [])
+        replacement = events[-1]['data']['plan_validation']['components']
         # Changing only the selected mapping also invalidates preparation.
         mapping['items'][0]['directory'] = str(target.with_name('old-custom'))
         status, events, _ = self.peer(mapping=mapping, plan=plan, comparison=comparison)
         self.assertNotEqual(status, 0); self.assertEqual(events[-1]['data']['code'], 'stale_plan')
+        remapped = events[-1]['data']['plan_validation']['components']
+        for components in (initial, replacement, remapped):
+            self.assertRegex(components.get('secure_destinations', ''), r'^[0-9a-f]{64}$')
+            self.assertNotIn(str(target.parent), json.dumps(components))
+        self.assertEqual(len({row['secure_destinations'] for row in (initial, replacement, remapped)}), 3)
 
     def test_custom_destination_unsafe_and_case_collisions(self):
         private, public = self.fixture()

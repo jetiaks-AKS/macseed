@@ -242,9 +242,12 @@ broader Git and macOS 27 gates below remain separate from that completed repair 
   when a failure before file exchange leaves only `observed` and no publication receipt.
   Recovery currently cannot resolve this state. Verify that recovery preserves evidence,
   refuses changed or ambiguous state and allows a fresh Preview after safe resolution.
-- [ ] Complete the mandatory comprehensive Logging & Diagnostics Audit next.
-  Check diagnostic usefulness, privacy, completeness and performance across every
-  supported domain, including incomplete and uncertain recovery.
+- [ ] Qualify [Logging & Diagnostics A through D](docs/qualification/README.md#logging-and-diagnostics-corrective-d)
+  in hosted CI and manual Native acceptance after authorization. Check immediate
+  Quit and relaunch, history under load, Important and All, report-only incident
+  attribution, accessibility, copy and the Save panel. Keep publication on hold.
+- [ ] Decide technical-log retention limits and unresolved-incident protection
+  before enabling automatic removal. Preserve existing operator history.
 - [ ] Qualify native installer Stop timing and detached/privileged process
   quiescence; controlled real-Mac Stop cases and the historical Firefox smoke
   test do not prove universal safety.

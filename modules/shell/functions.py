@@ -1911,7 +1911,8 @@ def plan(value, home, **options):
 
 
 def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False, approvals=(), activation_approvals=(),
-            install_observation=None, starship_package=False, packages=(), item_state=None, completion_observation=None):
+            install_observation=None, starship_package=False, packages=(), item_state=None, completion_observation=None,
+            transition=None):
     def recheck(*, helper=helper, ignore_pending=()):
         observed = plan(value, home, helper=helper, cancelled=cancelled, ignore_pending=ignore_pending,
                         starship_package=starship_package, packages=packages)
@@ -1928,6 +1929,8 @@ def publish(value, home, *, expected=None, helper=None, cancelled=lambda: False,
         if approvals or activation_approvals:
             raise base.Invalid('target_changed')
         current.check_matching_completions(completion_observation, expected, item_state)
+        if transition is not None:
+            transition('shell_completion_transition_verified')
         # Both plans are entirely matching. Never enter any writer on this path.
         return False
     skipped = current.skipped
@@ -2050,6 +2053,7 @@ def main():
         print('scope', result.coverage, 'activation_unknown' if result.coverage == 'information' else 'source_prerequisite', sep='\t')
         return 0
     if command == 'apply':
+        transitions = []
         try:
             changed = publish(value, os.environ['HOME'], expected=os.environ.get('MACSEED_SHELL_EXPECTED_EVIDENCE'),
                               approvals=json.loads(os.environ.get('MACSEED_SHELL_SCRIPT_APPROVALS', '[]')),
@@ -2057,8 +2061,8 @@ def main():
                               install_observation=os.environ.get('MACSEED_STARSHIP_INSTALL_OBSERVATION'),
                               completion_observation=json.loads(os.environ.get('MACSEED_SHELL_COMPLETION_OBSERVATION', 'null')),
                               packages=os.environ.get('MACSEED_SHELL_INTEGRATION_PACKAGES', '').split(),
-                              item_state=os.environ.get('MACSEED_ITEM_STATE_DIR'))
-            print('changed' if changed else 'matching')
+                              item_state=os.environ.get('MACSEED_ITEM_STATE_DIR'), transition=transitions.append)
+            print('changed' if changed else 'matching' + (('\ntransition\t' + transitions[0]) if transitions else ''))
             return 0
         except base.PublicationUncertain as exc:
             print('changed\ndiagnostic\t' + base.failure_diagnostic(exc))

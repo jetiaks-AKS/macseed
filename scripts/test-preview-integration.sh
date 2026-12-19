@@ -361,7 +361,15 @@ if ! grep -Eq 'Duration +: [0-9]+s' "$TEST_ROOT/output" ||
     echo 'FAIL: Preview Duration missing from terminal or logger Summary' >&2
     ((TEST_FAILURES++))
 fi
-while IFS= read -r line; do assert_contains "$FIXTURE/logs/latest.log" "$line"; done < "$TEST_ROOT/expected-plan"
+# Technical history preserves every approved plan action in order. Item names,
+# private paths and observed/desired values remain on the local terminal.
+sed 's/: .*/ [item omitted]/' "$TEST_ROOT/expected-plan" > "$TEST_ROOT/expected-log-plan"
+sed -n 's/.*\(Would .*\)/\1/p' "$FIXTURE/logs/latest.log" > "$TEST_ROOT/log-plan"
+if ! cmp -s "$TEST_ROOT/expected-log-plan" "$TEST_ROOT/log-plan" ||
+   grep -Eq 'NewFolder|publisher\.absent|user\.name|icnv|Nlsv|OldCaptures|existing -> main' "$FIXTURE/logs/latest.log"; then
+    echo 'FAIL: projected actions changed or private plan data persisted' >&2
+    ((TEST_FAILURES++))
+fi
 if grep -Eq 'Installed *:|Skipped *:' "$TEST_ROOT/output" "$FIXTURE/logs/latest.log"; then
     echo 'FAIL: Bootstrap counters in Preview' >&2; ((TEST_FAILURES++))
 fi

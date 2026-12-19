@@ -680,7 +680,7 @@ configure_git() {
         if [[ $write_result -ne 0 ]]; then
             [[ $write_result -ne 3 ]] || MODULE_CHANGED=true
             declare -F verification_operation_hook >/dev/null &&
-                verification_operation_hook git-configuration "${GIT_CONFIGURATION_KEYS[$index]}" set_setting failure
+                verification_operation_hook git-configuration "${GIT_CONFIGURATION_KEYS[$index]}" set_setting failure publication_failed
             error "Git profile publication stopped; inspect the configuration and any retained predecessor before retry"
             return 2
         fi
@@ -737,13 +737,23 @@ configure_git() {
             error "Failed to inspect direct global Git configuration"
             return 2
         fi
+        local dependency_status="" editor_evidence
         if [[ "${GIT_GLOBAL_IMPLICIT[$index]}" != "${observed_implicit[$index]}" ||
               ${GIT_GLOBAL_COUNTS[$index]} -ne ${observed_counts[$index]} ||
               "${GIT_GLOBAL_VALUES[$index]}" != "${observed_values[$index]}" ||
               "${GIT_GLOBAL_ORIGINS[$index]}" != "${observed_origins[$index]}" ||
-              "$GIT_GLOBAL_WRITE_PATH" != "$observed_write_path" ]] ||
-           { [[ "$key" == core.editor ]] &&
-             [[ "$(printf '%s' "${GIT_CONFIGURATION_VALUES[$index]}" | python3 -B "$GIT_DOMAIN_DIR/preferences.py" editor)" != "$GIT_EDITOR_EVIDENCE" ]]; }; then
+              "$GIT_GLOBAL_WRITE_PATH" != "$observed_write_path" ]]; then
+            dependency_status=target_changed
+        elif [[ "$key" == core.editor ]]; then
+            if ! editor_evidence="$(printf '%s' "${GIT_CONFIGURATION_VALUES[$index]}" | python3 -B "$GIT_DOMAIN_DIR/preferences.py" editor)"; then
+                dependency_status=editor_unavailable
+            elif [[ "$editor_evidence" != "$GIT_EDITOR_EVIDENCE" ]]; then
+                dependency_status=target_changed
+            fi
+        fi
+        if [[ -n "$dependency_status" ]]; then
+            declare -F verification_application_operation_hook >/dev/null &&
+                verification_application_operation_hook git-configuration "$key" inspect skipped "$dependency_status"
             warning "Git setting changed or dependency unavailable: $key"
             warnings=true
             continue
@@ -754,7 +764,7 @@ configure_git() {
         operation_action=create
         if [[ "${GIT_CONFIGURATION_FORMS[$index]}" == preference ]]; then
             if ! printf '%s' "${GIT_CONFIGURATION_VALUES[$index]}" | python3 -B "$GIT_DOMAIN_DIR/preferences.py" apply "$key" "${GIT_PREF_PROOFS[$index]}"; then
-                declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" set_setting failure
+                declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" set_setting failure publication_failed
                 error "Git preference or provider changed during publication"
                 return 2
             fi
@@ -766,7 +776,7 @@ configure_git() {
             git_ignore_apply "$index" "${GIT_FILE_PROOFS[$index]}" "${GIT_FILE_BINDINGS[$index]}" "$observed_write_path"
             write_result=$?
             if [[ $write_result -ne 0 ]]; then
-                declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" set_setting failure
+                declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" set_setting failure publication_failed
                 error "Global Git ${GIT_CONFIGURATION_FORMS[$index]} file or binding changed during publication"
                 return 2
             fi
@@ -783,7 +793,7 @@ configure_git() {
             git_scalar_call scalar "$expected_path" "$key" "${planned[$index]}" "${observed_values[$index]}" "${GIT_CONFIGURATION_VALUES[$index]}" || write_result=$?
         fi
         if [[ $write_result -ne 0 ]]; then
-            declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" "$operation_action" failure
+            declare -F verification_operation_hook >/dev/null && verification_operation_hook git-configuration "$key" "$operation_action" failure execution_failed
             error "Failed to configure Git setting: $key"
             return 2
         fi

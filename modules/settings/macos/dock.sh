@@ -29,12 +29,12 @@ apply_dock_settings() {
         return 2
     fi
 
-    if [[ "$DEFAULTS_CONFIG_CHANGED" == true ]] && ! killall Dock >/dev/null 2>&1; then
-        error "Failed to restart Dock"
-        return 2
+    if [[ "$DEFAULTS_CONFIG_CHANGED" == true ]]; then
+        macos_restart_process dock Dock || return 2
     fi
 
     if ! check_dock; then
+        macos_operation dock scope verify failure postcondition_failed
         error "Failed to verify Dock"
         return 2
     fi

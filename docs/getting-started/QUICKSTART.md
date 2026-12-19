@@ -80,7 +80,8 @@ local files, not Git content. Manual transfer of reviewed `config/generated/`
 and optional `config/blueprint.conf` remains supported; without Blueprint the
 established all-inclusive behavior applies.
 
-Use `--verbose` for diagnostics and `logs/latest.log` for the latest run.
+Use `--verbose` for terminal diagnostics. See [CLI logging](../toolkit/CLI.md#output-logging-and-exit-status)
+for the latest saved snapshot, legacy locations and storage warnings.
 Ordinary CLI lifecycle exits are `0` success, `1` warnings, `2` errors; execution
 success is distinct from verified conformity. Comparison does not remove extras.
 

@@ -2403,33 +2403,53 @@ the catalog. [TODO](../TODO.md#deferred-tooling-and-maintenance) owns future wor
 
 ## Local logs and Diagnostic Report
 
-**Stage 16J completed.** Two logging levels remain independent:
+**Stage 16J completed.** The two logging levels remain independent.
 
-- **Core / CLI technical logs:** existing `modules/core/logger/logger.sh`,
-  `logs/history` and `logs/latest.log`; unchanged by Desktop logging.
-- **Desktop Operation Log:** typed, persisted, sanitized Protocol V1 records for
-  Capture Prepare/Execute, Bundle inspection, Restore Prepare/Execute and
-  Environment Status Compare. This is not a complete Core/CLI technical journal.
+- [Core / CLI technical logs](toolkit/CLI.md#output-logging-and-exit-status)
+  have local invocation IDs. A managed call can record the Desktop operation
+  UUID in the private technical file. A single operation can have several
+  invocations or no retained file. Desktop never reads or exports these files.
+- The Desktop Operation Log records a sanitized projection of
+  [Protocol V1 evidence](core/APPLICATION-INTERFACE.md#operation-local-diagnostic-evidence).
+  CoreRuntime starts a session for non-capability requests when logging is
+  configured. This includes Capture and its inspections, Bundle inspection,
+  Restore, Secure inventory and comparison, SSH review and Environment Check.
+  Result semantics stay with the workflow models.
 
-Desktop does not parse `latest.log`, CLI messages or raw stdout/stderr, merge these
-levels, add a third logger or extend Protocol V1 for correlation. The Desktop
-request ID identifies the operation; it does not prove linkage to a particular Core
-technical-log file. Workflow screens use short messages and the existing log viewer,
-never access to arbitrary Core logs. Application observation failures add a bounded
-typed projection of tool/probe, failure layer, duration, native exit or signal and
-confirmed quiescence. Raw output, argv, environment and file contents are excluded.
+Capability negotiation, startup before a session exists and Native readiness
+checks have no standalone operation journal. Opening Installer, Terminal or
+the App Store cannot establish installation, cancellation or the contents of
+an external session. A later Refresh, Preview or Check records its own Core
+observation only. An unavailable journal leaves a support gap even if the
+workflow itself succeeds.
+
+The projection separates native tool results, lifecycle causes and Protocol
+outcomes. Up to eight observation rows per event can carry tool, probe,
+failure layer, duration, native exit or signal and probe-specific quiescence.
+Damage, omission, truncation and unavailable storage are distinct where known.
+Challenge and retry events retain only approved progress facts. Arguments,
+credentials, responses, raw process text and file contents are excluded.
+Only the SSH Review result admits `reviewed`. A Secure Compare decision of
+`conflict` also appears in Important. Neither result establishes an import.
 
 ### Storage and completeness
 
 Foundation Application Support stores one typed NDJSON file per Core operation in
 `org.macseed.desktop/Operations`, with 0700 directories and 0600 files. Limits are
 8 MiB per journal, 16 KiB per record, 100 operations, 64 MiB total and 30-day
-retention. A reserved budget permits explicit truncation/finish records. Cleanup
-and confirmed **Clear Logs** delete only recognized inactive Store-owned journals;
-active journals, Core logs, Bundles and unrelated files are preserved.
+retention. Automatic cleanup considers recognized inactive schema 2 journals.
+Legacy and unrecognized files still consume space and can prevent a new session.
+Explicit, confirmed **Clear Logs** removes recognized inactive journals, including
+legacy history. Both paths preserve active journals and unrelated files. Neither
+consults recovery eligibility. Inactive incident evidence can be lost, including
+failed or damaged history with a recognized header. Preserve a needed sanitized
+snapshot before clearing. Neither path removes Core logs, recovery state or Bundles.
 
-Ownership, regular-file, hardlink and symlink checks protect storage; locks protect
-active journals across Store instances. Sanitization and append/read work run off
+Ownership, regular-file, hardlink and symlink checks protect storage. Locks protect
+active journals across Store instances. Each store rechecks the directory device
+and inode through a no-follow path walk and enumerates through the bound directory
+descriptor. If the path moves or points elsewhere, the journal becomes unavailable
+and the workflow retains its own outcome. Sanitization and append/read work run off
 MainActor with bounded ingress. Closed vocabularies and bounded evidence drop
 unknown/private values. Private item identities become per-operation local aliases;
 the private identity-to-alias mapping is not saved. Omitted evidence and truncation
@@ -2447,12 +2467,65 @@ conflicting or over-limit ownership leaves the domain unknown. Shell failure-pha
 codes, Check failure codes and before/possible-after-mutation execution statuses
 remain distinct from the overall process result and Verification verdict.
 
+New journals use schema 2. A finish binds the retained record count, explicit
+loss counters and SHA-256 of exact NDJSON bytes including the header and finish
+with its digest field zeroed. Readers check one schema throughout, monotonic
+sequences, terminal and launch evidence, signal or exit consistency and the
+finish proof. The writer syncs the finish body before appending its required
+newline, then checks final sync and close. A later successful read establishes
+which bytes survived. Sequence gaps are legal. An unchecked tail cannot establish
+completeness. A damaged history retains its safe prefix for investigation.
+History, Important, All and Diagnostic Report withhold the finish and derived
+summaries when the proof fails, including on damage after a parsed finish.
+This local check cannot authenticate a rewrite by the same account.
+
+Schema 1 remains readable without migration. Known historical outcomes remain
+visible with integrity unknown. A historical fallback `not_run` needs explicit
+support or established prelaunch rejection. A retained ordinary Restore
+predicate rules out a skipped Verification even in older history. A Secure
+Import package receipt alone cannot establish entry. Mixed and future schemas cannot
+establish a complete operation. A missing optional field stays unknown.
+Live and terminal copies with one unambiguous owner can explain the
+same issue. Distinct owners remain separate even for identical failure labels.
+The Desktop may compare a matching held Restore Preview with failed Execute
+diagnostics in memory and retain component-change flags. The comparison inputs
+are excluded from the request wire and from saved diagnostics. Only valid
+component pairs for this operation and expected plan yield flags. A missing
+pair leaves that input unknown. See the [Core contract](core/APPLICATION-INTERFACE.md#restore-plans-and-re-entry)
+for the inputs. Scoped effects,
+PKG predicates, SSH publication uncertainty and observed recovery restrictions
+do not grant execution, cleanup or retry authority.
+
+The transport reader selects typed summaries and causes before queuing the
+projection. The 256-record, 8 MiB backlog reserves space for primary domains,
+Stop, result and terminal evidence. Oversized input loses detail. Fixed fields
+and known bounded arrays still supply eligible facts. File and aggregate
+limits also reserve space for finalization. Repeated causes from different
+owners use ordinary capacity. Under pressure, distinct causes and changed
+effects can use the reserve even within one domain. Bounded summaries can
+replace repeated examples to retain an independent failure. The first
+occurrence of every possible cause cannot be guaranteed. Dropped events, unsupported events,
+malformed evidence, reductions and other omissions can coexist. Loss counters
+describe these limits and cannot reconstruct omitted items. Privacy exclusions
+alone do not count as evidence loss.
+
 Append and controlled sync preserve complete valid prefixes after a crash. A
 missing finish, invalid terminal evidence or damaged/partial tail does not establish
 success. Persistence failure changes diagnostic availability, not Capture, Restore
 or Status outcomes. Reopening history never retries or resumes a workflow. Signed
 application resources remain read-only; private Desktop log placement does not
 solve the separate packaged Core writable-workspace requirement.
+
+CoreRuntime tracks up to four open journal generations across operation changes.
+Further operations can run with logging unavailable. Quit waits for pending
+finalizers even after a terminal result. With approved Stop, five seconds cover
+the existing three-second escalation, one-second pipe collection and a second
+for scheduling. An operation still active cancels that Quit attempt. A separate
+two-second budget covers all remaining writers together. On expiry Quit may
+proceed without a confirmed finish. This limit bounds a storage stall and
+does not guarantee durability after interruption. Secure Check, comparison,
+inventory and SSH review use read-only guidance. Capture publication and
+Rebuild retain their respective change warnings.
 
 ### Viewer and history
 
@@ -2467,23 +2540,43 @@ corresponding operation, including when another flow ran more recently. Selectio
 reader cursor and disclosure state together; obsolete asynchronous reads cannot
 repopulate a different operation.
 
-**Important** shows deduplicated issues and key events. **All** provides access to
+**Important** prioritizes independent causes, blocked or unverified work,
+scoped changes, recovery restrictions and safe continuation. It groups known
+repeats by owner and cause. Cancellation and informational limits alone are
+not failures. **All** provides access to
 every saved event through bounded incremental pages, including earlier events
 outside the 512-record visible window. This does not recover records never saved
 because of truncation or omissions. The viewer can follow an active operation from
 Settings; disk reading stays off MainActor. Technical Details uses bounded native
 TextKit rendering and complete safe detail copying. Stop/Force Stop continues
-through the existing Runtime controls.
+through the existing Runtime controls. An active unfinished line ends this
+read without consuming it. Readers resume when new bytes arrive. An invalid
+or abandoned tail cannot trigger a non-advancing read loop.
 
 Summary separates **Process Result**, **Verification** and **Log completeness**.
-Only available counters are shown. Successful execution can coexist with incomplete
+Only available counters are shown. Selection, planned work, primary execution,
+manual installation requirements, auxiliary actions, Comparison and Verification
+keep their own units. A complete producer array can supply counts. A saved
+subset cannot. Capture Prepare selections never imply execution. A verification
+record can demonstrate partial detail without establishing a final status.
+Missing or lost status stays unconfirmed. Invalid, unavailable, incomplete,
+not applicable and explicit not-run evidence remain distinct. Complete
+Verification can have truncated details or a nonconforming verdict.
+Successful execution can coexist with incomplete
 Verification or an incomplete log; Log Incomplete is a neutral diagnostic limitation,
-not an execution error. Capture's `Verification: not_run` is expected and does not
-make its log incomplete. Known Capture observation codes, including `source_partial`
+not an execution error. Capture normally uses `not_applicable` and an explicit
+historical `not_run` remains readable. Neither makes its log incomplete.
+Known Capture observation codes, including `source_partial`
 and `no_supported_items`, survive both closed diagnostic allowlists. Omitted private
 payload fields are distinct from lost technical evidence; unknown/malformed codes,
 bounded evidence loss, dropped events, truncation and damage remain incomplete.
 Existing records with lost evidence are not retroactively declared complete.
+
+The viewer and export check each saved summary in its own units, including
+legacy data. A conflicting verdict or count invalidates that summary while
+independent facts remain available. Export retains evidence of a committed
+Bundle or configuration pair when a later claim denies the same publication.
+Backup and target receipts apply only to their own actions.
 
 ### Diagnostic Report snapshot and privacy
 
@@ -2494,6 +2587,10 @@ through the native save panel. **Refresh Report** explicitly creates a replaceme
 snapshot; incoming events do not silently change an open report. Cancelling Save
 writes nothing; a write error retains the snapshot and shows a safe error message.
 
+Report schema 2 places the outcome, scoped counts, integrity and loss evidence,
+independent causes and applicable continuation before chronological detail.
+Existing text exports remain snapshots. Desktop reads both journal versions
+and never imports a report as execution or recovery authority.
 An independent strict export allowlist projects already sanitized typed records.
 It includes available application/Core versions, report-host macOS version and Mac
 architecture, operation type/action/IDs/times, process exit/reason/terminal validity,
@@ -2502,8 +2599,18 @@ errors/warnings/skipped/unsupported and evidenced Graceful Stop/Force Stop facts
 Publication, possible target mutation and unknown-consequences flags appear only
 when recorded. Missing facts remain unknown rather than fabricated zero counts.
 
-Safe Shell/Check reason codes, predicates and diagnostic domains survive this
-second projection. Local item/record aliases and their domain lookup do not.
+For complete Restore details, `operation_record_count` counts source rows.
+`executed_count` and `failed_count` count primary actions by outcome.
+Manual installation and auxiliary restart activity remain separate.
+The importer and Bootstrap receipts for one SSH import retain their own
+owners and contribute once to the action total. Conflicting receipts or
+partial details withhold exact totals. Verification still counts its own
+predicates. Older histories retain their recorded units without conversion.
+
+The independent report projection admits approved causes, predicates, domains,
+effect and observation facts. It may number owners within a report to relate
+evidence for the same domain and record. These ordinals have no cross-report
+meaning. Raw record IDs, journal aliases and the lookup table stay private.
 
 Export excludes even local item aliases, user/object names, paths, filenames,
 repository names/remotes, setting contents, environment, SSH material, credentials,
@@ -2513,8 +2620,11 @@ the report boundary; sanitization is not merely regex replacement of dumped data
 No telemetry, automatic upload or implicit Core/CLI-log access is introduced.
 
 Generation streams existing reader pages off MainActor with bounded memory. Report
-text is capped at 256 KiB with explicit chronology omissions and retained summary;
-this report cap is separate from persistent-log truncation. Incomplete, damaged,
+text is capped at 256 KiB with at most 128 KiB of chronology. Up to 80 prioritized
+findings can retain late causes even when chronology is full. Summary and
+chronology omissions are reported separately. A cap cannot prove absence of
+other failures. The report cap is separate from persistent-log truncation.
+Incomplete, damaged,
 truncated and unavailable sources are stated honestly, including missing finish
 records. The report is an operation snapshot, not a crash dump or full machine inventory.
 

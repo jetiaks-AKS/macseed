@@ -104,7 +104,7 @@ screenshots_boolean_settings() {
     while IFS='|' read -r domain key type value || [[ -n "$domain$key$type$value" ]]; do
         [[ "$key" == disable-shadow || "$key" == show-thumbnail ]] || continue
         if [[ "$mode" == apply ]]; then
-            apply_defaults_record "$domain" "$key" "$type" "$value" || return 2
+            apply_defaults_record "$domain" "$key" "$type" "$value" screenshots || return 2
             continue
         fi
         check_defaults_record "$domain" "$key" "$type" "$value"
@@ -209,29 +209,37 @@ apply_screenshots_settings() {
     if [[ "$SCREENSHOTS_DIRECTORY_MISSING" == true ]]; then
         first_missing="$SCREENSHOTS_FIRST_MISSING"
         if ! mkdir -p "$SCREENSHOTS_DESTINATION"; then
-            [[ ! -d "$first_missing" ]] || MODULE_CHANGED=true
+            if [[ -d "$first_missing" ]]; then
+                MODULE_CHANGED=true
+                MACOS_CATEGORY_CHANGED=true
+            fi
+            macos_operation screenshots destination create_directory failure execution_failed
             error "Failed to create screenshots destination: $SCREENSHOTS_DESTINATION"
             return 2
         fi
         # Shared lifecycle flag is read by the calling module wrapper.
         # shellcheck disable=SC2034
         MODULE_CHANGED=true
+        # shellcheck disable=SC2034
+        MACOS_CATEGORY_CHANGED=true
         if ! screenshots_directory_state; then
+            macos_operation screenshots destination create_directory failure postcondition_failed
             error "Failed to verify screenshots destination: $SCREENSHOTS_DESTINATION"
             return 2
         fi
+        macos_operation screenshots destination create_directory success
     fi
     if [[ "$SCREENSHOTS_PREFERENCE_CHANGED" == true ]]; then
         screenshots_observe_location || return 2
-        apply_defaults_record com.apple.screencapture "$SCREENSHOTS_LOCATION_KEY" string "$SCREENSHOTS_DESTINATION" || return 2
+        apply_defaults_record com.apple.screencapture "$SCREENSHOTS_LOCATION_KEY" string "$SCREENSHOTS_DESTINATION" screenshots || return 2
         [[ "$DEFAULTS_RECORD_CHANGED" != true ]] || restart=true
     fi
     screenshots_boolean_settings apply || return 2
-    if [[ "$restart" == true ]] && ! killall SystemUIServer >/dev/null 2>&1; then
-        error "Failed to restart SystemUIServer"
-        return 2
+    if [[ "$restart" == true ]]; then
+        macos_restart_process screenshots SystemUIServer || return 2
     fi
     if ! check_screenshots; then
+        macos_operation screenshots scope verify failure postcondition_failed
         error "Failed to verify Screenshots"
         return 2
     fi

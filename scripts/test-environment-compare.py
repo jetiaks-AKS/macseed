@@ -2737,10 +2737,10 @@ class CompareTests(unittest.TestCase):
         self.blueprint.write_text('[categories]\n' + ''.join(f'{name}="{str(name in categories).lower()}"\n' for name in names) +
                                   f'[homebrew-packages]\n{packages}\n[homebrew-casks]\n{casks}\n[app-store]\n[vscode-extensions]\n[workspace-folders]\n[git-repositories]\n')
 
-    def payload(self, **overrides):
+    def payload(self, *, operation_id='compare-test', **overrides):
         parameters = {} if "bundle_path" in overrides else dict(generated_dir=str(self.generated), blueprint_path=str(self.blueprint))
         parameters.update(overrides)
-        return json.dumps(dict(protocol_version=1, operation_id='compare-test', operation='environment_compare', parameters=parameters)).encode()
+        return json.dumps(dict(protocol_version=1, operation_id=operation_id, operation='environment_compare', parameters=parameters)).encode()
 
     def invoke(self, **overrides):
         before = self.snapshot()
@@ -3225,6 +3225,99 @@ ProcessTree.stop = _fixture_denied_stop
         self.assertEqual(data['comparison']['verdict'], 'incomplete')
         self.assertEqual(data['verification']['status'], 'complete')
 
+    def inventory_observation(self, mode='normal', operation_id='compare-test'):
+        """A real Compare child and disposable brew, also used by the Native export test."""
+        self.assertIn(mode, ('normal', 'damaged', 'absent', 'contradiction'))
+        foreign = self.root / 'foreign-report'
+        stale = json.dumps(dict(tool='git', probe='configuration', reason='external_observation_deadline',
+                                phase='observation', duration_ms=1, quiescent=True)) + '\n'
+        foreign.write_text(stale)
+        foreign.chmod(0o600)
+        observed = self.root / 'inventory-call'
+        observed.unlink(missing_ok=True)
+        self.environment.update(MACSEED_OBSERVATION_REPORT=str(foreign), MACSEED_FOREIGN='PRIVATE_AMBIENT',
+                                TEST_INVENTORY=str(observed))
+        self.mock('brew', '''if [[ "$*" != "list --formula --full-name" || -n "$MACSEED_FOREIGN" ]]; then
+    echo unexpected >> "$TEST_MUTATIONS"
+    exit 99
+fi
+echo called > "$TEST_INVENTORY"
+echo PRIVATE_INVENTORY
+echo PRIVATE_INVENTORY_STDERR >&2
+exit 17''')
+        # Faults affect only the disposable copies, never the actual inventory read.
+        injection = None
+        if mode == 'damaged':
+            injection = self.project / 'bootstrap.sh'
+            original = injection.read_text()
+            injection.write_text(original.replace('#!/bin/bash', '''#!/bin/bash
+if [[ -n "$MACSEED_OBSERVATION_REPORT" ]]; then
+    echo PRIVATE_CORRUPT >> "$MACSEED_OBSERVATION_REPORT"
+fi''', 1))
+        elif mode == 'absent':
+            injection = self.project / 'modules/core/application-interface/reporting.py'
+            original = injection.read_text()
+            with injection.open('a') as stream:
+                stream.write("""
+class NoScratch:
+    @staticmethod
+    def TemporaryDirectory(*args, **kwargs):
+        raise OSError('PRIVATE_SCRATCH')
+tempfile = NoScratch
+""")
+        elif mode == 'contradiction':
+            injection = self.project / 'modules/verification/comparison.sh'
+            original = injection.read_text()
+            anchor = '    application_record comparison_summary '
+            self.assertEqual(original.count(anchor), 1)
+            injection.write_text(original.replace(anchor, '    CV_UNVERIFIED=0\n' + anchor))
+        try:
+            result, events = self.invoke(operation_id=operation_id)
+        finally:
+            if injection is not None:
+                injection.write_text(original)
+        self.assertTrue(all(row['operation_id'] == operation_id for row in events))
+        self.assertEqual(observed.read_text(), 'called\n')
+        self.assertEqual(foreign.read_text(), stale)
+        self.assertEqual(result.returncode, 2 if mode == 'contradiction' else 0, events)
+        self.assertEqual(events[-1]['type'], 'failed' if mode == 'contradiction' else 'completed')
+        for marker in ('PRIVATE_', str(self.root), 'macseed-observation-', 'external_observation_deadline'):
+            self.assertNotIn(marker, json.dumps(events))
+        return result, events
+
+    def test_inventory_observation_survives_compare_child(self):
+        baseline = None
+        for mode in ('normal', 'damaged', 'absent', 'contradiction'):
+            with self.subTest(mode=mode):
+                _, events = self.inventory_observation(mode)
+                if mode == 'contradiction':
+                    self.assertFalse(any(row['type'] == 'result' for row in events))
+                    data = events[-1]['data']
+                    self.assertEqual(data['code'], 'comparison_reporting_incomplete')
+                    self.assertIsNone(data.get('comparison'))
+                else:
+                    data = next(row['data'] for row in events if row['type'] == 'result')
+                    self.assertEqual(data['comparison']['counts']['unverified'], 1)
+                    self.assertEqual(data['comparison']['verdict'], 'incomplete')
+                    truth = (data['comparison'], data['verification'])
+                    if baseline is None:
+                        baseline = truth
+                    self.assertEqual(truth, baseline)
+                self.assertEqual(data['comparison_records'][0]['reason'], 'observation_failed')
+                self.assertEqual(data['verification']['status'], 'complete')
+                self.assertEqual(data['verification']['unverified_count'], 1)
+                if mode == 'absent':
+                    self.assertEqual(data.get('observation_status'), 'unavailable')
+                    self.assertNotIn('observation_diagnostics', data)
+                    continue
+                rows = data.get('observation_diagnostics', [])
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0], dict(tool='homebrew', domain='homebrew-packages', probe='inventory',
+                                               reason='external_observation_native', native_exit_code=17,
+                                               phase='observation', duration_ms=rows[0]['duration_ms'], quiescent=True))
+                self.assertEqual(data.get('observation_damaged', False), mode == 'damaged')
+                self.assertEqual(data.get('observation_status'), 'partial' if mode == 'damaged' else None)
+
     def test_unresolved_selection(self):
         self.write_blueprint(packages='unknown')
         data = self.comparison()
@@ -3294,6 +3387,36 @@ ProcessTree.stop = _fixture_denied_stop
         owned._record({'kind': 'comparison', 'domain': 'homebrew-packages', 'item_id': 'git'})
         self.assertEqual(owned.details['status'], 'truncated')
         self.assertEqual(owned.comparison_records, [])
+
+    def test_comparison_summary_must_match_its_own_rows(self):
+        self.environment['TEST_MODE'] = 'missing'
+        control = self.comparison()
+        self.assertEqual(control['comparison']['verdict'], 'differences_detected')
+        self.assertEqual(control['comparison']['counts']['missing'], 1)
+        # Corrupt only the final projection in this disposable Core. The
+        # independent GV pipe, counted items and actual observations survive.
+        source = self.project / 'modules/verification/comparison.sh'
+        original = source.read_text()
+        anchor = '    application_record comparison_summary '
+        self.assertEqual(original.count(anchor), 1)
+        summary = original[original.index(anchor):original.index('    application_record complete', original.index(anchor))]
+        for fault in ('CV_VERDICT="No differences detected"', 'CV_MISSING=2', 'duplicate',
+                      'application_record extra_status app-store available 1 ""', 'false_extra_count'):
+            with self.subTest(fault=fault):
+                injected = original.replace(summary, summary * 2 if fault == 'duplicate' else '    ' + fault + '\n' + summary)
+                if fault == 'false_extra_count':
+                    needle = '    application_record extra_status '
+                    self.assertEqual(original.count(needle), 1)
+                    injected = original.replace(needle, '    CV_EXTRA_STATES[i]=available CV_EXTRA_COUNTS[i]=1\n' + needle)
+                source.write_text(injected)
+                result, events = self.invoke()
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(any(row['type'] == 'result' for row in events))
+                failure = events[-1]['data']
+                self.assertEqual(failure['code'], 'comparison_reporting_incomplete')
+                self.assertIsNone(failure.get('comparison'))
+                self.assertEqual(failure['verification']['mismatch_count'], 1)
+                self.assertEqual(failure['comparison_records'][0]['comparison_kind'], 'missing')
 
     def test_invalid_and_truncated_reporting_fails_closed(self):
         entry = self.project / 'bootstrap.sh'

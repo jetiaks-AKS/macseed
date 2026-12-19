@@ -296,6 +296,25 @@ check_defaults_config() {
     [[ "$configured" == true ]]
 }
 
+# Report the individual step without logging the observed or intended value.
+macos_operation() {
+    if [[ -n "$1" && "${MACSEED_APPLICATION_EXECUTION:-false}" == true ]] &&
+       declare -F verification_application_operation_hook >/dev/null; then
+        verification_application_operation_hook "macos-$1" "$2" "$3" "$4" "${5:-}"
+    fi
+    return 0
+}
+
+macos_restart_process() {
+    local category="$1" process="$2"
+    if ! killall "$process" >/dev/null 2>&1; then
+        macos_operation "$category" "$process" restart_process failure restart_failed
+        error "Failed to restart $process"
+        return 2
+    fi
+    macos_operation "$category" "$process" restart_process success
+}
+
 # Single checked write shared by category files and resolved Screenshot paths.
 apply_defaults_record() {
     local domain="$1" key="$2" type="$3" value="$4"
@@ -303,7 +322,10 @@ apply_defaults_record() {
     DEFAULTS_RECORD_CHANGED=false
     check_defaults_record "$domain" "$key" "$type" "$value"
     record_result=$?
-    [[ $record_result -ne 2 ]] || return 2
+    if [[ $record_result -eq 2 ]]; then
+        macos_operation "${5:-}" "$domain/$key" inspect failure observation_failed
+        return 2
+    fi
     [[ $record_result -ne 0 ]] || return 0
 
     if [[ "$type" == bool ]]; then
@@ -313,17 +335,28 @@ apply_defaults_record() {
         esac
     fi
     if ! defaults write "$domain" "$key" "-$type" "$write_value"; then
+        macos_operation "${5:-}" "$domain/$key" set_preference failure execution_failed
         error "Failed to configure macOS preference: $domain $key"
         return 2
     fi
     # Shared lifecycle flag is read by the calling module wrapper.
     # shellcheck disable=SC2034
     MODULE_CHANGED=true
+    # shellcheck disable=SC2034
+    MACOS_CATEGORY_CHANGED=true
     DEFAULTS_RECORD_CHANGED=true
-    if ! check_defaults_record "$domain" "$key" "$type" "$value"; then
+    check_defaults_record "$domain" "$key" "$type" "$value"
+    record_result=$?
+    if [[ $record_result -ne 0 ]]; then
+        if [[ $record_result -eq 2 ]]; then
+            macos_operation "${5:-}" "$domain/$key" verify failure observation_failed
+        else
+            macos_operation "${5:-}" "$domain/$key" set_preference failure postcondition_failed
+        fi
         error "Failed to verify macOS preference: $domain $key"
         return 2
     fi
+    macos_operation "${5:-}" "$domain/$key" set_preference success
     return 0
 }
 
@@ -335,7 +368,7 @@ apply_defaults_config() {
     validate_defaults_config "$config_file" "${2:-}" || return 2
     while IFS='|' read -r domain key type value || [[ -n "$domain$key$type$value" ]]; do
         [[ -z "${domain// /}" ]] && continue
-        apply_defaults_record "$domain" "$key" "$type" "$value"
+        apply_defaults_record "$domain" "$key" "$type" "$value" "${2:-}"
         record_result=$?
         # Shared state is read by another sourced module.
         # shellcheck disable=SC2034

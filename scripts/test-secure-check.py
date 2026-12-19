@@ -201,11 +201,15 @@ class SecureCheckTests(unittest.TestCase):
         self.assertIsNone(result); self.assertEqual(events[-1]['data']['code'], 'secure_input_invalid'); self.assertFalse(challenges)
         mapping['items'][0]['selected'] = True
         result, events, challenges = self.check(mapping, expected_bundle_id='a' * 64)
-        self.assertIsNone(result); self.assertEqual(events[-1]['data']['code'], 'reference_changed'); self.assertFalse(challenges)
+        self.assertIsNone(result); self.assertEqual(events[-1]['data']['code'], 'reference_changed')
+        self.assertEqual(events[-1]['data']['freshness_check'], 'bundle')
+        self.assertEqual(events[-1]['data']['failure_class'], 'freshness'); self.assertFalse(challenges)
         def changed(*_):
             with self.archive.open('ab') as stream: stream.write(b'changed fixture')
         result, events, _ = self.check(mapping, answer=changed)
         self.assertIsNone(result); self.assertEqual(events[-1]['data']['code'], 'reference_changed')
+        self.assertEqual(events[-1]['data']['freshness_check'], 'bundle')
+        self.assertEqual(events[-1]['data']['failure_class'], 'freshness')
 
     def test_protected_saved_reference_matches_only_its_authenticated_destination(self):
         pair = self.fixture(protected=True, prepare=False)
@@ -367,6 +371,8 @@ class SecureCheckTests(unittest.TestCase):
         mapping['items'][0]['identity_id'] = 'a' * 64
         result, events, _ = self.check(mapping)
         self.assertIsNone(result); self.assertEqual(events[-1]['data']['code'], 'secure_target_changed')
+        self.assertEqual(events[-1]['data']['freshness_check'], 'secure_target')
+        self.assertEqual(events[-1]['data']['failure_class'], 'freshness')
         (self.stage / 'secure.age').unlink(); self.archive.unlink()
         fixtures.bundle.pack(self.stage, self.archive, '/Users/source')
         status, events, challenges = self.peer(operation='secure_check_inventory')

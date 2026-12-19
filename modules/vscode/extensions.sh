@@ -209,8 +209,9 @@ install_vscode_extension() {
 
     local extension="$1"
     local report field value
-    # Process-local facts; the public module status remains 0/1/2. The exact
-    # native status belongs to the existing Core technical log, not new V1 fields.
+    # Only a normal observed tool exit can populate the optional V1 field.
+    # A supervisor failure or synthesized fallback is a different outcome.
+    VSCODE_INSTALL_NATIVE_EXIT=""
     VSCODE_INSTALL_EXIT_CODE=2
     VSCODE_INSTALL_REASON=unknown
     VSCODE_INSTALL_DIAGNOSTIC_VALID=false
@@ -243,13 +244,22 @@ install_vscode_extension() {
         case "$field:$value" in
             reason:network_reset|reason:unknown|reason:vscode_install_deadline|reason:vscode_process_observation_failed|reason:vscode_quiescence_unconfirmed|reason:vscode_lifecycle_state_failed|reason:vscode_lifecycle_pending|reason:vscode_cli_delegation_unsupported|reason:cancelled|reason:vscode_process_interrupted)
                 VSCODE_INSTALL_REASON="$value" ;;
-            exit:*) [[ "$value" =~ ^[0-9]+$ && "$value" -le 255 ]] && VSCODE_INSTALL_EXIT_CODE="$value" ;;
+            exit:*)
+                if [[ "$value" =~ ^[0-9]+$ && "$value" -le 255 ]]; then
+                    VSCODE_INSTALL_EXIT_CODE="$value"
+                    VSCODE_INSTALL_NATIVE_EXIT="$value"
+                fi ;;
             reader:0) VSCODE_INSTALL_DIAGNOSTIC_VALID=true ;;
             quiescence:confirmed)
                 [[ "$VSCODE_INSTALL_SUPERVISED" != true ]] || VSCODE_INSTALL_QUIESCENT=true ;;
         esac
     done <<< "$report"
     [[ "$VSCODE_INSTALL_DIAGNOSTIC_VALID" == true ]] || VSCODE_INSTALL_REASON=unknown
+    if [[ "$VSCODE_INSTALL_DIAGNOSTIC_VALID" != true || "$VSCODE_INSTALL_EXIT_CODE" -ge 128 ||
+          ( "$VSCODE_INSTALL_SUPERVISED" == true && ( "$VSCODE_INSTALL_QUIESCENT" != true ||
+            ( "$VSCODE_INSTALL_REASON" != network_reset && "$VSCODE_INSTALL_REASON" != unknown ) ) ) ]]; then
+        VSCODE_INSTALL_NATIVE_EXIT=""
+    fi
     detail "VS Code CLI result: exit_code=$VSCODE_INSTALL_EXIT_CODE reason=$VSCODE_INSTALL_REASON"
 
     if [[ "$VSCODE_INSTALL_EXIT_CODE" -eq 0 ]] &&
@@ -349,7 +359,7 @@ install_vscode_extensions_timed() {
         install_vscode_extension "$extension"
 
         if [[ $? -ne 0 ]]; then
-            declare -F verification_application_operation_hook >/dev/null && verification_application_operation_hook vscode-extensions "$extension" install failure "$VSCODE_INSTALL_REASON"
+            declare -F verification_application_operation_hook >/dev/null && verification_application_operation_hook vscode-extensions "$extension" install failure "$VSCODE_INSTALL_REASON" "$VSCODE_INSTALL_NATIVE_EXIT"
             failures=2
             if declare -F application_stop_checkpoint >/dev/null; then application_stop_checkpoint "$failures"; fi
             # Unknown failures, signals and failed diagnostics are not proven

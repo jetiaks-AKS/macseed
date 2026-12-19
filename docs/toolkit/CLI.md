@@ -131,11 +131,34 @@ scope, not whole-Mac identity, runtime health or removal recommendations.
 
 ## Output, logging and exit status
 
-Normal output is compact; `--verbose` adds `detail` diagnostics. Shared message
+Normal output is compact. `--verbose` adds `detail` diagnostics. Shared message
 functions are `action`, `success`, `warning`, `error`, `info`, `detail`.
-History logs retain lifecycle diagnostics without making terminal output an API.
+The technical logger keeps approved lifecycle labels, counters, result codes
+and bounded source locations. Unapproved message text and control characters
+cannot introduce arbitrary log lines. Terminal output remains independent.
 
-- `logs/latest.log` is the latest run; `logs/history/` retains earlier runs.
+Each invocation creates an exclusive history file under `logs/history/` using
+the mode, local timestamp and a random invocation ID. New log directories use
+0700 and files use 0600. The logger checks ownership, parent and file identity,
+permissions, links and attachment. It synchronizes history and publishes a
+checked snapshot at `logs/latest.log` by atomic installation or exchange.
+An existing managed snapshot must match separately retained, inactive history.
+An unsafe or unknown destination can make logging unavailable.
+
+For recognized legacy layouts with safe ownership and write permissions, new
+history and latest may instead live under `logs/managed/`. Older files keep
+their contents and modes. Managed Capture uses disposable staging storage.
+Initialization, channel, write, sync, latest or close failure raises a technical
+warning without changing the workflow exit. Latest may still show an earlier run.
+
+Each new technical file is limited to 8 MiB. **Automatic pruning is disabled.**
+The proposed policy would trim oldest recognized inactive successful history
+after 30 days or above 100 files or 64 MiB total. Protect the current latest
+source, active runs, unresolved incidents, warnings, failures, interruptions,
+incomplete or damaged records, legacy history and foreign objects. These
+exceptions can keep usage above the proposed budget. Approval and reliable
+incident identification are required before deletion is enabled.
+
 - Check / Bootstrap lifecycle summaries count checked modules, installed/skipped
   outcomes, warnings, errors and duration as applicable.
 - Discovery uses Modules Processed, Warnings, Errors and Duration. Processed counts

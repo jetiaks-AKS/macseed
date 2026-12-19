@@ -13,7 +13,7 @@ source "$PROJECT_ROOT/modules/core/common/common.sh"
 source "$PROJECT_ROOT/modules/core/logger/logger.sh"
 source "$PROJECT_ROOT/modules/discovery/discovery.sh"
 
-LOG_FILE="$TEST_ROOT/summary.log"
+LOG_DIR="$TEST_ROOT/logs"
 START_TIME=""
 
 pass() { echo "PASS: $1"; }
@@ -38,13 +38,21 @@ verify_summary() {
     local result
     local output
 
-    : > "$LOG_FILE"
+    local started="$START_TIME" header
+    init_logger
+    [[ "$LOGGER_STATUS" == active ]] || { fail "logger initialization"; return; }
+    header="$(wc -l < "$LOG_FILE")"
+    START_TIME="$started"
     # Run directly so counter mutations cannot hide in a subshell.
     show_summary > "$TEST_ROOT/terminal"
     toolkit_exit_code
     result=$?
     output="$(cat "$TEST_ROOT/terminal")"
-    sed 's/^[^ ]* [^ ]* //' "$LOG_FILE" > "$TEST_ROOT/log-body"
+    close_logger "$result"
+    [[ "$LOGGER_STATUS" == closed ]] && cmp -s "$LOG_FILE" "$LOG_DIR/latest.log" ||
+        fail "$label: history or latest publication"
+    # Compare every Summary line, excluding only the writer header and finish record.
+    tail -n "+$((header + 1))" "$LOG_FILE" | sed '$d; s/^[^ ]* [^ ]* //' > "$TEST_ROOT/log-body"
 
     if [[ "$before" == "$MODULES_CHECKED/$INSTALLED_COUNT/$SKIPPED_COUNT/$WARNING_COUNT/$ERROR_COUNT/$MODULE_CHANGED" &&
           $result -eq $expected_status && "$output" == *"$headline"* ]] &&

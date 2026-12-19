@@ -367,7 +367,12 @@ class ExtensionRestoreTests(unittest.TestCase):
                          ('complete', 4, 2))  # Includes the independent Workspace folder.
         operations = [r for r in verification['details']['operation_records'] if r['domain'] == 'vscode-extensions']
         self.assertEqual([r['outcome'] for r in operations], ['noop', 'success', 'failure', 'failure', 'success'])
-        self.assertTrue(all(set(r) == {'record_id', 'domain', 'item_id', 'action', 'outcome', 'reason'} for r in operations))
+        required = {'record_id', 'domain', 'item_id', 'action', 'outcome', 'reason'}
+        for row in operations:
+            evidence = dict(phase='apply', failure_class='execution', severity='error', effect_scope='external',
+                            effect_status='unknown', native_exit_code=42) if row['outcome'] == 'failure' else {}
+            self.assertEqual(set(row), required | set(evidence))
+            self.assertEqual({key: row[key] for key in evidence}, evidence)
         self.assertEqual([r['reason'] for r in operations if r['outcome'] == 'failure'], ['network_reset', 'network_reset'])
         fresh = self.fixture.plan_result()
         by_id = {r['item_id']: r for r in fresh['plan'] if r['domain'] == 'vscode-extensions'}
@@ -387,6 +392,7 @@ class ExtensionRestoreTests(unittest.TestCase):
         self.assertEqual(next(r for r in failures if r['domain'] == 'vscode-extensions')['reason'], 'unknown')
         self.assertNotIn('publisher.independent', (self.root / 'attempts').read_text())
         logs = b'\n'.join(p.read_bytes() for p in (self.fixture.project / 'logs/history').glob('bootstrap-*.log'))
+        self.assertEqual(next(r for r in failures if r['domain'] == 'vscode-extensions')['native_exit_code'], 37)
         self.assertIn(b'exit_code=37 reason=unknown', logs)
         for data in (result.stdout, result.stderr, logs):
             for private in (SECRET.encode(), b'https://marketplace.invalid', b'/Users/private', b'Cookie:'):

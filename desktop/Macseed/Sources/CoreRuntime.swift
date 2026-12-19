@@ -9,6 +9,25 @@ enum GracefulStopState: String { case idle, requested, accepted, unavailable, de
     }
 }
 enum CoreRuntimeState: String { case idle, launching, running, completed, failed, cancelled }
+enum CoreQuitOutcome { case ready, loggingTimedOut, operationStillActive }
+
+extension CoreOperation {
+    var quitGuidance: String {
+        switch self {
+        case .bundleInspect, .restorePrepare:
+            "The read-only inspection will stop. Prepare a fresh Rebuild Preview before rebuilding."
+        case .capturePrepare:
+            "The scan will stop. Scan this Mac again before another attempt."
+        case .captureExecute:
+            "Capture will stop. A published file or temporary state may remain. Scan again before another attempt."
+        case .restoreExecute:
+            "Completed changes may remain. Inspect current state before another rebuild."
+        case .capabilities, .captureIdentityInspect, .captureScriptInspect, .environmentCompare,
+             .secureRestoreCompare, .secureRestoreInventory, .sshRestoreReview, .secureCheckInventory, .secureCheckCompare:
+            "The read-only check will stop. Check again to inspect current state."
+        }
+    }
+}
 struct OperationLogReference: Sendable {
     let id: UUID
     let operationID: String
@@ -61,6 +80,13 @@ extension CoreSecureChallenge: Identifiable {
     private var logSession: OperationLogSession?
     private var logGeneration = UUID()
     private var logFinished = false
+    // Persistence owns its generation until the store acknowledges completion.
+    // A blocked writer must not create an unbounded line of waiting sessions.
+    private static let maximumOpenLogs = 4
+    private var openLogs = Set<UUID>()
+    var needsQuitWait: Bool { isActive || !openLogs.isEmpty }
+    var activeQuitToken: UUID? { isActive ? logGeneration : nil }
+    private var quitting = false
     private var coreProductVersion: String?
     init(resolver: CoreLocationResolver = CoreLocationResolver(), operationLogs: OperationLogStore? = .shared,
          secureClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -89,7 +115,7 @@ extension CoreSecureChallenge: Identifiable {
     }
 
     func start(_ request: CoreRequest, location: CoreLocation? = nil) {
-        guard !isActive else { return }
+        guard !isActive, !quitting else { return }
         var comparison: Data?
         if case .captureExecute(_, _, let expected, _) = request.command,
            operation == .capturePrepare, state == .completed, latestResult?.data?["prepared_capture_id"]?.string == expected {
@@ -120,7 +146,11 @@ extension CoreSecureChallenge: Identifiable {
         logFinished = false
         operationLogStatus = .inactive
         let log: OperationLogSession?
-        if request.command.operation != .capabilities, let operationLogs {
+        if request.command.operation != .capabilities, operationLogs != nil, openLogs.count >= Self.maximumOpenLogs {
+            operationLogStatus = .unavailable
+            log = nil
+        } else if request.command.operation != .capabilities, let operationLogs {
+            openLogs.insert(generation)
             operationLogStatus = .recording
             log = operationLogs.begin(request, coreVersion: coreProductVersion) { [weak self] status in
                 Task { @MainActor in
@@ -145,12 +175,9 @@ extension CoreSecureChallenge: Identifiable {
                 self.error = failure
                 termination = CoreProcessOutcome(terminal: nil, exitCode: nil, signalled: false, error: failure,
                     stderr: CoreStderrDiagnostics(), cancellationRequested: false, processLaunched: false)
-                state = .failed
                 self.transport = nil
-                if let log {
-                    let status = await log.finish(nil, error: failure, processLaunched: false)
-                    if logGeneration == generation { logFinished = true; operationLogStatus = status }
-                }
+                finalize(log, generation: generation, outcome: termination, error: failure)
+                state = .failed
                 return
             }
             let producer = Task<CoreProcessOutcome, Never> {
@@ -204,7 +231,7 @@ extension CoreSecureChallenge: Identifiable {
                 events.append(event)
                 if events.count > 256 { events.removeFirst(); historyTruncated = true }
                 if let phase = event.phase { currentPhase = phase }
-                if event.type == "result" { latestResult = event }
+                if event.type == "result" { latestResult = event } // Provisional until terminal validation.
                 if let mutation = event.data?["target_mutation_may_have_started"]?.boolean {
                     mutationMayHaveStarted = mutationMayHaveStarted == true || mutation
                 }
@@ -215,6 +242,9 @@ extension CoreSecureChallenge: Identifiable {
             }
             let outcome = await producer.value
             termination = outcome
+            // A partial Compare result can legitimately precede a failure. Only
+            // a single result with a confirmed success terminal is authoritative.
+            if outcome.error != nil || outcome.terminal?.type != "completed" { latestResult = nil }
             restoreIdentityInventory = outcome.restoreIdentityInventory
             sshReview = outcome.sshReview
             secureCheck = outcome.secureCheck
@@ -249,9 +279,24 @@ extension CoreSecureChallenge: Identifiable {
             if let log {
                 let terminalError: CoreRuntimeError? = outcome.terminal?.type == "failed" && outcome.terminal?.isCancellation == false
                     ? .coreFailure(outcome.terminal?.code ?? "unknown_failure") : nil
-                let status = await log.finish(outcome, error: outcome.error ?? terminalError)
-                if logGeneration == generation { logFinished = true; operationLogStatus = status }
+                finalize(log, generation: generation, outcome: outcome, error: outcome.error ?? terminalError)
             }
+        }
+    }
+    private func finalize(_ log: OperationLogSession?, generation: UUID, outcome: CoreProcessOutcome?, error: CoreRuntimeError?) {
+        guard let log else { return }
+        logSession = nil
+        // Do not retain private inventory, Secure Check or comparison data for
+        // the lifetime of a blocked writer.
+        let process = outcome.map {
+            CoreProcessOutcome(terminal: $0.terminal, exitCode: $0.exitCode, signalled: $0.signalled, error: $0.error,
+                stderr: $0.stderr, cancellationRequested: $0.cancellationRequested, processLaunched: $0.processLaunched)
+        }
+        Task { [weak self] in
+            let status = await log.finish(process, error: error)
+            guard let self else { return }
+            self.openLogs.remove(generation)
+            if self.logGeneration == generation { self.logFinished = true; self.operationLogStatus = status }
         }
     }
     @discardableResult func requestGracefulStop() -> Bool {
@@ -291,7 +336,42 @@ extension CoreSecureChallenge: Identifiable {
         return true
     }
     func cancelSecureChallenge(_ challenge: CoreSecureChallenge) { _ = respond(to: challenge, with: .cancel) }
-    func waitForCompletion() async { await work?.value }
+    func waitForOperation() async { await work?.value }
+    func waitForCompletion() async {
+        let generation = logGeneration
+        await waitForOperation()
+        await waitForLogs([generation], timeout: .seconds(2))
+    }
+    private func waitForLogs(_ generations: Set<UUID>, timeout: Duration) async {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !openLogs.isDisjoint(with: generations), ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    // Stop escalation takes three seconds and pipe collection allows another
+    // second. Leave one second for scheduling. Never detach an uncollected
+    // operation. A separate two-second drain covers all outstanding writers,
+    // regardless of generation. Absent finish evidence stays incomplete.
+    func prepareForQuit(stopping approved: UUID? = nil) async -> CoreQuitOutcome {
+        // A new operation may have started while AppKit's confirmation ran.
+        guard !isActive || approved == activeQuitToken else { return .operationStillActive }
+        quitting = true
+        if isActive {
+            if !stopping { cancel() }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while isActive, ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if isActive { quitting = false; return .operationStillActive }
+        }
+        await waitForLogs(openLogs, timeout: .seconds(2))
+        guard openLogs.isEmpty else {
+            if openLogs.contains(logGeneration), operationLogStatus == .recording { operationLogStatus = .incomplete }
+            return .loggingTimedOut
+        }
+        return .ready
+    }
     func operationLogHistory() async throws -> [OperationLogHistory] { try await operationLogs?.history() ?? [] }
     var operationLogStore: OperationLogStore? { operationLogs }
     func operationLogReference(matching id: String?) -> OperationLogReference? {

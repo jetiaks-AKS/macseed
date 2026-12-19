@@ -217,6 +217,8 @@ struct RestoreTaskPresentation {
             verification: records("verification_records"), coverage: records("coverage_records"), diagnostics: records("diagnostics"))
         let operations = events.filter { $0.type == "operation_record" }.compactMap(\.data) + records("operation_records")
         let verification = events.filter { $0.type == "verification_record" }.compactMap(\.data) + records("verification_records")
+        let allCoverage = events.filter { $0.type == "coverage_record" }.compactMap(\.data) + records("coverage_records")
+        let owners = restoreDiagnosticOwners(operations + verification + allCoverage)
         let lifecycle = events.filter { $0.type == "execution_event" }.compactMap(\.data) + records("module_outcomes")
         let restarts = plan.plan.filter(\.isAuxiliaryRestart)
         // Core executes sequentially. A new activity replaces the previous one;
@@ -470,8 +472,7 @@ struct RestoreTaskPresentation {
                     let key = (record["domain"]?.string ?? "") + "|" + (record["item_id"]?.string ?? "") + "|" + (record["predicate"]?.string ?? "")
                     latest[key] = record
                 }
-                let coverage = (events.filter { $0.type == "coverage_record" }.compactMap(\.data) + records("coverage_records"))
-                    .filter { domainScope.contains($0["domain"]?.string ?? "") }
+                let coverage = allCoverage.filter { domainScope.contains($0["domain"]?.string ?? "") }
                 let diagnostics = events.filter { $0.type == "diagnostic_record" }.compactMap(\.data) + records("diagnostics")
                 for scope in domainScope {
                     // Attribute a restart only with action-specific evidence. A failed
@@ -483,8 +484,6 @@ struct RestoreTaskPresentation {
                             && record["action"]?.string == CoreRestorePreparation.Row.restartAction
                             && ["failure", "warning"].contains(record["outcome"]?.string ?? "")
                     }
-                    let scopedRecords = (operations + verification + coverage).filter { $0["domain"]?.string == scope }
-                    let recordIDs = Set(scopedRecords.compactMap { $0["record_id"]?.string })
                     let scopeItems = items.filter { $0.sourceDomain == scope }
                     let explainedItemIDs = Set(scopeItems.filter { $0.resultGroup == "Needs Attention" }.compactMap { task -> String? in
                         guard let index = Int(task.id.replacingOccurrences(of: "restore-", with: "")), plan.plan.indices.contains(index) else { return nil }
@@ -498,12 +497,12 @@ struct RestoreTaskPresentation {
                     let unresolvedCoverage = coverage.contains { $0["domain"]?.string == scope && $0["disposition"]?.string == "unresolved" }
                     let independentDiagnostics = diagnostics.filter { diagnostic in
                         guard ["error", "warning"].contains(diagnostic["severity"]?.string ?? ""),
-                              let owner = diagnostic["record_id"]?.string, recordIDs.contains(owner) else { return false }
-                        let linked = scopedRecords.first { $0["record_id"]?.string == owner }
+                              let owner = diagnostic["record_id"]?.string, let linked = owners[owner],
+                              linked["domain"]?.string == scope else { return false }
                         let code = diagnostic["code"]?.string ?? ""
-                        if code == "operation_failed", let linked, explainsRestart(linked) { return false }
+                        if code == "operation_failed", explainsRestart(linked) { return false }
                         let explainedCode = ["operation_failed", "confirmed_mismatch", "observation_failed", "unsupported_predicate", "prerequisite_unmet"].contains(code)
-                        return !explainedCode || !explainedItemIDs.contains(linked?["item_id"]?.string ?? "")
+                        return !explainedCode || !explainedItemIDs.contains(linked["item_id"]?.string ?? "")
                     }
                     let independentDiagnostic = !independentDiagnostics.isEmpty
                     let unexplainedScope = lifecycle.contains { record in
@@ -796,13 +795,12 @@ struct RestoreVerificationSummary {
                   let item = row["item_id"]?.string, !item.isEmpty,
                   let predicate = row["predicate"]?.string, !predicate.isEmpty,
                   row["conformity"]?.string == "verified", row["support"]?.string == "supported",
-                  let id = row["record_id"]?.string, !id.isEmpty else { return false }
+                  let id = row["record_id"]?.string, !id.isEmpty, ids.insert(id).inserted else { return false }
             if domain == CoreRestorePreparation.secureDomain && item == CoreRestorePreparation.secureItem {
                 guard !packageSeen, predicate == "identity_set_matches_package" else { return false }
                 packageSeen = true
                 return true
             }
-            guard ids.insert(id).inserted else { return false }
             count += 1
             return true
         }

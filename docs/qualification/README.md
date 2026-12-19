@@ -263,7 +263,8 @@ topology case remain applicable within their
 recorded scopes. The audit added no Native controls or diagnostic fields.
 Real mounted-DMG interruption, unobserved detached or privileged services, power
 loss, packaged recovery and independent professional security review remain open.
-The separate Logging & Diagnostics Audit remains mandatory.
+The [subsequent diagnostics checkpoint](#logging-and-diagnostics-corrective-a)
+has separate evidence.
 
 ### Corrective A Core safety
 
@@ -317,8 +318,92 @@ request admission only. A separate 512-function fixture exceeded the existing
 Canonical lint, Bash syntax and whitespace checks passed. These are disposable
 local fixtures. Hosted qualification, representative
 real-Mac recovery, independent security review and packaged clean-Mac gates
-remain open. Functional scope stays frozen until Alpha / Early Access. The
-mandatory comprehensive Logging & Diagnostics Audit is next.
+remain open. Functional scope stays frozen until Alpha / Early Access.
+
+## Logging and Diagnostics Corrective A
+
+The December 16, 2026 audit is accepted. This checkpoint covers groups 1 and 2
+on the working tree based on `92bcbd8`. The sanitized audit stays in private
+development storage. The [technical logger](../toolkit/CLI.md#output-logging-and-exit-status),
+[Core evidence](../core/APPLICATION-INTERFACE.md#operation-local-diagnostic-evidence)
+and [Desktop projections](../DESKTOP.md#local-logs-and-diagnostic-report) have
+separate owners.
+
+| Local boundary | Focused evidence |
+|---|---|
+| Technical log | Real logger in isolated roots, concurrent and same-second runs, permissions, links, displaced files, interrupted writes, sync/close faults, restricted content, Summary and independent exit/JSONL |
+| Ownership and Verification | Secure package and ordinary records, contradictory summaries, missing or duplicated owners, incomplete evidence, valid independent outcomes and retained predecessor |
+| Causes and effects | Capture and Restore freshness, Shell transition, PKG predicates, VS Code backup and target, macOS restart and directory, SSH and Git, observation damage and limits, cancellation and cleanup |
+| Native | Production Core projectors with synthetic inputs, non-contiguous V1 sequence, two same-domain failures, legacy fields, reopened journal, Important/All, independent report projection and exact copy/save bytes |
+
+**LOCAL PASS** for 68 distinct Python cases across 11 suites through
+`scripts/test.sh`, the dedicated Discovery Summary harness, and four supervised
+Native selections in OperationLogTests, DiagnosticReportTests and
+OperationLogViewTests. Canonical lint, Bash and changed Python syntax checks
+passed. The mixed report fixture uses synthetic importer evidence and does
+not perform a real mixed recovery.
+
+**NOT RUN** for full local regression, hosted CI, manual UI, real-Mac
+interruption and packaged qualification. Automatic technical-log pruning is
+disabled. The next checkpoint covers completion integrity and support.
+
+## Logging and Diagnostics Corrective B
+
+Groups 3 and 4 continue the same unpublished working tree based on `92bcbd8`.
+[Protocol V1](../core/APPLICATION-INTERFACE.md#events-completion-and-mutation)
+retains increasing sequences with gaps. [Desktop diagnostics](../DESKTOP.md#local-logs-and-diagnostic-report)
+own the dual journal reader, schema 2 finish proof, bounded Quit and schema 2
+report. The private implementation record includes seven synthetic incident and
+success reports. No historical outcome was reconstructed from a fixture.
+
+| Local boundary | Focused evidence |
+|---|---|
+| Supervised OperationLogTests | Explicit, missing and malformed Verification, late independent causes under queue, byte, depth, node, record, file and total limits, damaged records, failed finish sync, active partial lines, legacy and future schemas |
+| Supervised CoreRuntimeTests and Restore Refresh cancellation | Every operation's result contract, independent effects on failure, immediate Quit with slow, failed and overlapping finalization, read-only guidance, Graceful Stop and secure context |
+| Focused Presentation and Restore request budget | Local history entry points, 93 selected items, disposable Secure Compare, cancellation before import, prelaunch rejection, stale inputs, launched interruption and privacy |
+| Supervised OperationLogViewTests and DiagnosticReportTests | Important and All, independent causes, continuation, summary units, overload, privacy, exact snapshot bytes, Capture and Shell freshness, changed Homebrew completion, VS Code staging and recovery refusal, failed and successful mixed Rebuild projections |
+| Canonical shell harnesses | Blueprint selector, dry-run CLI and Preview integration close the three outstanding Corrective A harnesses |
+
+**LOCAL PASS** within these boundaries. Production projectors used isolated
+inputs. No installation, external handoff or real interruption is certified.
+**NOT RUN** for full local regression, hosted CI, manual Native acceptance,
+real-Mac recovery, distribution and final Security & Privacy qualification.
+The retention decision, performance work and separate 512-function Preview
+investigation remain open.
+
+## Logging and Diagnostics Corrective C
+
+The integrated review found six blocking cases on the local A+B tree at
+`92bcbd8`. All six reproduced before correction and passed focused local
+checks afterwards. [Core](../core/APPLICATION-INTERFACE.md#completion-and-publication)
+rejects conflicting requirement evidence before verified Recovery disposition,
+distinguishes interrupted Verification from a skip, checks Comparison against
+its own rows and waits for Capture cleanup before announcing success.
+[Desktop](../DESKTOP.md#viewer-and-history) withholds conflicting summaries
+and unchecked outcomes. Scoped publication evidence survives conflicting
+claims and legal sequence gaps. Reopened reports, Copy and Save used the
+same snapshot. The seven earlier synthetic examples retained their meaning.
+
+This evidence covers disposable fixtures. The remaining six findings at
+that checkpoint are covered by Corrective D below.
+
+## Logging and Diagnostics Corrective D
+
+Focused local fixtures cover directory displacement, SSH Review completion
+and cancellation, Secure Compare conflict visibility, and independent failures
+under queue, storage and report limits. The [Core evidence contract](../core/APPLICATION-INTERFACE.md#completion-and-publication)
+keeps Check observations local to a dispatch and separates Restore actions,
+receipts, postchecks and final conformity. Only proven Preview differences
+receive component flags in [Desktop diagnostics](../DESKTOP.md#storage-and-completeness).
+
+The mixed Restore simulation uses generated V1 input with a failed Shell
+recheck, a later matching predicate and a separate Settings staging failure.
+It checks the same operation across Result, reopened history, Important, All
+and immutable export, with high-volume, success and missing-evidence controls.
+These fixtures establish no historical incident facts or production loss rate.
+Manual Native acceptance, hosted CI,
+real interruption and recovery, packaging and independent security
+qualification remain separate gates.
 
 ## Reports
 

@@ -40,6 +40,20 @@ enum CoreOperation: String, Codable, CaseIterable, Sendable {
     case sshRestoreReview = "ssh_restore_review"
     case environmentCompare = "environment_compare"
     case secureCheckInventory = "secure_check_inventory", secureCheckCompare = "secure_check_compare"
+
+    // Compare can publish a partial observation before a reference failure.
+    // Read-only Refresh can be cancelled after its provisional Preview arrives.
+    func acceptsResult(before terminal: String, cancelled: Bool = false) -> Bool {
+        switch self {
+        case .environmentCompare: return ["completed", "failed", "cancelled"].contains(terminal)
+        case .restorePrepare: return terminal == "completed" || terminal == "cancelled" || (terminal == "failed" && cancelled)
+        case .capabilities, .bundleInspect, .capturePrepare, .captureExecute,
+             .captureIdentityInspect, .captureScriptInspect, .restoreExecute,
+             .secureRestoreCompare, .secureRestoreInventory, .sshRestoreReview,
+             .secureCheckInventory, .secureCheckCompare:
+            return terminal == "completed"
+        }
+    }
 }
 
 struct CoreCaptureSelection: Codable, Equatable, Sendable {
@@ -313,7 +327,10 @@ struct CoreRequest: Sendable {
     let shellCompletion: Bool
     let shellSettings: Bool
     let shellPlaintextIDs: [String]?
-    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false, shellCompletion: Bool = false, homebrewEnvironment: Bool = false, starship: Bool = false, shellIntegrations: Bool = false, starshipActivationIDs: [String] = []) {
+    // Local comparison only. Never encoded into a V1 request or manifest.
+    let expectedPlanComponents: [String: String]?
+    init(_ command: CoreCommand, operationID: String = UUID().uuidString, externalIdentityPaths: [String] = [], restoreDestinations: CoreRestoreDestinations? = nil, sshApprovals: CoreSSHApprovals? = nil, shellScriptIDs: [String] = [], shellScriptSelection: [String]? = nil, shellScriptPolicy: String? = nil, shellScriptPaths: [String] = [], shellPlaintextIDs: [String]? = nil, shellSettings: Bool = false, shellCompletion: Bool = false, homebrewEnvironment: Bool = false, starship: Bool = false, shellIntegrations: Bool = false, starshipActivationIDs: [String] = [], expectedPlanComponents: [String: String]? = nil) {
+        self.expectedPlanComponents = expectedPlanComponents
         self.command = command
         self.operationID = operationID
         self.externalIdentityPaths = externalIdentityPaths
@@ -567,11 +584,35 @@ struct CoreEventStream {
     private var receivedBytes = 0
     private(set) var lastSequence = 0
     private(set) var terminal: CoreEvent?
-    private(set) var receivedResult = false
+    private let operation: CoreOperation?
+    private var result: [String: CoreJSON]?
     private var started = false
     private var buffer = Data()
-    init(operationID: String) {
+    init(operationID: String, operation: CoreOperation? = nil) {
         self.operationID = operationID
+        self.operation = operation
+    }
+    // The result and terminal may both carry evidence. A repeated snapshot
+    // must agree. In particular Compare can report an unsuccessful observation
+    // twice. Progress, optional fields and the terminal's own status are separate.
+    private func validateTerminal(_ event: CoreEvent) throws {
+        guard let result else {
+            if event.type == "completed" { throw CoreRuntimeError.invalidLifecycle }
+            return
+        }
+        guard operation?.acceptsResult(before: event.type, cancelled: event.isCancellation) ?? (event.type == "completed") else {
+            throw CoreRuntimeError.invalidLifecycle
+        }
+        guard let data = event.data else { return }
+        for key in ["read_only", "publication_started", "publication_occurred", "target_mutation_may_have_started",
+                    "unknown_consequences", "independent_work_completed", "execution_status", "bootstrap_status",
+                    "secure_restore_status", "warning_count", "error_count", "verification", "comparison",
+                    "records", "comparison_records", "extra", "summary", "selected_item_counts",
+                    "effect_scope", "effect_status", "recovery_reason"] {
+            if let original = result[key], let repeated = data[key], original != repeated {
+                throw CoreRuntimeError.invalidLifecycle
+            }
+        }
     }
     mutating func append(_ bytes: Data, receive: (CoreEvent) throws -> Void) throws {
         receivedBytes += bytes.count
@@ -591,8 +632,11 @@ struct CoreEventStream {
                 started = event.type == "started"
             } else if event.type == "started" { throw CoreRuntimeError.invalidLifecycle }
             if event.type == "failed", event.code == nil { throw CoreRuntimeError.malformedEvent }
-            if event.type == "result" { receivedResult = true }
-            if event.type == "completed", !receivedResult { throw CoreRuntimeError.invalidLifecycle }
+            if event.type == "result" {
+                guard result == nil else { throw CoreRuntimeError.invalidLifecycle }
+                result = event.data ?? [:]
+            }
+            if event.isTerminal { try validateTerminal(event) }
             lastSequence = event.sequence
             if event.isTerminal { terminal = event }
             try receive(event)

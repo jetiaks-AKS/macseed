@@ -100,35 +100,91 @@ enum OperationLogVisibility {
 struct OperationLogReport: Sendable {
     var loading = true
     var unavailable = false
-    var damaged = false
+    var damaged = false {
+        didSet {
+            if damaged { withholdSummary() }
+        }
+    }
+    mutating func withholdSummary() {
+        incomplete = true
+        summaries.removeAll()
+        keys.removeAll { $0.kind == .finish }
+    }
     var incomplete = false
     var truncated = false
     var keys: [OperationLogRecord] = []
     var summaries: [OperationLogRecord] = []
-    var issues: [String: Int] = [:]
+    // Keep identities local. Only the closed label is rendered.
+    struct Issue: Sendable, Equatable {
+        var domain: String?
+        var owner: String?
+        var identity: String
+        var code: String?
+        var label: String
+        var priority: Int
+        var guidance: String?
+    }
+    private(set) var issues: [Issue] = []
+    private(set) var effects: Set<String> = []
+    private(set) var conflictingResult = false
+    var checkedFinish: OperationLogRecord? {
+        guard !damaged, !conflictingResult else { return nil }
+        return summaries.last { $0.kind == .finish }
+    }
     var overflow = 0
     var keyOverflow = 0
-    var verificationIssues: [String: String] = [:]
+    var verificationIssues: [String: String] {
+        guard !conflictingResult else { return [:] }
+        let totals = OperationLogPresentation.totals(summaries)
+        guard !totals.conflict, let counts = totals.counts["verification"] else { return [:] }
+        var result: [String: String] = [:]
+        for (key, label) in ["mismatch_count": "item did not match", "unsupported_count": "unsupported requirement",
+                             "unresolved_count": "unresolved requirement", "unverified_count": "unverified requirement",
+                             "warning_count": "warning", "error_count": "error"] {
+            guard let count = counts[key], count > 0 else { continue }
+            result[key] = key == "mismatch_count" ? "Verification: \(count) \(count == 1 ? "item" : "items") did not match" :
+                "Verification: \(count) \(label)\(count == 1 ? "" : "s")"
+        }
+        return result
+    }
+    private mutating func retain(_ issue: Issue) {
+        if issue.owner != nil && issues.contains(where: { $0.identity == issue.identity }) { return }
+        if issues.count == 64 {
+            overflow += 1
+            // Later primary causes must survive a flood of repeated summaries
+            // or secondary warnings. Prefer a new domain over another example.
+            guard let lowest = issues.map(\.priority).min(), issue.priority >= lowest else { return }
+            let domains = Dictionary(grouping: issues, by: \.domain)
+            let byLabel = Dictionary(grouping: issues, by: \.label)
+            let repeatIndex = issues.lastIndex { $0.priority == lowest && (byLabel[$0.label]?.count ?? 0) > 1 }
+            let duplicate = repeatIndex ?? issues.lastIndex { $0.priority == lowest && (domains[$0.domain]?.count ?? 0) > 1 }
+            guard issue.priority > lowest || (byLabel[issue.label] == nil && repeatIndex != nil) || (domains[issue.domain] == nil && duplicate != nil),
+                  let victim = duplicate ?? issues.lastIndex(where: { $0.priority == lowest }) else { return }
+            issues.remove(at: victim)
+        }
+        issues.append(issue)
+    }
     mutating func receive(_ record: OperationLogRecord) {
         guard OperationLogSanitizer.valid(record) else { damaged = true; return }
         incomplete = incomplete || record.omitted == true || record.incomplete == true
-        truncated = truncated || record.client == .truncated
-        if ["result", "completed", "failed", "cancelled"].contains(record.eventType ?? "") || record.kind == .finish {
-            // Retain latest records by type/section, bounded independently of All.
-            summaries.removeAll { $0.kind == record.kind && $0.eventType == record.eventType && $0.facts?.codes["section"] == record.facts?.codes["section"] }
+        truncated = truncated || record.client == .truncated || (record.losses?["truncated"] ?? 0) > 0
+        if record.kind == .header || record.kind == .finish || ["result", "completed", "failed", "cancelled"].contains(record.eventType ?? "") {
             if summaries.count < 32 { summaries.append(record) }
-        }
-        for facts in [record.facts].compactMap({ $0 }) + (record.evidence ?? []) where facts.codes["section"] == "verification" {
-            for (key, label) in ["mismatch_count": "item did not match", "unsupported_count": "unsupported requirement", "unresolved_count": "unresolved requirement", "unverified_count": "unverified requirement", "warning_count": "warning", "error_count": "error"] {
-                if let count = facts.counts[key] {
-                    verificationIssues[key] = count > 0 ? (key == "mismatch_count" ? "Verification: \(count) \(count == 1 ? "item" : "items") did not match" : "Verification: \(count) \(label)\(count == 1 ? "" : "s")") : nil
-                }
+            let totals = OperationLogPresentation.totals(summaries)
+            if !totals.invalidScopes.isEmpty { incomplete = true }
+            if totals.conflict {
+                conflictingResult = true
+                incomplete = true
             }
         }
-        if let issue = OperationLogPresentation.issue(record) {
-            if issues[issue] != nil || issues.count < 64 { issues[issue, default: 0] += 1 }
-            else { overflow += 1 }
+        for facts in [record.facts].compactMap({ $0 }) + (record.evidence ?? []) {
+            let effect = OperationLogPresentation.effects(facts)
+            if !effect.isEmpty && !effects.contains(effect) {
+                if effects.count < 32 { effects.insert(effect) }
+                else { overflow += 1 }
+            }
         }
+        for issue in OperationLogPresentation.issues(record) { retain(issue) }
         if record.kind == .header || record.kind == .finish ||
             ["phase_started", "phase_completed", "completed", "failed", "cancelled"].contains(record.eventType ?? "") {
             if keys.count >= 32 { keys.remove(at: keys.first?.kind == .header ? 1 : 0); keyOverflow += 1 }
@@ -148,6 +204,7 @@ private struct OperationLogSelection {
     var generation = UUID()
     var rows: [OperationLogRow] = []
     var finish: OperationLogRecord?
+    var pendingTailID: OperationLogRow.ID?
     var unavailable = false
     var incomplete = true
     var truncated = false
@@ -279,11 +336,21 @@ private struct OperationLogSelection {
             while true {
                 try Task.checkCancellation()
                 let page = try await store.page(id, after: cursor)
+                let advanced = page.cursor.offset > (cursor?.offset ?? 0)
                 for record in page.records { report.receive(record) }
                 changed = changed || !page.records.isEmpty || page.damaged
                 cursor = page.cursor
                 report.damaged = report.damaged || page.damaged
+                if page.atEnd && !page.active && report.checkedFinish == nil && !report.conflictingResult {
+                    // A cleanly cut schema 2 file can lack its entire proof.
+                    if report.summaries.first?.schema == 2 { report.withholdSummary(); changed = true }
+                }
                 if page.atEnd || page.damaged { break }
+                // An active writer can expose just a prefix of the next line.
+                if !advanced {
+                    if !page.active { report.damaged = true; changed = true }
+                    break
+                }
             }
             report.loading = false
             return OperationLogReportBatch(report: report, cursor: cursor, changed: changed)
@@ -295,7 +362,25 @@ private struct OperationLogSelection {
                 let batch = try await worker.value
                 guard !closed, !Task.isCancelled, readEpoch == token, selectedID == id else { return }
                 reportCursor = batch.cursor
-                if batch.changed { selection.report = batch.report }
+                if batch.changed {
+                    var next = selection
+                    next.report = batch.report
+                    next.truncated = next.truncated || batch.report.truncated
+                    if batch.report.damaged || batch.report.conflictingResult {
+                        next.finish = nil; next.incomplete = true
+                        next.rows.removeAll { $0.record.kind == .finish }
+                        next.pendingTailID = nil
+                    } else if let confirmed = batch.report.checkedFinish {
+                        next.finish = confirmed
+                        next.incomplete = batch.report.incomplete || damaged || omissions || confirmed.terminalValid != true
+                        if let rowID = next.pendingTailID {
+                            next.pendingTailID = nil
+                            next.rows.append(OperationLogRow(id: rowID, record: confirmed))
+                            if next.rows.count > Self.visibleLimit { next.rows.removeFirst(); next.earlierEvents = true }
+                        }
+                    }
+                    selection = next
+                }
             } catch {
                 if !closed, !Task.isCancelled, readEpoch == token {
                     selection.report.loading = false; selection.report.unavailable = true
@@ -315,24 +400,36 @@ private struct OperationLogSelection {
                 let initial = cursor == nil
                 let page = try await readPage(id, cursor, tail)
                 guard !closed, !Task.isCancelled, readEpoch == token, selectedID == id else { return }
-                if page.records.isEmpty && !page.damaged {
+                if !page.damaged && (page.records.isEmpty || page.cursor.offset <= (cursor?.offset ?? 0)) {
                     cursor = page.cursor
                     if unavailable { unavailable = false }
-                    if hasMore != !page.atEnd { hasMore = !page.atEnd }
+                    if !page.atEnd && !page.active { damaged = true; incomplete = true }
+                    if hasMore { hasMore = false }
                     break // Idle polling must not invalidate disclosure layouts.
                 }
                 var next = selection
                 if initial { next.earlierEvents = page.records.first?.kind != .header }
                 cursor = page.cursor; next.unavailable = false; damaged = page.damaged; next.hasMore = !page.atEnd && !page.damaged
-                for record in page.records {
+                for var record in page.records {
                     let rowID = OperationLogRow.ID(operation: id, revision: next.generation, ordinal: ordinal)
-                    next.rows.append(OperationLogRow(id: rowID, record: record)); ordinal += 1
+                    ordinal += 1
+                    if page.cursor.tailOnly && record.kind == .finish {
+                        guard let confirmed = next.report.checkedFinish else { next.pendingTailID = rowID; continue }
+                        record = confirmed
+                    }
+                    next.rows.append(OperationLogRow(id: rowID, record: record))
                     if record.kind == .finish { next.finish = record }
-                    if record.client == .truncated { next.truncated = true }
+                    if record.client == .truncated || (record.losses?["truncated"] ?? 0) > 0 { next.truncated = true }
                     if record.omitted == true { omissions = true }
                 }
                 if next.rows.count > Self.visibleLimit { next.rows.removeFirst(next.rows.count - Self.visibleLimit); next.earlierEvents = true }
-                next.incomplete = damaged || omissions || next.finish == nil || next.finish?.incomplete == true || next.finish?.terminalValid != true
+                if damaged || next.report.damaged || next.report.conflictingResult {
+                    next.finish = nil
+                    next.rows.removeAll { $0.record.kind == .finish }
+                    next.pendingTailID = nil
+                }
+                next.incomplete = damaged || omissions || next.report.incomplete || next.finish == nil ||
+                    next.finish?.incomplete == true || next.finish?.terminalValid != true
                 selection = next
                 if page.atEnd || page.damaged { break }
             }
@@ -428,23 +525,92 @@ enum OperationLogPresentation {
             facts.codes["code"] != nil || facts.codes["reason"] != nil ||
             (facts.counts["warning_count"] ?? 0) > 0 || (facts.counts["error_count"] ?? 0) > 0 ||
             (facts.counts["unsupported_count"] ?? 0) > 0 || (facts.counts["mismatch_count"] ?? 0) > 0 ||
-            facts.codes.values.contains { ["skipped", "unsupported", "unresolved", "mismatch", "failure", "failed", "blocked", "conflict", "warning"].contains($0) }
+            !problems(in: facts).isEmpty
         }
     }
-    static func issue(_ record: OperationLogRecord) -> String? {
-        guard OperationLogSanitizer.valid(record) else { return nil }
-        if let client = record.client, [.gracefulStopDelivered, .gracefulStopDeliveryFailed, .forceStopRequested].contains(client) { return title(record) }
-        let facts = [record.facts].compactMap { $0 } + (record.evidence ?? [])
-        let problems = facts.flatMap { facts in
-            facts.codes.filter { ["severity", "state", "outcome", "conformity", "support", "disposition"].contains($0.key) &&
-                ["warning", "error", "failed", "failure", "blocked", "conflict", "unsupported", "unresolved", "mismatch", "skipped"].contains($0.value) }.map(\.value)
+    fileprivate static func effects(_ facts: OperationLogFacts) -> String {
+        var labels = ["directory_created", "backup_published", "target_published", "postcheck_failed", "cleanup_failed"]
+            .filter { facts.flags[$0] == true }
+        if let scope = facts.codes["effect_scope"], let status = facts.codes["effect_status"],
+           ["committed", "unknown", "not_committed", "failed"].contains(status) {
+            labels.append(scope + "=" + status)
         }
-        guard !problems.isEmpty || record.eventType == "failed" else { return nil }
-        let reason = record.facts?.codes["code"] ?? record.facts?.codes["reason"]
-        let domain = record.facts?.codes["domain"]
-        let source = record.kind == .finish ? "Process" : record.eventType == "verification_record" ? "Verification" :
-            record.eventType == "coverage_record" ? "Scope" : record.eventType == "diagnostic_record" ? "Diagnostic" : "Execution"
-        return ([source, domain, Array(Set(problems)).sorted().joined(separator: ", ").isEmpty ? "Failed" : Array(Set(problems)).sorted().joined(separator: ", "), reason].compactMap { $0 }).joined(separator: " · ")
+        if facts.flags["publication_occurred"] == true && facts.codes["effect_scope"] == nil {
+            labels.append("publication_occurred")
+        }
+        if facts.flags["target_mutation_may_have_started"] == true { labels.append("target_mutation_may_have_started") }
+        if facts.flags["unknown_consequences"] == true { labels.append("unknown_consequences") }
+        if facts.flags["changed"] == true { labels.append("changed") }
+        guard !labels.isEmpty else { return "" }
+        return ([facts.codes["domain"]].compactMap { $0 } + labels).joined(separator: " · ")
+    }
+
+    private static func cancellation(_ record: OperationLogRecord) -> Bool {
+        record.eventType == "cancelled" ||
+            (record.eventType == "failed" && ["cancelled", "secure_cancelled"].contains(record.facts?.codes["code"] ?? ""))
+    }
+
+    private static let problemFields = ["severity", "state", "status", "outcome", "conformity", "support", "disposition",
+                                        "comparison_kind", "dependency_status", "script_status", "decision"]
+    private static let problemValues: Set<String> = ["warning", "error", "failed", "failure", "blocked", "conflict", "unsupported",
+        "unresolved", "mismatch", "unverified", "skipped", "missing", "differing", "unknown_difference",
+        "observation_error", "external_action_required", "incompatible", "unsafe_target"]
+    private static func problems(in facts: OperationLogFacts) -> [String] {
+        let codes = facts.codes
+        if codes["disposition"] == "information" || (codes["severity"] == "info" && codes["code"] == "shell_activation_unknown") { return [] }
+        return problemFields.compactMap { codes[$0] }.filter { problemValues.contains($0) }
+    }
+    fileprivate static func issues(_ record: OperationLogRecord) -> [OperationLogReport.Issue] {
+        if record.client == .gracefulStopDeliveryFailed {
+            return [.init(domain: nil, owner: nil, identity: "client", code: nil, label: title(record), priority: 2, guidance: nil)]
+        }
+        guard record.kind == .event else { return [] }
+        var result: [OperationLogReport.Issue] = []
+        let rows = [record.facts ?? OperationLogFacts()] + (record.evidence ?? [])
+        for (index, facts) in rows.enumerated() {
+            let codes = facts.codes, section = codes["section"]
+            let problem = problems(in: facts)
+            let reason = codes["code"] ?? codes["reason"]
+            let failed = index == 0 && record.eventType == "failed" && !cancellation(record)
+            let blocked = facts.flags["eligible_at_inspection"] == false ||
+                ["unknown", "active", "foreign", "incomplete"].contains(codes["resource_state"] ?? "") ||
+                facts.flags["unknown_consequences"] == true || codes["effect_status"] == "unknown"
+            guard !problem.isEmpty || failed || blocked || codes["failure_class"] != nil ||
+                  (section == "diagnostic" && reason != nil && codes["severity"] != "info") ||
+                  section == "observation_diagnostics" else { continue }
+            let source: String
+            switch section ?? record.eventType {
+            case "verification_record", "verification_records", "verification": source = "Verification"
+            case "coverage_record", "coverage_records": source = "Scope"
+            case "diagnostic_record", "diagnostic", "diagnostics", "observation_diagnostics": source = "Diagnostic"
+            case "comparison", "comparison_records": source = "Comparison"
+            case "plan", "conditions": source = "Preview"
+            default: source = "Execution"
+            }
+            let domain = codes["domain"]
+            let owner = facts.references["record_id"]
+            let identity = [owner, source, domain, reason, codes["phase"], codes["action"], codes["predicate"],
+                            codes["effect_scope"]].map { $0 ?? "" }.joined(separator: "/")
+            let generic = reason == "operation_failed" || reason == "module_failed" ||
+                reason == "bootstrap_failed" || domain == "orchestration" && codes["action"] == "execute"
+            let serious = blocked || failed || codes["failure_class"] != nil ||
+                problem.contains { ["failure", "failed", "error", "blocked", "conflict"].contains($0) }
+            let priority = generic ? 0 : serious ? 3 : problem.contains("skipped") ? 1 : 2
+            let evidence = ["stage", "action", "predicate", "comparison_kind", "condition", "freshness_check",
+                            "delta_class", "recovery_reason", "external_lifecycle_cause"].compactMap { codes[$0] }
+            var parts = [source]
+            if let domain { parts.append(domain) }
+            if let reason { parts.append(reason) }
+            if reason == nil {
+                parts += Set(problem).sorted()
+                if problem.isEmpty { parts.append(blocked ? "Needs Attention" : "Failed") }
+            }
+            for value in evidence where value != "none" && !parts.contains(value) { parts.append(value) }
+            result.append(.init(domain: domain, owner: owner, identity: identity, code: reason,
+                                label: parts.joined(separator: " · "), priority: priority,
+                                guidance: DiagnosticSupport.continuation(facts)))
+        }
+        return result
     }
     static func timeline(_ rows: [OperationLogRow], mode: OperationLogTimelineMode) -> [OperationLogTimelineGroup] {
         var result: [OperationLogTimelineGroup] = []
@@ -470,31 +636,50 @@ enum OperationLogPresentation {
     static func counterLabel(_ key: String) -> String {
         ["selected_count": "Selected", "selected_domains": "Selected areas", "selected_items": "Selected items", "verified_count": "Verified",
          "mismatch_count": "Mismatches", "error_count": "Errors", "warning_count": "Warnings", "unverified_count": "Unverified",
-         "unsupported_count": "Unsupported", "unresolved_count": "Unresolved"][key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
+         "unsupported_count": "Unsupported", "unresolved_count": "Unresolved", "secure_identity_count": "SSH Keys",
+         "executed_count": "Successful", "failed_count": "Failed", "planned_count": "Planned",
+         "manual_count": "Manual", "auxiliary_count": "Auxiliary"][key] ?? key.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+    static func totals(_ records: [OperationLogRecord]) -> DiagnosticSupport.Totals {
+        let safe = records.filter { OperationLogSanitizer.valid($0) }
+        let operation = safe.first { $0.kind == .header }?.operation
+        var totals = DiagnosticSupport.Totals()
+        var resultSeen = false, terminalSeen = false
+        for record in safe {
+            if record.runtimeError == "invalid_lifecycle" { totals.conflict = true; break }
+            guard record.kind == .event, let type = record.eventType,
+                  ["result", "completed", "failed", "cancelled"].contains(type) else { continue }
+            if terminalSeen || (resultSeen && !(operation?.acceptsResult(before: type, cancelled: cancellation(record)) ?? (type == "completed"))) {
+                totals.conflict = true; break
+            }
+            terminalSeen = type != "result"
+            if type == "completed" { continue }
+            var current = DiagnosticSupport.Totals()
+            if let root = record.facts { current.receive(root, operation: operation) }
+            for facts in record.evidence ?? [] where facts.codes["section"] != nil {
+                current.receive(facts, operation: operation)
+            }
+            // A cancelled read-only refresh invalidates its provisional Preview.
+            current.reconcile()
+            if !resultSeen || operation == .restorePrepare || current.verification != nil ||
+                !current.counts.isEmpty || !current.invalidScopes.isEmpty { totals = current }
+            if current.conflict { break }
+            if type == "result" { resultSeen = true }
+        }
+        return totals
     }
     static func counterGroups(_ records: [OperationLogRecord]) -> [OperationLogCounterGroup] {
-        let safe = records.filter { OperationLogSanitizer.valid($0) }
-        // Counts belong to their persisted source sequence/section; never sum
-        // overlapping evidence or reinterpret a failed process as no changes.
-        var summaries: [String: (Int, OperationLogFacts)] = [:]
-        for record in safe where ["result", "completed", "failed", "cancelled"].contains(record.eventType ?? "") {
-            for facts in [record.facts].compactMap({ $0 }) + (record.evidence ?? []) where !facts.counts.isEmpty {
-                let section = facts.codes["section"] ?? record.eventType ?? "result"
-                guard ["result", "completed", "failed", "cancelled", "summary", "verification", "comparison", "verification_details", "records"].contains(section) else { continue }
-                if let prior = summaries[section], prior.0 == record.sequence {
-                    var combined = prior.1
-                    combined.counts.merge(facts.counts) { _, latest in latest }
-                    summaries[section] = (prior.0, combined)
-                } else { summaries[section] = (record.sequence ?? 0, facts) }
+        let snapshot = totals(records)
+        guard !snapshot.conflict else { return [] }
+        let counts = snapshot.counts
+        let titles = ["selection": "Selection", "plan": "Preview", "execution": "Execution", "comparison": "Comparison",
+                      "verification": "Verification", "manual": "Manual installation", "auxiliary": "Auxiliary actions"]
+        return ["selection", "plan", "execution", "comparison", "verification", "manual", "auxiliary"].compactMap { scope in
+            guard let group = counts[scope], !group.isEmpty, let title = titles[scope] else { return nil }
+            let counters = group.keys.sorted().map { key in
+                OperationLogCounterGroup.Counter(id: key, title: counterLabel(key), value: group[key]!)
             }
-        }
-        return summaries.keys.sorted().map { section in
-            let facts = summaries[section]!.1
-            let title = ["failed": "Execution", "completed": "Execution", "cancelled": "Execution", "result": "Operation", "summary": "Selection" ][section]
-                ?? section.replacingOccurrences(of: "_", with: " ").capitalized
-            return OperationLogCounterGroup(id: section, title: title, counters: facts.counts.keys.sorted().map {
-                OperationLogCounterGroup.Counter(id: $0, title: counterLabel($0), value: facts.counts[$0]!)
-            })
+            return OperationLogCounterGroup(id: scope, title: title, counters: counters)
         }
     }
     static func summary(_ records: [OperationLogRecord]) -> [String] {
@@ -513,36 +698,33 @@ enum OperationLogPresentation {
     static func importantIssues(_ report: OperationLogReport) -> [String] {
         let reasons = Set(summary(report.summaries).filter { $0.hasPrefix("Reason: ") }.map { String($0.dropFirst(8)) })
         let finish = report.summaries.last { $0.kind == .finish }
-        let failed = outcome(finish) == "Failed" || report.summaries.contains { $0.kind == .event && $0.eventType == "failed" }
-        var lines = Set<String>()
-        // Counters remain in the summary. Keep specific Verification limitations
-        // here, without repeating generic Errors/Warnings over those findings.
-        for key in report.verificationIssues.keys.sorted() {
-            if ["error_count", "warning_count"].contains(key), report.verificationIssues.keys.contains(where: {
+        let partial = report.damaged || finish?.terminalValid == false || report.summaries.contains {
+            $0.kind == .event && ["failed", "cancelled"].contains($0.eventType ?? "")
+        }
+        let primary = report.issues.filter { $0.priority > 0 }
+        var lines: [String] = []
+        var guidance = Set<String>()
+        for issue in report.issues.sorted(by: { $0.priority > $1.priority }) {
+            if let action = issue.guidance { guidance.insert(action) }
+            if issue.code == "operation_failed", let owner = issue.owner,
+               primary.contains(where: { $0.owner == owner && $0.domain == issue.domain }) { continue }
+            if issue.domain == nil, let code = issue.code, reasons.contains(code),
+               issue.label == "Execution · " + code { continue }
+            // The run-level failure already appears in the summary. Keep an
+            // unrelated module failure if no owner can tie it to a specific cause.
+            if issue.domain == "orchestration", issue.priority == 0, reasons.contains("bootstrap_failed") { continue }
+            lines.append(issue.label)
+        }
+        let verificationIssues = report.verificationIssues
+        for key in verificationIssues.keys.sorted() {
+            if ["error_count", "warning_count"].contains(key), verificationIssues.keys.contains(where: {
                 ["mismatch_count", "unsupported_count", "unresolved_count", "unverified_count"].contains($0)
             }) { continue }
-            lines.insert(report.verificationIssues[key]!)
+            lines.append(verificationIssues[key]!)
         }
-        for issue in report.issues.keys.sorted() {
-            let parts = issue.components(separatedBy: " · ")
-            let source = parts.first ?? ""
-            let domain = parts.first { OperationLogSanitizer.vocabularies["domain"]?.contains($0) == true }
-            let code = parts.last.flatMap { OperationLogSanitizer.reasons.contains($0) ? $0 : nil }
-            if domain == nil, ["Execution", "Process"].contains(source) {
-                if let code, reasons.contains(code) { continue } // Already explained once in summary.
-                if code == nil && failed && parts.dropFirst().flatMap({ $0.components(separatedBy: ", ") }).allSatisfy({ ["Failed", "failed", "failure", "error"].contains($0) }) { continue }
-            }
-            if source == "Verification", code == nil, domain == nil,
-               parts.contains(where: { $0.contains("mismatch") }), report.verificationIssues["mismatch_count"] != nil { continue }
-            // Keep domains and Verification/execution sources distinct. Exact
-            // repeated records do not imply multiple independent user problems.
-            if let code {
-                // A reason is one finding per source/domain, even if several
-                // records describe its warning/failure at different levels.
-                lines.insert([source, domain, code].compactMap { $0 }.joined(separator: " · "))
-            } else { lines.insert(issue) }
-        }
-        return lines.sorted()
+        if partial || !lines.isEmpty { lines.append(contentsOf: report.effects.sorted()) }
+        lines.append(contentsOf: guidance.sorted())
+        return lines
     }
     static func diagnosticStatus(incomplete: Bool, truncated: Bool, unavailable: Bool, recording: Bool) -> String {
         unavailable ? "Log unavailable" : truncated ? "Log truncated · Incomplete" : recording ? "Log recording" : incomplete ? "Log incomplete" : "Log complete"
@@ -579,16 +761,36 @@ enum OperationLogPresentation {
         }
     }
     static func verification(_ finish: OperationLogRecord?) -> String {
-        guard let finish, OperationLogSanitizer.valid(finish) else { return "Verification not established" }
-        switch finish.verificationStatus {
-        case "complete": return finish.detailStatus == "complete" ? "Verification complete" : "Verification complete · Details incomplete"
-        case "partial", "truncated", "invalid": return "Verification incomplete"
+        guard let finish, OperationLogSanitizer.valid(finish), finish.runtimeError != "invalid_lifecycle" else {
+            return "Verification not established"
+        }
+        return verification(status: finish.verificationStatus, details: finish.detailStatus)
+    }
+    private static func verification(status: String?, details: String?) -> String {
+        switch status {
+        case "complete":
+            switch details {
+            case "complete": return "Verification complete"
+            case "truncated": return "Verification complete · Details truncated"
+            case "invalid": return "Verification complete · Details invalid"
+            case nil: return "Verification complete · Details unknown"
+            default: return "Verification complete · Details incomplete"
+            }
+        case "partial", "incomplete": return "Verification incomplete"
+        case "truncated": return "Verification truncated"
+        case "invalid": return "Verification invalid"
         case "not_run": return "Verification not run"
-        default: return "Verification unavailable"
+        case "not_applicable": return "Verification not applicable"
+        case "unavailable": return "Verification unavailable"
+        default: return "Verification not established"
         }
     }
-    static func verificationValue(_ finish: OperationLogRecord?) -> String {
-        let full = verification(finish)
+    static func verificationValue(_ finish: OperationLogRecord?, totals: DiagnosticSupport.Totals? = nil) -> String {
+        if totals?.invalidScopes.contains("verification") == true { return "Not established" }
+        let full: String
+        if let totals, !totals.conflict, finish?.verificationStatus == nil, totals.verification != nil {
+            full = verification(status: totals.verification, details: totals.details)
+        } else { full = verification(finish) }
         let prefix = "Verification "
         guard full.hasPrefix(prefix) else { return full }
         let value = String(full.dropFirst(prefix.count))
@@ -602,7 +804,7 @@ enum OperationLogPresentation {
     }
     private static func finding(_ record: OperationLogRecord) -> String {
         let values = ([record.facts].compactMap { $0 } + (record.evidence ?? [])).flatMap { $0.codes.values }
-        let findings = ["failed", "failure", "warning", "mismatch", "unsupported", "unresolved", "skipped"].filter { values.contains($0) }
+        let findings = ["failed", "failure", "warning", "mismatch", "unsupported", "unresolved", "unverified", "skipped", "blocked"].filter { values.contains($0) }
         return findings.isEmpty ? "" : " · " + findings.map { $0.capitalized }.joined(separator: ", ")
     }
     static func title(_ record: OperationLogRecord) -> String {
@@ -640,8 +842,8 @@ enum OperationLogPresentation {
         case "result": return "Core Result Evidence"
         case "completed": return "Core Reported Completion"
         case "cancelled": return "Core Reported Cancellation"
-        case "failed": return record.facts?.codes["code"] == "cancelled" ? "Core Reported Cancellation" : "Core Reported Failure"
-        case "secret_required": return "Secure Input Requested"
+        case "failed": return cancellation(record) ? "Core Reported Cancellation" : "Core Reported Failure"
+        case "secret_required", "secure_challenge_waiting", "secure_retry_required": return "Secure Input Requested"
         case "secret_accepted": return "Secure Input Accepted"
         case "secure_packaging": return "Secure Packaging Status"
         case "secure_publication_started": return "Secure Publication Started"
@@ -653,9 +855,9 @@ enum OperationLogPresentation {
         let facts = [record.facts].compactMap { $0 } + (record.evidence ?? [])
         if facts.contains(where: { $0.codes["severity"] == "error" || $0.codes["outcome"] == "failure" || $0.codes["state"] == "failed" }) { return .error }
         if record.client == .gracefulStopDeliveryFailed ||
-            facts.contains(where: { $0.codes["severity"] == "warning" || $0.codes["outcome"] == "warning" || $0.codes["conformity"] == "unverified" }) { return .warning }
+            facts.contains(where: { !problems(in: $0).isEmpty || $0.flags["unknown_consequences"] == true }) { return .warning }
         if record.kind == .finish && ["Stopped", "Completed"].contains(outcome(record)) { return .neutral }
-        if record.eventType == "failed", !["cancelled", "secure_cancelled"].contains(record.facts?.codes["code"] ?? "") { return .error }
+        if record.eventType == "failed", !cancellation(record) { return .error }
         return .neutral
     }
     static func details(_ record: OperationLogRecord) -> [String] {
@@ -673,6 +875,15 @@ enum OperationLogPresentation {
         if let signal = record.signalNumber { details.append("Process signal: \(signal)") }
         if let valid = record.terminalValid { details.append("Validated terminal: \(valid)") }
         if let count = record.droppedEvents, count > 0 { details.append("Omitted events: \(count)") }
+        if let losses = record.losses {
+            for key in losses.keys.sorted() where (losses[key] ?? 0) > 0 {
+                details.append("\(key): \(losses[key]!)")
+            }
+        }
+        if record.kind == .finish {
+            details.append(verification(record))
+            if let status = record.detailStatus { details.append("Verification details: " + status) }
+        }
         if record.omitted == true { details.append("Some fields or evidence were omitted.") }
         return details
     }
@@ -711,7 +922,8 @@ struct OperationLogHistoryList: View {
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
                             Text(OperationLogPresentation.outcome(entry.finish, active: entry.id == activeID)).font(.callout)
-                            Text(entry.id == activeID ? "Recording" : entry.incomplete ? "Incomplete log" : "Complete log")
+                            Text(entry.id == activeID ? "Recording" : entry.incomplete ? "Incomplete log" :
+                                    entry.header.schema == 1 ? "Log integrity unknown" : "Complete log")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if entry.id == selectedID { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
@@ -727,43 +939,29 @@ struct OperationLogHistoryList: View {
 enum OperationLogSummaryPresentation {
     struct Row: Identifiable { let id: String; let title: String; let value: String }
     static func rows(finish: OperationLogRecord?, active: Bool, records: [OperationLogRecord]) -> [Row] {
-        let process = OperationLogPresentation.outcome(finish, active: active)
+        let totals = OperationLogPresentation.totals(records)
+        let process = OperationLogPresentation.outcome(totals.conflict ? nil : finish, active: active)
         var rows = [Row(id: "process", title: "Process Result", value: process == "Stopped" ? "Cancelled" : process)]
-        let verification = OperationLogPresentation.verificationValue(finish)
+        let verification = OperationLogPresentation.verificationValue(totals.conflict ? nil : finish, totals: totals)
         let status: String
         switch verification {
         case "Not run": status = "Not Run"
-        case "Not established", "Unavailable": status = "Unknown"
+        case "Not established": status = "Unknown"
         default: status = verification
         }
         rows.append(Row(id: "verification", title: "Verification", value: status))
         let groups = OperationLogPresentation.counterGroups(records)
-        func counters(_ group: OperationLogCounterGroup?, keys: [String]) -> [String] {
-            keys.compactMap { key in
-                group?.counters.first { $0.id == key }.map { "\($0.title): \($0.value.formatted())" }
+        let order = ["error_count", "warning_count", "executed_count", "failed_count"]
+        let verificationOrder = ["verified_count", "unverified_count", "mismatch_count", "unresolved_count",
+                                 "unsupported_count", "warning_count", "error_count", "selected_count"]
+        for group in groups {
+            let keys = group.id == "verification" ? verificationOrder : order
+            let values = group.counters.sorted {
+                (keys.firstIndex(of: $0.id) ?? keys.count, $0.id) < (keys.firstIndex(of: $1.id) ?? keys.count, $1.id)
             }
-        }
-        // Prefer the actual terminal/result source, never Verification totals for
-        // execution counts and never add overlapping summary values together.
-        let terminalType = records.last { OperationLogSanitizer.valid($0) && $0.kind == .event && ["completed", "failed", "cancelled"].contains($0.eventType ?? "") }?.eventType
-        let execution = terminalType.flatMap { type in groups.first { $0.id == type } }
-            ?? groups.first { $0.id == "result" }
-            ?? groups.first { $0.id == "summary" }
-        let executionCounts = counters(execution, keys: ["error_count", "warning_count"])
-        if !executionCounts.isEmpty {
-            rows.append(Row(id: "execution", title: "Execution", value: executionCounts.joined(separator: " · ")))
-        }
-        let verificationGroup = groups.first { $0.id == "verification" }
-        var verificationCounts = counters(verificationGroup,
-            keys: ["verified_count", "unverified_count", "mismatch_count", "unresolved_count", "warning_count", "selected_count"])
-        if verificationGroup?.counters.contains(where: { $0.id == "selected_count" }) != true {
-            // Selected items and areas are separate known quantities, not a
-            // guessed total of verified requirements.
-            let selection = groups.first { $0.id == "summary" } ?? execution
-            verificationCounts += counters(selection, keys: ["selected_count", "selected_items", "selected_domains"])
-        }
-        if !verificationCounts.isEmpty {
-            rows.append(Row(id: "counters", title: "Verification counters", value: verificationCounts.joined(separator: " · ")))
+            rows.append(Row(id: group.id == "verification" ? "counters" : group.id,
+                            title: group.id == "verification" ? "Verification counters" : group.title,
+                            value: values.map { "\($0.title): \($0.value.formatted())" }.joined(separator: " · ")))
         }
         let reasons = OperationLogPresentation.summary(records).filter { $0.hasPrefix("Reason: ") }.map { String($0.dropFirst(8)) }
         if !reasons.isEmpty { rows.append(Row(id: "reason", title: "Reason", value: reasons.joined(separator: " · "))) }
@@ -790,8 +988,11 @@ struct OperationLogResultSummary: View {
             }.font(.callout).frame(maxWidth: 560, alignment: .leading)
             let recording = active && finish?.kind == nil
             let limitation = unavailable || truncated || (incomplete && !recording)
-            Text(OperationLogPresentation.diagnosticStatus(incomplete: incomplete, truncated: truncated,
-                unavailable: unavailable, recording: recording) + (limitation ? " — Only saved diagnostics are available." : ""))
+            let legacy = records.first(where: { $0.kind == .header })?.schema == 1
+            let logStatus = legacy && !recording && !limitation ? "Log integrity unknown" :
+                OperationLogPresentation.diagnosticStatus(incomplete: incomplete, truncated: truncated,
+                    unavailable: unavailable, recording: recording)
+            Text(logStatus + (limitation ? " — Only saved diagnostics are available." : ""))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -898,7 +1099,12 @@ struct OperationLogView: View {
                                 Text(entry.header.time, format: .dateTime.year().month().day().hour().minute().second()).foregroundStyle(.secondary)
                             }
                         }
-                        OperationLogResultSummary(finish: report.summaries.last(where: { $0.kind == .finish }) ?? finish, active: selectedID == activeID, incomplete: incomplete || report.incomplete || report.damaged, truncated: truncated || report.truncated, unavailable: unavailable || report.unavailable, records: report.summaries + (finish.map { [$0] } ?? []))
+                        // A tail page alone cannot attest to the earlier history.
+                        let confirmed = report.checkedFinish
+                        OperationLogResultSummary(finish: confirmed, active: selectedID == activeID,
+                            incomplete: incomplete || report.incomplete || report.damaged || confirmed == nil,
+                            truncated: truncated || report.truncated, unavailable: unavailable || report.unavailable,
+                            records: report.summaries)
                         Picker("Events", selection: $mode) {
                             Text("Important").tag(OperationLogTimelineMode.important)
                             Text("All").tag(OperationLogTimelineMode.all)
@@ -957,8 +1163,8 @@ struct OperationLogImportantView: View {
             let issues = OperationLogPresentation.importantIssues(report)
             if !issues.isEmpty || report.overflow > 0 {
                 Text("Needs Attention / Issues").font(.headline)
-                ForEach(issues, id: \.self) { issue in
-                    Text(issue).font(.callout).foregroundStyle(.orange)
+                ForEach(issues.indices, id: \.self) { index in
+                    Text(issues[index]).font(.callout).foregroundStyle(.orange)
                 }
                 if report.overflow > 0 { Text("\(report.overflow) additional issue events. Inspect All for every saved detail.") }
             }

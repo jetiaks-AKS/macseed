@@ -43,6 +43,7 @@ Prepared IDs are 64 lowercase hexadecimal characters.
 | `restore_execute` | `path`, `disabled_groups`, `include_secure`, `expected_prepared_plan_id`, optional `selection`, `secure_comparison`, `custom_destinations: true`, `shell_script_ids`, `shell_script_selection` | Fresh preparation, local-state publication and restoration |
 | `secure_restore_compare` | `path`, `disabled_groups`, `include_secure: true`, `expected_prepared_plan_id`, optional `selection`, `custom_destinations: true`, `shell_script_selection` | Authenticated read-only comparison of the selected encrypted package; separate secure FD required |
 | `secure_restore_inventory` | `path` | Explicit authenticated read-only inventory; separate secure FD, private result only |
+| `ssh_restore_review` | `path`, `selection`, optional `ssh_approvals`, `include_secure`, `custom_destinations` | Read-only SSH resolution review. Secure inventory requires the separate channel |
 | `secure_check_inventory` | `path`, `expected_bundle_id` | Explicit authenticated inventory for read-only Check; separate secure FD required |
 | `secure_check_compare` | `path`, `expected_bundle_id`, `custom_destinations: true` | Read-only comparison of an explicit v2 identity subset and private destination mapping |
 | `environment_compare` | `generated_dir`, `blueprint_path` **or** `bundle_path` | Explicit read-only reference-to-current-Mac comparison |
@@ -967,6 +968,16 @@ calculation. Prepare returns `plan_diagnostics`: SHA-256 fingerprints for `bundl
 `stage`, canonical `selection`, preparation `parameters`, `plan`, `readiness`
 (excluding external-tool provenance), and `modules`. These fingerprints are
 computed before public row correlation and never authorize execution.
+When present in the plan identity, the same private comparison covers
+`shell_observation`, `settings_observation`, `git_observation`,
+`operation_predecessor`, `cask_predecessor`, `ssh_observation`,
+`ssh_control_directories`, `ssh_identity_dependencies`, `ssh_approvals`,
+`secure_destinations` and `workspace_observation`. Absent inputs have no
+component. A mismatched expected ID alone leaves the cause unclassified and
+the evidence unavailable in Core. A failed recheck during preparation can
+identify the affected domain and check, including Shell, predecessor state
+and an SSH approval or destination bound to another Bundle. No comparison
+identifies who made the change.
 Topology plans with SSH clones additionally bind `git_ssh_observation` to private
 local configuration/key evidence. Fixed per-clone reasons express local readiness,
 conditional restoration or unresolved requirements without exposing Host/key links;
@@ -1175,21 +1186,71 @@ and optional `data`. Accepted operations begin with `started`; request rejection
 may emit `failed` without it. Success emits `result`, then `completed`. Failures
 carry a stable `data.code`.
 
+V1 sequences can have gaps. Every operation has at most one `result`, required
+for `completed`. A failure or cancellation normally has none. Two read-only
+sequences allow a provisional result. Environment Compare can report a partial
+observation before failure or cancellation. Restore Prepare can be cancelled
+after a Preview arrives during Refresh. Neither sequence authorizes Apply.
+The terminal decides the operation outcome. Repeated snapshot fields such as
+publication, Verification and Comparison must agree. Desktop rejects conflicting
+or duplicate results and retains independently observed effects. Unknown additive
+events and optional fields do not change result multiplicity. A successful process
+exit alone cannot establish conformity or journal completeness.
+
 Progress uses `phase_started` / `phase_completed`, `capture_category`,
-`secure_packaging`, `secure_challenge_waiting`, `secure_publication_started` and
+`secure_packaging`, `secure_challenge_waiting`, `secure_retry_required`,
+`secure_publication_started` and
 `execution_event` where applicable. Restore also emits `operation_record`,
 `verification_record`, `coverage_record`, `diagnostic_record`.
 
-Application `result`/`failed`/`cancelled` payloads may include bounded
-`observation_diagnostics`: tool (`homebrew`/`other`), probe class, typed failure
-reason, `phase: observation`, `duration_ms`, `quiescent` and an optional
-`native_exit_code` or `native_signal`. This separates launch/process observation,
-native Homebrew failure, deadline, output limit, surviving worker and unconfirmed
-quiescence. Private operation scratch transports at most 64 failure records to
-the existing Protocol projection; it is not a persistent log. No arguments,
-paths, environment, exception text or process output are included. Desktop retains
-a bounded allowlisted projection in its existing Operation Log/Diagnostic Report;
-this does not change workflow statuses or imply complete raw diagnostics.
+### Operation-local diagnostic evidence
+
+V1 sequences can have gaps. Within one operation a record owns its diagnostics
+by `record_id`. Secure Import reserves `o:secure:0`, `c:secure:0` and `v:secure:0`
+for its package receipt. Bootstrap uses independent numeric offsets by record
+kind. A repeated live row in final details has the same owner. Ambiguous owners
+cannot establish attribution. The run-wide owner is `run`. A module or
+`bootstrap_failed` summary can coexist with several primary failures in one
+domain. Equal wording alone cannot establish that two failures are the same.
+
+Optional evidence is scoped to the row or event that supplies it. Missing
+evidence stays unknown, including in older recordings.
+
+| Scope | Meaning |
+|---|---|
+| Cause | Domain, phase, action, predicate, reason/code, severity and `failure_class` where known. PKG preparation conditions, external lifecycle causes and execution outcomes remain separate. Challenge progress exposes kind and attempt only. |
+| Freshness | `freshness_check`, `delta_class`, `evidence_status` and the affected domain when established. Only a verified transition can be `operation_induced`. A changed input alone identifies no writer. |
+| Consequence | `effect_scope` and `effect_status` distinguish Bundle, configuration, Secure Import, directory, backup, target, restart and external work. VS Code Settings can retain `directory_created`, `backup_published`, `target_published` and `postcheck_failed` independently. Configuration publication proves no individual destination changed. |
+| Recovery | `recovery_reason`, reconciliation and observed eligibility describe that inspection only. Retain the fence and obtain fresh authoritative inspection before proceeding. No diagnostic authorizes retry, proves worker collection or grants consent. |
+
+After a Settings publication, a failed reread retains that step's receipt
+and marks the failed postcheck. Backup publication alone leaves target
+replacement unconfirmed. Application execution reports a successful
+`set_preference` after the checked write and a successful `create_directory`
+after checking the new Workspace folder. A `restart_process` receipt proves
+the command returned successfully. The relaunched application's health
+requires independent evidence. Matching state produces no new write
+receipt. A subsequent category check can still fail.
+
+Application `result`/`failed`/`cancelled` payloads may include
+`observation_diagnostics`. A row identifies a bounded tool and probe class,
+optional evidenced domain, failure reason, observation phase, duration and
+quiescence for that probe. An optional native exit or signal is independent of
+supervisor outcomes, deadlines, output limits and the Protocol terminal event.
+Unknown tools fall back to `other`. Arguments, paths, environment, exception
+text and process output are excluded.
+
+Private scratch bounds the projection to 64 rows and 32 KiB. Valid rows survive
+damage to another row. Compare clears inherited observation settings and
+passes only its current dispatch's scratch path to the comparison child.
+Missing or damaged diagnostics leave the Check verdict and exit unchanged.
+`observation_status` can indicate `partial`, `invalid`,
+`truncated` or `unavailable`. Damage and truncation can coexist. A detected
+technical-log failure may add `technical_log_unavailable`. These signals are
+best effort. Their absence cannot establish complete logging, successful
+observation or conformity.
+
+### Completion and publication
 
 A handled operation has exactly one terminal event. Capture/Restore cancellation
 uses `failed` with `cancelled` or `secure_cancelled`; Compare uses `cancelled`.
@@ -1198,13 +1259,17 @@ CLI's `0/1/2` lifecycle is a separate contract.
 
 Restore distinguishes `publication_started`, `publication_occurred`,
 `target_mutation_may_have_started`, `execution_status`, `bootstrap_status` and
-`secure_restore_status`. Results include Verification, warnings and errors;
-partial records and reasons remain available on failure. Failure after publication
+`secure_restore_status`. Restore reports exact Bootstrap warning and error
+counts only from a validated summary. Partial records and reasons remain
+available on failure. Failure after publication
 or mutation does not imply rollback. Capture cancellation after Bundle publication
 retains `publication_occurred=true`. Successful Bundle link or replacement and
 the Restore pair's complete marker establish publication. A later cleanup error
 returns `failed` with `publication_cleanup_failed` and `publication_occurred=true`.
-Restore stops before Secure Import or Bootstrap in that case.
+Restore stops before Secure Import or Bootstrap in that case. Capture waits
+for private staging cleanup before emitting success. If cleanup fails after
+commit, it reports the Bundle effect and cleanup failure in a single terminal
+event. A pending cancellation retains its cancellation outcome.
 
 Core owns child process groups, closes interactive stdin, isolates tool output
 from JSONL and terminates owned processes on forced cancellation. Graceful Stop
@@ -1802,18 +1867,29 @@ places details in `verification.details`; Compare uses `records`. Detail objects
 contain `status`, `verification_records`, `coverage_records`, `operation_records`,
 `diagnostics`, `module_outcomes`.
 
+Use `not_run` for a known skip, such as a Stop before Bootstrap. An owned
+Verification entry marker or ordinary Verification record establishes entry.
+An interrupted worker with that evidence and partial details reports
+`incomplete`. With uncertain entry or an untrusted final frame, Restore
+reports `unavailable`. A Secure Import package receipt alone cannot establish
+entry. Retained detail completeness is independent of the final status.
+
 For Restore, `selected_count` equals the sum of `verified_count`,
 `mismatch_count` and `unverified_count`. A successful process exit does not
 establish a complete verdict. Native checks the selected verdict against
 the reported counts, detail status and individual Verification records.
 An independent operation failure can leave selected conformity intact while
-preventing overall success.
+preventing overall success. Before verified Recovery disposition, Core checks
+the corresponding coverage, domain predicates, diagnostics, publication steps
+and importer evidence. A contradictory report cannot release a predecessor.
+Compare validates its own verdict and counts against matched Verification
+owners, Comparison rows, unresolved coverage and separate inventory evidence.
 
 | Record | Fields / meaning |
 |---|---|
 | Verification | `record_id`, `domain`, `item_id`, `predicate`, `conformity` (`verified`, `mismatch`, `unverified`), `support`, nullable `observed_at` |
 | Coverage | `record_id`, `domain`, `item_id`, `disposition`, `source_status`; resolved/unresolved/excluded/no_requirement remain distinct. Restore omits excluded rows; Compare retains them |
-| Operation | `record_id`, `domain`, `item_id`, `action`, `outcome`, nullable `reason`; application clone may add bounded `native_exit_code` |
+| Operation | `record_id`, `domain`, `item_id`, `action`, `outcome`, nullable `reason`. Clone and VS Code CLI may supply a bounded `native_exit_code` when observed |
 | Diagnostic | Record owner with `code`, `severity`, `phase` |
 
 Operation success does not prove conformity. Unsupported is part of unverified;
@@ -1822,14 +1898,28 @@ health; a stored preference does not prove a visual effect. Observations are
 sequential. SSH `identity_pair_matches_package` describes local importer evidence
 at observation time, not network authentication, agent or Keychain readiness.
 
+Core reconciles the private Verification summary with complete detail records
+before accepting its verdict. Counters are bounded nonnegative integers up to
+8,192. Selected equals verified plus mismatch plus unverified. Unsupported
+belongs to unverified. Unresolved coverage and diagnostic warnings/errors
+are counted separately. Positive results require unique counted predicates,
+valid support and observation evidence, matching importer observations and
+a consistent verdict. Missing, invalid or incomplete evidence can leave
+Verification unavailable while independently established operation outcomes
+and valid rows survive. Check, Preview and Bootstrap module totals have their
+own units and cannot fill gaps in Verification.
+
 Secure Restore additionally projects the validated importer receipt before the
 post-import Stop checkpoint as one `secure-ssh-identities` / `encrypted_identity_set`
 requirement: operation `validate_and_import`, resolved/unresolved coverage, and
 verification predicate `identity_set_matches_package`. These existing record types
 contain no key names or counts. They remain in terminal verification details when
 Stop prevents Bootstrap or later work fails, without upgrading whole-run
-Verification status. Per-key production Verification remains unchanged; clients
-count the selected package once, never sum aggregate and per-key records. Positive
+Verification status. Core counts per-key observations in Global Verification
+and excludes the package receipt. Desktop presents the selected package once
+and never adds its receipt to the per-key count. Bootstrap can also report
+`import` for `secure-selection`. The two operation owners describe the same
+import when their outcomes agree. Positive
 package verification requires successful/no-op import, resolved coverage and
 supported, timestamped verified conformity. Phase completion or exit zero is
 insufficient. Application execution also replaces identity names with a generic
@@ -1975,7 +2065,10 @@ remain private and contribute to the prepared ID. Secure-only selection omits it
 Slice 4B advertises `ssh_identity_resolution: {version:1, review:"ssh_restore_review",
 max_items:32}`. The read-only `ssh_restore_review` request takes `path` and ordinary
 Restore `selection`. The default validates/unpacks/narrows the Bundle without unlocking
-it, then returns only `status: "reviewed"`. Its protected `ssh-restore-references.json`
+it, then returns only `status: "reviewed"`. Review emits success after leaving
+its staging and signal contexts. Accepted cancellation produces one `failed`
+terminal with `secure_cancelled` or `cancelled` and exit 130. A cancellation
+request alone proves neither acceptance nor cleanup. Its protected `ssh-restore-references.json`
 result uses the existing inventory envelope (`version`, `operation_id`, `bundle_id`,
 `items`). Only missing/unresolved/unsafe references are returned; rows contain `host_id`,
 `host`, zero-based `index`, `reference`, `status`, optional `reason` and nullable `proposal`. A qualified

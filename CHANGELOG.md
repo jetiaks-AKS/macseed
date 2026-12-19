@@ -482,6 +482,20 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Security / Reliability
 
+* Core technical logs use private per-invocation files, checked latest snapshots
+  and restricted message content. Logging failures preserve workflow outcomes.
+  Desktop diagnostics retain independent causes and scoped publication evidence.
+  Core rejects contradictory Verification and Check summaries. Interrupted
+  Verification stays distinct from a skipped check. Capture reports a cleanup
+  failure after publication without first announcing success.
+* Operation Logs detect missing and conflicting records in new histories.
+  Quit gives pending logs time to finish. Diagnostic Reports put causes,
+  recovery restrictions and separate activity and Verification counts before
+  the timeline and flag missing evidence. They retain independent causes
+  under repeated failures, distinguish Settings backup and replacement
+  from later checks, and count a single SSH import once across both receipts.
+  SSH Review reports accepted cancellation consistently. Check retains the
+  underlying inventory failure when available.
 * Durable owner-bound external-process admission is persisted before mutating
   Bootstrap launch. Parent crashes, interrupted mutations and unconfirmed completion
   retain the global re-entry fence, checked before stale-plan recomputation. Owned

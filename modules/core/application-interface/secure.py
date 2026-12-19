@@ -56,7 +56,7 @@ def terminate(child):
 
 
 def import_records(raw):
-    """Project a validated importer receipt as one selected package requirement.
+    """Project a validated importer receipt alongside counted per-key requirements.
 
     read_evidence owns validation. Names and identity counts never cross this
     adapter; the original receipt still drives production Verification.
@@ -67,10 +67,13 @@ def import_records(raw):
     verified = selection == 'validated' and outcome in ('success', 'noop') and all(row[2] == 'verified' for row in identities)
     mismatch = any(row[2] == 'mismatch' for row in identities)
     base = {'domain': 'secure-ssh-identities', 'item_id': 'encrypted_identity_set'}
-    yield 'operation', dict(base, record_id='o:0', action='validate_and_import', outcome=outcome, reason=reason)
-    yield 'coverage', dict(base, record_id='c:0', disposition='resolved' if selection == 'validated' else 'unresolved',
+    # Private Bootstrap owners use decimal offsets. A package receipt precedes
+    # that stream and must keep the same distinct IDs in live and terminal rows.
+    yield 'operation', dict(base, record_id='o:secure:0', action='validate_and_import', outcome=outcome, reason=reason,
+                            effect_scope='secure_import', effect_status={'success': 'committed', 'noop': 'unchanged'}.get(outcome, 'unknown'))
+    yield 'coverage', dict(base, record_id='c:secure:0', disposition='resolved' if selection == 'validated' else 'unresolved',
                            source_status='observed_present' if selection == 'validated' else 'unobserved')
-    yield 'verification', dict(base, record_id='v:0', predicate='identity_set_matches_package',
+    yield 'verification', dict(base, record_id='v:secure:0', predicate='identity_set_matches_package',
                                conformity='verified' if verified else 'mismatch' if mismatch else 'unverified',
                                support='supported', observed_at=max((row[3] for row in identities if row[3] != '-'), default=None))
 

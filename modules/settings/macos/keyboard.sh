@@ -30,6 +30,7 @@ apply_keyboard_settings() {
     fi
 
     if ! check_keyboard; then
+        macos_operation keyboard scope verify failure postcondition_failed
         error "Failed to verify Keyboard"
         return 2
     fi

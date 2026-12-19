@@ -14,6 +14,10 @@ outside the developer checkout.
 
 - Bundle Core, Python/runtime and resources; separate signed read-only files from
   user-writable state.
+  Include `modules/core/logger/technical.py` beside `logger.sh`. The development
+  runtime resolves both from the checkout. No independent packaged Core collector
+  exists yet. Verify the signed inventory, writer launch with bundled Python,
+  private writable placement and failure isolation without the checkout.
 - Apply Developer ID signing to the app and nested executables, enable Hardened
   Runtime and justify required entitlements.
 - Complete notarization, stapling and DMG delivery; validate Gatekeeper after

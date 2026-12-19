@@ -94,7 +94,83 @@ import Darwin
         print("PASS: closed sanitizer, nested secrets, private aliases, invalid types/values, counts/reasons and bounded evidence")
     }
 
+    static func producerFactsTests() throws {
+        var sanitizer = OperationLogSanitizer()
+        let marker = "PRIVATE_AUTH_TOKEN"
+        // Core producer contracts from verification_result, secure._run_secure,
+        // restore_resolution, homebrew_cask, prepared_restore and reporting.
+        let predicates = ["workspace-folders": "directory", "git-repositories": "worktree",
+            "vscode-workspaces": "folder_relationships", "vscode-extensions": "installed",
+            "vscode-settings": "file_content", "homebrew-packages": "installed", "homebrew-casks": "installed",
+            "app-store": "installed", "git-configuration": "direct_global_value", "ssh-configuration": "identity_references_qualified",
+            "ssh-identities": "identity_pair_matches_package", "secure-ssh-identities": "identity_set_matches_package",
+            "macos-dock": "stored_preference", "macos-finder": "stored_preference", "macos-trackpad": "stored_preference",
+            "macos-windows": "stored_preference", "macos-keyboard": "stored_preference", "macos-screenshots": "stored_preference"]
+        let shell = ["variable_declaration", "path_operation", "setting_declaration", "starship_configuration",
+                     "initializer_declaration", "script_file", "function_definition", "alias_definition"]
+        for (domain, predicate) in (predicates.map { ($0.key, $0.value) } + shell.map { ("shell-zsh", $0) }) {
+            let item = try event(1, "verification_record", ["domain": .string(domain), "predicate": .string(predicate),
+                "item_id": .string(marker), "support": .string("supported"), "conformity": .string("verified")])
+            let record = sanitizer.event(item, at: Date())
+            check(record.omitted == false && record.facts?.codes["predicate"] == predicate)
+            check(record.facts?.codes["domain"] == domain && OperationLogSanitizer.valid(record))
+        }
+        let challenge: [String: CoreJSON] = ["kind": .string("ssh_key_unlock"), "attempt": .integer(2),
+            "identity": .string(marker), "response": .string(marker), "challenge": .string(marker),
+            "record_id": .string(marker), "code": .string("operation_failed")]
+        for type in ["secure_challenge_waiting", "secure_retry_required"] {
+            let record = sanitizer.event(try event(2, type, challenge), at: Date())
+            check(record.kind == .event && record.omitted == false && record.eventType == type)
+            check(record.facts == OperationLogFacts(codes: ["challenge_kind": "ssh_key_unlock"], counts: ["attempt": 2]))
+            check(!String(decoding: try raw(record), as: UTF8.self).contains(marker))
+        }
+        let rejected = sanitizer.event(try event(3, "secure_retry_required",
+            ["kind": .string(marker), "attempt": .integer(912345)]), at: Date())
+        check(rejected.omitted == true && rejected.facts == OperationLogFacts())
+        let old = sanitizer.event(try event(4, "secret_required"), at: Date())
+        check(old.schema == 1 && OperationLogSanitizer.valid(old) && old.facts?.counts["attempt"] == nil)
+
+        let observation: CoreJSON = .object(["tool": .string("git"), "probe": .string("repository"),
+            "domain": .string("git-repositories"), "native_exit_code": .integer(128), "phase": .string("observation"),
+            "reason": .string("external_observation_native"), "duration_ms": .integer(30), "quiescent": .bool(true)])
+        let missing = sanitizer.event(try event(5, "failed", ["observation_status": .string("unavailable")]), at: Date())
+        check(missing.omitted == true && missing.evidence == nil)
+        let damaged = sanitizer.event(try event(6, "result", [
+            "observation_diagnostics": .array([observation, .string(marker)] + Array(repeating: observation, count: 8))]), at: Date())
+        check(damaged.omitted == true && damaged.facts?.flags["observation_damaged"] == true)
+        check(damaged.facts?.flags["observation_truncated"] == true && damaged.evidence?.count == 8)
+        check(damaged.evidence?.first?.counts["native_exit_code"] == 128 && OperationLogSanitizer.valid(damaged))
+
+        let package = sanitizer.event(try event(7, "failed", ["code": .string("pkg_preparation_failed"),
+            "diagnostic": .object(["stage": .string("payload_validation"), "reason": .string("requirements_unproven"),
+                                     "predicate": .string("receipt_identity_mismatch"), "receipt": .string(marker)])]), at: Date())
+        check(package.omitted == false && package.facts?.codes["code"] == "pkg_preparation_failed")
+        check(package.evidence?.first?.codes == ["section": "diagnostic", "stage": "payload_validation",
+            "reason": "requirements_unproven", "predicate": "receipt_identity_mismatch"])
+        let recovery = sanitizer.event(try event(8, "result", ["readiness": .object([
+            "operation_recovery": .object(["reason": .string("operation_collected"), "eligible": .bool(false)]),
+            "cask_resource_reconciliation": .object(["state": .string("incomplete"),
+                "reason": .string("native_failed_resources_released"), "owner": .string(marker)])])]), at: Date())
+        check(recovery.omitted == false && recovery.evidence?.count == 3)
+        check(recovery.evidence?.contains { $0.codes["recovery_reason"] == "operation_collected" && $0.flags["eligible_at_inspection"] == false } == true)
+        check(recovery.evidence?.contains { $0.codes["resource_state"] == "incomplete" && $0.codes["recovery_reason"] == "native_failed_resources_released" } == true)
+        let stale = sanitizer.event(try event(9, "failed", ["code": .string("stale_plan"), "plan_validation": .object([
+            "check": .string("input_recheck"), "stage_changed_after_prepare": .bool(true), "expected_id": .string(marker),
+            "components": .object(["bundle": .string(marker)])])]), at: Date())
+        check(stale.evidence?.first?.codes["freshness_check"] == "input_recheck")
+        check(stale.evidence?.first?.flags == ["stage_changed_after_prepare": true])
+        let unknown = sanitizer.event(try event(10, "failed", ["external_lifecycle_cause": .string(marker),
+            "effect_scope": .string(marker), "diagnostic": .object(["stage": .string(marker), "predicate": .string(marker)])]), at: Date())
+        check(unknown.omitted == true && unknown.facts?.codes.isEmpty == true && unknown.evidence == nil)
+        for record in [damaged, recovery, stale, package, unknown] {
+            let bytes = try raw(record)
+            check(OperationLogSanitizer.valid(record) && !String(decoding: bytes, as: UTF8.self).contains(marker))
+        }
+        print("PASS: domain predicates, bounded secure progress, partial observations, scoped PKG, recovery and freshness evidence")
+    }
+
     static func diagnosticReliabilityTests() throws {
+        try producerFactsTests()
         var sanitizer = OperationLogSanitizer()
         let blocked: CoreJSON = .object(["domain": .string("vscode-settings"), "disposition": .string("blocked"),
             "reason": .string("vscode_settings_recovery_pending")])
@@ -240,6 +316,291 @@ import Darwin
         check(chmod(logPath(store.directory, writeFailure.id).path, 0o600) == 0)
         check(try await store.read(writeFailure.id).incomplete)
         print("PASS: missing terminal/transport failure never produces a complete log")
+    }
+
+    static func reviewContextInTail(_ root: URL) async throws {
+        let store = newStore(root, "review-tail")
+        let session = store.begin(request(), coreVersion: nil)
+        session.receive(try event(1, "started"))
+        check(try await store.read(session.id).records.last?.eventType == "started")
+        var wire = try Data(contentsOf: logPath(store.directory, session.id))
+        _ = await session.finish(nil, error: .missingTerminal)
+        var row = OperationLogRecord(.event, time: Date())
+        row.schema = 2; row.eventType = "execution_event"
+        for i in 2...400 { row.sequence = i; wire += try raw(row) }
+        row.eventType = "result"; row.sequence = 401; row.facts = .init(codes: ["status": "reviewed"])
+        wire += try raw(row)
+        check(wire.count > 32 * 1024)
+        try wire.write(to: logPath(store.directory, session.id))
+        check(try await store.read(session.id).damaged)
+        var page = try await store.page(session.id, tail: true)
+        while !page.damaged && !page.atEnd { page = try await store.page(session.id, after: page.cursor) }
+        guard page.damaged && !page.records.contains(where: { $0.facts?.codes["status"] == "reviewed" }) else {
+            print("FAIL: foreign SSH status admitted by tail reader")
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        print("PASS: reviewed refused in a foreign operation even across tail pages")
+    }
+
+    static func parentIdentityTests(_ root: URL) async throws {
+        let fm = FileManager.default
+        for mode in ["stable", "replaced", "link"] {
+            let store = newStore(root, "parent-" + mode)
+            let session = store.begin(request(), coreVersion: nil)
+            session.receive(try event(1, "started"))
+            let initial = try await store.read(session.id)
+            check(initial.records.last?.eventType == "started")
+            let path = store.directory
+            let original = mode == "stable" ? path : root.appendingPathComponent("original-" + mode)
+            let file = logPath(original, session.id)
+            var foreignHeader = initial.records[0]
+            foreignHeader.storageID = UUID()
+            let foreign = try raw(foreignHeader)
+            var before = stat(), after = stat()
+            check(lstat(path.path, &before) == 0)
+            if mode != "stable" {
+                try fm.moveItem(at: path, to: original)
+                if mode == "link" {
+                    try fm.createSymbolicLink(at: path, withDestinationURL: original)
+                } else {
+                    try fm.createDirectory(at: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    try Data("foreign".utf8).write(to: path.appendingPathComponent("keep"))
+                    let replacement = logPath(path, session.id)
+                    try foreign.write(to: replacement, options: .withoutOverwriting)
+                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: replacement.path)
+                }
+            }
+            check(lstat(path.path, &after) == 0)
+            check((before.st_dev == after.st_dev && before.st_ino == after.st_ino) == (mode == "stable"))
+            let prefix = try Data(contentsOf: file)
+            session.receive(try event(2, "result"))
+            let end = try terminal()
+            session.receive(end)
+            let process = outcome(end)
+            let status = await session.finish(process, error: nil)
+            check(process.terminal?.type == "completed" && process.exitCode == 0)
+            let reader = OperationLogStore(directory: path)
+            if mode == "stable" {
+                check(status == .complete)
+                check(try await reader.history().map(\.id) == [session.id])
+                check(try await reader.read(session.id).checkedFinish?.terminalValid == true)
+            } else {
+                if mode == "replaced" {
+                    check(try await reader.history().isEmpty)
+                    check(try Data(contentsOf: path.appendingPathComponent("keep")) == Data("foreign".utf8))
+                    check(try Data(contentsOf: logPath(path, session.id)) == foreign)
+                    await expectFailure { _ = try await reader.page(session.id) }
+                } else { await expectFailure { _ = try await reader.history() } }
+                await expectFailure { _ = try await reader.read(session.id) }
+                print("Parent identity \(mode), process completed, log \(status), new reader cannot reopen")
+                check(status == .unavailable)
+                await expectFailure { _ = try await store.history() }
+                await expectFailure { _ = try await store.read(session.id) }
+                await expectFailure { _ = try await store.clearInactive() }
+                check(try Data(contentsOf: file) == prefix)
+            }
+        }
+        print("PASS: parent identity, stable reopen, detached and symlinked paths, independent operation")
+    }
+
+    static func integrityTests(_ root: URL) async throws {
+        let store = newStore(root, "proof")
+        let command = CoreCommand.restoreExecute(path: "/private/fixture", disabledGroups: [], includeSecure: false, preparedID: "fixture")
+        let session = store.begin(request(command), coreVersion: "3.4.0")
+        session.receive(try event(1, "started"))
+        session.receive(try event(8, "execution_event", ["state": .string("started")]))
+        session.receive(try event(21, "result", ["verification": .object(["status": .string("not_run"),
+            "details": .object(["status": .string("not_run")])])]))
+        let end = try event(31, "completed")
+        session.receive(end)
+        check(await session.finish(outcome(end), error: nil) == .complete)
+        let url = logPath(store.directory, session.id)
+        let bytes = try Data(contentsOf: url)
+        var lines = bytes.split(separator: 10).map { Data($0) }
+        let retained = try await store.read(session.id)
+        check(!retained.incomplete && retained.records.allSatisfy { $0.schema == 2 })
+        precondition(retained.records.last?.retainedRecords == 5, "Expected the header and four retained events, got \(retained.records.last?.retainedRecords ?? -1)")
+        precondition(retained.records.last?.verificationStatus == "not_run", "Expected explicit not_run, got \(retained.records.last?.verificationStatus ?? "missing")")
+        check(try await store.page(session.id).damaged == false)
+        func replace(_ values: [Data]) throws {
+            var data = Data()
+            for value in values { data.append(value); data.append(10) }
+            try data.write(to: url)
+        }
+        let original = lines
+        for index in [1, 2, 3, 4] {
+            lines = original; lines.remove(at: index)
+            try replace(lines)
+            let read = try await store.read(session.id)
+            check(read.damaged && read.incomplete && read.records.first?.kind == .header && read.records.last?.kind != .finish)
+            check(try await store.page(session.id).damaged)
+            check(try await store.history().first?.incomplete == true)
+        }
+        try replace([original.first!, original.last!])
+        check(try await store.read(session.id).damaged)
+        try replace(Array(original.dropLast()))
+        check(try await store.read(session.id).incomplete)
+        // Keep the frame syntactically valid and the status code in range.
+        for pair in [("\"exitCode\":0", "\"exitCode\":2"), ("\"terminalValid\":true", "\"terminalValid\":false"),
+                     ("\"completed\"", "\"failed\""), ("\"signalled\":false", "\"signalled\":true,\"signalNumber\":9"),
+                     ("\"retainedRecords\":5", "\"retainedRecords\":3"), ("\"droppedEvents\":0", "\"droppedEvents\":4")] {
+            let damaged = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: pair.0, with: pair.1)
+            check(Data(damaged.utf8) != bytes)
+            try Data(damaged.utf8).write(to: url)
+            check(try await store.read(session.id).damaged)
+        }
+        // Literal legacy history has no integrity declaration. A later reader
+        // must never turn a historical synthesized fallback into evidence.
+        var old = retained.records
+        for index in old.indices { old[index].schema = 1 }
+        old[5].retainedRecords = nil; old[5].integritySHA256 = nil; old[5].losses = nil
+        try replace(try old.map { Data(try raw($0).dropLast()) })
+        let legacy = try await store.read(session.id)
+        check(!legacy.incomplete && legacy.records.last?.verificationStatus == "not_run")
+        let resultIndex = old.firstIndex { $0.eventType == "result" }!
+        check(old[resultIndex].evidence?.first?.codes["status"] == "not_run")
+        old[resultIndex].evidence = nil
+        try replace(try old.map { Data(try raw($0).dropLast()) })
+        check(try await store.read(session.id).records.last?.verificationStatus == nil)
+        let legacyBytes = try Data(contentsOf: url)
+        var impossible = old
+        var rejected = OperationLogRecord(.finish)
+        rejected.processLaunched = false; rejected.terminalValid = false; rejected.runtimeError = "request_too_large"
+        rejected.verificationStatus = "not_run"; rejected.detailStatus = "not_run"; rejected.incomplete = true
+        impossible[5] = rejected
+        try replace(try impossible.map { Data(try raw($0).dropLast()) })
+        check(try await store.read(session.id).damaged)
+        try legacyBytes.write(to: url)
+        let later = OperationLogStore(directory: store.directory, now: { Date().addingTimeInterval(32 * 86400) })
+        check(try await later.history().count == 1)
+        check(try Data(contentsOf: url) == legacyBytes)
+        old[1].schema = 3
+        try replace(try old.map { Data(try raw($0).dropLast()) })
+        check(try await store.read(session.id).damaged)
+        old[0].schema = 3
+        try replace(try old.map { Data(try raw($0).dropLast()) })
+        await expectFailure { _ = try await store.read(session.id) }
+        check(try await store.clearInactive() == 0 && FileManager.default.fileExists(atPath: url.path))
+        print("PASS: schema 2 retained bytes, terminal, count and finish integrity, gapped V1, strict legacy and future rejection")
+
+        let open = store.begin(request(command), coreVersion: nil)
+        let first = try await store.page(open.id)
+        check(first.active && first.atEnd)
+        let partial = logPath(store.directory, open.id)
+        try append(Data("{\"schema\":2".utf8), to: partial)
+        let pending = try await store.page(open.id, after: first.cursor)
+        check(pending.active && pending.atEnd && !pending.damaged && pending.records.isEmpty)
+        check(pending.cursor.offset == first.cursor.offset)
+        try append(Data("}\n".utf8), to: partial)
+        check(try await store.page(open.id, after: pending.cursor).damaged)
+        print("PASS: active partial line yields without spinning and completed malformed line is rejected")
+
+        let failing = OperationLogStore(directory: root.appendingPathComponent("finish-sync"), syncFinishBody: { _ in -1 })
+        let writer = failing.begin(request(command), coreVersion: nil)
+        writer.receive(try event(1, "started"))
+        writer.receive(try event(2, "result"))
+        let completed = try terminal()
+        writer.receive(completed)
+        check(await writer.finish(outcome(completed), error: nil) == .unavailable)
+        let partialFinish = try Data(contentsOf: logPath(failing.directory, writer.id))
+        check(partialFinish.last != 10 && String(decoding: partialFinish, as: UTF8.self).contains("integritySHA256"))
+        let prefix = try await failing.read(writer.id)
+        check(prefix.damaged && prefix.incomplete && prefix.records.last?.eventType == "completed")
+        check(try await failing.page(writer.id).damaged)
+        print("PASS: failed finish synchronization preserves a safe prefix without a readable finish")
+    }
+
+    static func priorityTests(_ root: URL) async throws {
+        let command = CoreCommand.restoreExecute(path: "/private/fixture", disabledGroups: [], includeSecure: false, preparedID: "fixture")
+        for (index, status) in [nil, "not_run", "incomplete", "unavailable", "invalid", "not_applicable", "bad", "nonobject"].enumerated() {
+            let store = newStore(root, "states\(index)")
+            let session = store.begin(request(command), coreVersion: nil)
+            session.receive(try event(1, "started"))
+            session.receive(try event(2, "verification_record", ["conformity": .string("verified")]))
+            var body: [String: CoreJSON] = [:]
+            if let status {
+                body["verification"] = .object(["status": .string(status), "details": .object(["status": .string("truncated")])])
+            }
+            if status == "nonobject" { body["verification"] = .array([]) }
+            session.receive(try event(4, "result", body))
+            let end = try event(7, "completed")
+            session.receive(end)
+            _ = await session.finish(outcome(end), error: nil)
+            let saved = try await store.read(session.id)
+            let invalid = status == "bad" || status == "nonobject" || status == "invalid"
+            check(!saved.damaged && saved.records.last?.verificationStatus == (invalid ? "invalid" : status))
+            if invalid { check(saved.records.last?.losses?["malformed"] == 1) }
+            check(saved.records.last?.detailStatus == (status == nil || status == "nonobject" ? "partial" : "truncated"))
+        }
+        let marker = "PRIVATE_LOG_MARKER"
+        let primary: [String: CoreJSON] = ["domain": .string("shell-zsh"), "action": .string("restore"), "outcome": .string("failure"),
+            "record_id": .string("o:5"), "reason": .string("shell_preflight_target_changed"), "item_id": .string(marker)]
+        var other = primary
+        other["domain"] = .string("vscode-settings"); other["record_id"] = .string("o:10")
+        other["reason"] = .string("vscode_settings_staging_uncertain")
+        let many: [CoreJSON] = (0..<1500).map { i in
+            .object(["domain": .string("shell-zsh"), "record_id": .string("v:\(i)"), "item_id": .string(marker),
+                     "conformity": .string("verified"), "predicate": .string("alias_definition")])
+        }
+        var nested = CoreJSON.string(marker)
+        for _ in 0..<12 { nested = .array([nested]) }
+        for kind in ["queue", "disk", "aggregate", "bytes", "nodes", "depth", "dense"] {
+            var limits = OperationLogLimits()
+            if kind == "queue" { limits.pendingRecords = 1 }
+            if kind == "bytes" { limits.pendingBytes = 512 }
+            if kind == "disk" { limits.fileBytes = 8192; limits.recordBytes = 1024 }
+            if kind == "aggregate" { limits.totalBytes = 8192; limits.recordBytes = 1024 }
+            if kind == "dense" { limits.recordBytes = 1024 }
+            let store = newStore(root, kind, limits: limits)
+            if kind == "aggregate" {
+                let previous = store.begin(request(command), coreVersion: nil)
+                _ = await previous.finish(nil, error: .launchFailed(1), processLaunched: false)
+                var legacy = try await store.read(previous.id).records
+                legacy[0].schema = 1; legacy[1].schema = 1
+                legacy[1].retainedRecords = nil; legacy[1].integritySHA256 = nil; legacy[1].losses = nil
+                try (raw(legacy[0]) + raw(legacy[1])).write(to: logPath(store.directory, previous.id))
+            }
+            let session = store.begin(request(command), coreVersion: nil)
+            session.receive(try event(1, "started"))
+            for sequence in 2..<65 {
+                session.receive(try event(sequence, "execution_event", ["state": .string("started")]))
+                if kind == "disk" || kind == "aggregate" { _ = try await store.read(session.id) }
+            }
+            session.receive(try event(71, "operation_record", primary))
+            session.receive(try event(73, "operation_record", other))
+            session.client(.gracefulStopDelivered)
+            if kind == "aggregate" {
+                for sequence in 74..<90 { session.receive(try event(sequence, "operation_record", primary)) }
+            }
+            var body: [String: CoreJSON] = ["code": .string("bootstrap_failed"), "publication_occurred": .bool(true),
+                "unknown_consequences": .bool(true),
+                "verification": .object(["status": .string("complete"), "selected_count": .integer(1500),
+                    "verified_count": .integer(1500), "details": .object(["status": .string("complete"),
+                        "verification_records": .array(kind == "nodes" || kind == "disk" ? many : [])])])]
+            if kind == "depth" { body["extra_private"] = nested }
+            if kind == "dense" {
+                for key in OperationLogSanitizer.flagKeys { body[key] = .bool(true) }
+                for key in OperationLogSanitizer.countKeys { body[key] = .integer(1) }
+            }
+            if kind == "bytes" { body["extra_private"] = .string(String(repeating: marker, count: 10000)) }
+            let end = try event(90, "failed", body)
+            session.receive(end)
+            check(await session.finish(outcome(end, exit: 2), error: .coreFailure("bootstrap_failed")) == .incomplete)
+            let read = try await store.read(session.id)
+            let finish = read.records.last
+            check(!read.damaged && read.incomplete && finish?.terminalValid == true && finish?.verificationStatus == "complete")
+            check(finish?.losses?.isEmpty == false)
+            if kind == "dense" || kind == "nodes" { check((finish?.losses?["truncated"] ?? 0) > 0) }
+            let terminal = read.records.first { $0.eventType == "failed" }
+            check(terminal?.facts?.flags["publication_occurred"] == true && terminal?.facts?.flags["unknown_consequences"] == true)
+            check(terminal?.evidence?.contains { $0.counts["verified_count"] == 1500 } == true)
+            let domains = Set(read.records.compactMap { $0.facts?.codes["domain"] })
+            check(domains.contains("shell-zsh") && domains.contains("vscode-settings"))
+            check(read.records.contains { $0.client == .gracefulStopDelivered })
+            let bytes = try Data(contentsOf: logPath(store.directory, session.id))
+            check(bytes.count <= limits.fileBytes && !String(decoding: bytes, as: UTF8.self).contains(marker))
+            print("PASS: independent causes, stop, process and Verification survive \(kind) limits")
+        }
     }
 
     static func capTests(_ root: URL) async throws {
@@ -438,9 +799,15 @@ import Darwin
     @MainActor static func main() async throws {
         setbuf(stdout, nil)
         if CommandLine.arguments.contains("--diagnostic-reliability-only") { try diagnosticReliabilityTests(); return }
-        let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("macseed-operation-tests-" + UUID().uuidString)
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp",
+            isDirectory: true).appendingPathComponent("macseed-operation-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
+        try await parentIdentityTests(root)
+        try await reviewContextInTail(root)
+        try await integrityTests(root)
+        try await priorityTests(root)
+        if CommandLine.arguments.contains("--integrity-only") { return }
         try sanitizerTests()
         try diagnosticReliabilityTests()
         try await storageTests(root)

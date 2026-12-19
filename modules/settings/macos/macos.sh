@@ -132,22 +132,40 @@ check_macos_settings() {
 
 validate_macos_settings_inputs() {
     if blueprint_category_enabled macos-finder; then
-        validate_defaults_config "$FINDER_CONFIG" finder || return 2
+        validate_defaults_config "$FINDER_CONFIG" finder || {
+            macos_operation finder scope inspect failure invalid_input
+            return 2
+        }
     fi
     if blueprint_category_enabled macos-dock; then
-        validate_defaults_config "$DOCK_CONFIG" dock || return 2
+        validate_defaults_config "$DOCK_CONFIG" dock || {
+            macos_operation dock scope inspect failure invalid_input
+            return 2
+        }
     fi
     if blueprint_category_enabled macos-windows; then
-        validate_defaults_config "$WINDOWS_CONFIG" windows || return 2
+        validate_defaults_config "$WINDOWS_CONFIG" windows || {
+            macos_operation windows scope inspect failure invalid_input
+            return 2
+        }
     fi
     if blueprint_category_enabled macos-keyboard; then
-        validate_defaults_config "$KEYBOARD_CONFIG" keyboard || return 2
+        validate_defaults_config "$KEYBOARD_CONFIG" keyboard || {
+            macos_operation keyboard scope inspect failure invalid_input
+            return 2
+        }
     fi
     if blueprint_category_enabled macos-trackpad; then
-        validate_defaults_config "$TRACKPAD_CONFIG" trackpad || return 2
+        validate_defaults_config "$TRACKPAD_CONFIG" trackpad || {
+            macos_operation trackpad scope inspect failure invalid_input
+            return 2
+        }
     fi
     if blueprint_category_enabled macos-screenshots; then
-        validate_screenshots_config || return 2
+        validate_screenshots_config || {
+            macos_operation screenshots scope inspect failure invalid_input
+            return 2
+        }
     fi
     return 0
 }
@@ -196,10 +214,11 @@ apply_macos_settings() {
 apply_macos_components() {
 
     local apply_result=0
-    local category_result
+    local category_result MACOS_CATEGORY_CHANGED
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-finder; then
+        MACOS_CATEGORY_CHANGED=false
         check_finder
         category_result=$?
 
@@ -213,15 +232,18 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation finder scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_finder finished 2 "$MODULE_CHANGED"
+            application_module_record check_finder finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-dock; then
+        MACOS_CATEGORY_CHANGED=false
         check_dock
         category_result=$?
 
@@ -235,15 +257,18 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation dock scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_dock finished 2 "$MODULE_CHANGED"
+            application_module_record check_dock finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-windows; then
+        MACOS_CATEGORY_CHANGED=false
         check_windows
         category_result=$?
 
@@ -257,15 +282,18 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation windows scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_windows finished 2 "$MODULE_CHANGED"
+            application_module_record check_windows finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-keyboard; then
+        MACOS_CATEGORY_CHANGED=false
         check_keyboard
         category_result=$?
 
@@ -279,15 +307,18 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation keyboard scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_keyboard finished 2 "$MODULE_CHANGED"
+            application_module_record check_keyboard finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-trackpad; then
+        MACOS_CATEGORY_CHANGED=false
         check_trackpad
         category_result=$?
 
@@ -301,15 +332,18 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation trackpad scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_trackpad finished 2 "$MODULE_CHANGED"
+            application_module_record check_trackpad finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 
     macos_settings_checkpoint "$apply_result" || return 2
     if blueprint_category_enabled macos-screenshots; then
+        MACOS_CATEGORY_CHANGED=false
         check_screenshots
         category_result=$?
 
@@ -323,10 +357,12 @@ apply_macos_components() {
                     apply_result=2
                 fi
                 ;;
-            *) apply_result=2 ;;
+            *)
+                macos_operation screenshots scope inspect failure observation_failed
+                apply_result=2 ;;
         esac
         if [[ $category_result -ne 0 ]] && declare -F application_module_record >/dev/null; then
-            application_module_record check_screenshots finished 2 "$MODULE_CHANGED"
+            application_module_record check_screenshots finished 2 "$MACOS_CATEGORY_CHANGED"
         fi
     fi
 

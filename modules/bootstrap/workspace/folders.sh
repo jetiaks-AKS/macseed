@@ -89,7 +89,7 @@ preview_workspace_folders() {
         case $inspection_result in
             0) preview_record workspace-folders "$folder" none satisfied ;;
             1) preview_record workspace-folders "$folder" create_directory planned ;;
-            *) preview_record workspace-folders "$folder" create_directory blocked target_conflict ;;
+            *) preview_record workspace-folders "$folder" create_directory blocked observation_failed ;;
         esac
 
         case $inspection_result in
@@ -106,6 +106,12 @@ preview_workspace_folders() {
         esac
     done <<< "$folders"
 
+    return 0
+}
+
+workspace_folder_failure() {
+    declare -F verification_application_operation_hook >/dev/null &&
+        verification_application_operation_hook workspace-folders "$1" "$2" failure "$3"
     return 0
 }
 
@@ -126,6 +132,7 @@ bootstrap_workspace_folders() {
     local folders_result=0 physical_path checked_physical_path failed_path related
     local failed_paths=()
     if ! folders="$(workspace_read_bootstrap_folders "$config_file")"; then
+        workspace_folder_failure scope inspect invalid_input
         error "Workspace folders configuration is missing, unreadable, or not actionable"
         return 2
     fi
@@ -149,11 +156,13 @@ bootstrap_workspace_folders() {
         fi
 
         if [[ $inspection_result -ne 1 ]]; then
+            workspace_folder_failure "$folder" inspect observation_failed
             error "Failed to inspect workspace folder: $folder"
             return 2
         fi
 
         physical_path="$(workspace_folder_physical_path "$folder")" || {
+            workspace_folder_failure "$folder" inspect observation_failed
             error "Failed to resolve workspace folder safely: $folder"
             return 2
         }
@@ -172,6 +181,7 @@ bootstrap_workspace_folders() {
         fi
 
         first_missing_path="$(workspace_folder_first_missing_path "$folder")" || {
+            workspace_folder_failure "$folder" inspect observation_failed
             error "Failed to determine workspace folder mutation: $folder"
             return 2
         }
@@ -180,6 +190,7 @@ bootstrap_workspace_folders() {
 
         if ! mkdir -p "$target"; then
             [[ ! -d "$first_missing_path" ]] || MODULE_CHANGED=true
+            workspace_folder_failure "$folder" create_directory execution_failed
             error "Failed to create workspace folder: $folder"
             folders_result=2
             # A synchronous mkdir failure is local only while its retained state
@@ -187,14 +198,17 @@ bootstrap_workspace_folders() {
             workspace_folder_state "$folder"
             inspection_result=$?
             if [[ $inspection_result -ne 0 && $inspection_result -ne 1 ]]; then
+                workspace_folder_failure "$folder" verify observation_failed
                 error "Workspace folder state is uncertain after failed creation: $folder"
                 return 2
             fi
             checked_physical_path="$(workspace_folder_physical_path "$folder")" || {
+                workspace_folder_failure "$folder" verify observation_failed
                 error "Failed to resolve workspace folder after failed creation: $folder"
                 return 2
             }
             if [[ "$checked_physical_path" != "$physical_path" ]]; then
+                workspace_folder_failure "$folder" verify target_changed
                 error "Workspace folder destination changed during creation: $folder"
                 return 2
             fi
@@ -207,10 +221,15 @@ bootstrap_workspace_folders() {
         MODULE_CHANGED=true
 
         if ! workspace_folder_state "$folder"; then
+            workspace_folder_failure "$folder" create_directory postcondition_failed
             error "Failed to verify workspace folder: $folder"
             return 2
         fi
 
+        if [[ "${MACSEED_APPLICATION_EXECUTION:-false}" == true ]] &&
+           declare -F verification_application_operation_hook >/dev/null; then
+            verification_application_operation_hook workspace-folders "$folder" create_directory success
+        fi
         success "Workspace folder created: $folder"
 
     done <<< "$folders"

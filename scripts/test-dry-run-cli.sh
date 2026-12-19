@@ -33,6 +33,7 @@ cp "$PROJECT_ROOT/modules/core/common/common.sh" \
     "$FIXTURE_ROOT/modules/core/common/common.sh"
 cp "$PROJECT_ROOT/modules/core/logger/logger.sh" \
     "$FIXTURE_ROOT/modules/core/logger/logger.sh"
+cp "$PROJECT_ROOT/modules/core/logger/technical.py" "$FIXTURE_ROOT/modules/core/logger/technical.py"
 cp "$PROJECT_ROOT/modules/core/homebrew/homebrew.sh" \
     "$FIXTURE_ROOT/modules/core/homebrew/homebrew.sh"
 cp "$PROJECT_ROOT/modules/core/preflight/preflight.sh" \

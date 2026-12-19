@@ -55,6 +55,59 @@ def stop_core(child):
                 stream.close()
 
 
+def capture_terminal_fixture(operation_id, mode='cleanup'):
+    """Emit real Capture V1 bytes for Core and Native tests in an isolated child."""
+    sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+    import core
+    import capture
+    import secret_input
+
+    class Stage(secret_input.PrivateTemporaryDirectory):
+        def __init__(self, *, prefix, dir):
+            super().__init__(prefix=prefix, dir=home)
+
+        def __exit__(self, *args):
+            super().__exit__(*args)
+            if mode == 'cleanup':
+                raise OSError('PRIVATE_CLEANUP')
+            if mode == 'cancel':
+                # Pending cancellation delivered on exit from the protected cleanup.
+                raise core.Cancelled()
+
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory).resolve()
+        target = home / 'PRIVATE_CAPTURE.mbt'
+        binding = '1' * 64
+        request = dict(protocol_version=1, operation_id=operation_id, operation='capture_execute',
+                       parameters=dict(selection=dict(categories=[], items={}, secure_identities=[]),
+                                       destination=str(target), expected_prepared_capture_id=binding))
+        rows = [dict(domain='shell-zsh', status='absent', reason=None)]
+        validation = capture.CaptureError('capture_validation_failed') if mode == 'validation' else None
+        # No discovery or Bootstrap. Keep destination checks, Bundle publication,
+        # inspection, staging cleanup, event ordering and the process exit intact.
+        with patch.dict(os.environ, HOME=str(home), TMPDIR=str(home)), \
+                patch.object(core, 'request', return_value=request), \
+                patch.object(secret_input, 'PrivateTemporaryDirectory', Stage), \
+                patch.object(capture, 'scan', return_value=(rows, [], {})), \
+                patch.object(capture.functions, 'Observation') as observation, \
+                patch.object(capture, 'prepared', return_value=(dict(prepared_capture_id=binding), {}, [])), \
+                patch.object(capture, 'run', side_effect=validation), \
+                patch.object(bundle, 'pack', wraps=bundle.pack) as pack, \
+                patch.object(bundle, 'inspect_bundle', wraps=bundle.inspect_bundle) as inspect:
+            observation.return_value.entries.return_value = []
+            status = core.main('3.4.0')
+        if mode == 'validation':
+            pack.assert_not_called()
+            inspect.assert_not_called()
+            assert not target.exists()
+        else:
+            pack.assert_called_once()
+            inspect.assert_called_once_with(target, str(home))
+            assert 'blueprint.conf' in bundle.validate_archive(target)
+        assert not list(home.glob('macseed-capture-*'))
+        return status
+
+
 class CaptureTests(unittest.TestCase):
     def functions_fixture(self, *, non_enforcing=False):
         self.fixture(shell=True)
@@ -1443,6 +1496,7 @@ case "$*" in'''))
         result, events = self.execute(saved['prepared_capture_id'], chosen)
         self.assertEqual(result.returncode, 2, events)
         self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            failure_class='freshness', freshness_check='capture', delta_class='changed', evidence_status='available',
             domain='shell-zsh', capture_check='source_recheck', discrepancy='shell_observation'))
         self.assertFalse((self.root / 'captured.mbt').exists())
         self.assertEqual(source.read_bytes(), original + b'# changed\n')
@@ -3548,6 +3602,7 @@ if __name__ == '__main__':'''))
         result, events = self.execute(expected, full, blocked)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            failure_class='freshness', freshness_check='capture', delta_class='changed', evidence_status='available',
             domain='git-repositories', capture_check='prepared_capture_id', discrepancy='selected_source'))
         for secret in [expected, str(base), 'team/other.git', 'private edit', *evidence['parts'].values()]:
             self.assertNotIn(secret.encode(), result.stdout)
@@ -3556,6 +3611,7 @@ if __name__ == '__main__':'''))
         result, events = self.execute(expected, full, blocked)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            failure_class='freshness', freshness_check='capture', delta_class='unclassified', evidence_status='unavailable',
             capture_check='prepared_capture_id', discrepancy='unclassified'))
         self.assertFalse(blocked.exists())
 
@@ -3572,6 +3628,7 @@ if __name__ == '__main__':'''))
         result, events = self.execute(expected, wider)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            failure_class='freshness', freshness_check='capture', delta_class='changed', evidence_status='available',
             domain='orchestration', capture_check='prepared_capture_id', discrepancy='selection'))
         self.assertFalse((self.root / 'captured.mbt').exists())
 
@@ -3901,7 +3958,8 @@ if __name__ == '__main__':'''))
         result, events = self.execute(plan['prepared_capture_id'])
         self.assertEqual(marker.read_text(), 'hit\n')
         self.assertEqual(result.returncode, 2, events)
-        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False))
+        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False,
+            phase='validation', failure_class='execution', native_signal=9))
         self.assertFalse(any(e['type'] in ('completed', 'secure_packaging', 'secure_challenge_waiting') for e in events))
         self.assertFalse((self.root / 'captured.mbt').exists())
 
@@ -3925,8 +3983,36 @@ if __name__ == '__main__':'''))
             self.assertEqual(parent.recv(1), b'')
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual(result.returncode, 2)
-        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False))
+        self.assertEqual(events[-1]['data'], dict(code='capture_validation_failed', publication_occurred=False,
+            phase='validation', failure_class='execution', native_signal=9))
         self.assertFalse((self.root / 'captured.mbt').exists())
+
+    def test_capture_outer_cleanup_single_terminal(self):
+        child = ("import runpy, sys; "
+                 "sys.exit(runpy.run_path(sys.argv[1])['capture_terminal_fixture']('outer-test', sys.argv[2]))")
+        for mode, status, code in [('success', 0, None), ('validation', 2, 'capture_validation_failed'),
+                                   ('cancel', 130, 'cancelled'), ('cleanup', 2, 'publication_cleanup_failed')]:
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', child, str(Path(__file__).resolve()), mode],
+                                        env=self.environment, cwd=self.project, stdin=subprocess.DEVNULL,
+                                        capture_output=True, timeout=CORE_OPERATION_SECONDS)
+                self.assertEqual(result.returncode, status)
+                self.assertNotIn(b'PRIVATE_CLEANUP', result.stdout + result.stderr)
+                events = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertEqual(events[0]['type'], 'started')
+                self.assertTrue(all(e['protocol_version'] == 1 and e['operation_id'] == 'outer-test' for e in events))
+                self.assertTrue(all(a['sequence'] < b['sequence'] for a, b in zip(events, events[1:])))
+                endings = [e['type'] for e in events if e['type'] in ('result', 'completed', 'failed', 'cancelled')]
+                self.assertEqual(endings, ['failed'] if code else ['result', 'completed'])
+                self.assertEqual(events[-1]['type'], endings[-1])
+                facts = events[-1 if code else -2]['data']
+                self.assertEqual(facts.get('code'), code)
+                self.assertIs(facts['publication_occurred'], mode != 'validation')
+                if mode == 'cleanup':
+                    self.assertEqual((facts['effect_scope'], facts['effect_status'], facts['failure_class']),
+                                     ('bundle', 'committed', 'cleanup'))
+                    self.assertIs(facts['cleanup_failed'], True)
+                    self.assertNotIn('postcheck_failed', facts)
 
     def test_committed_capture_cleanup_failure_retains_publication(self):
         self.fixture()
@@ -3947,7 +4033,10 @@ os.unlink = fail_committed_cleanup
         self.assertIn('blueprint.conf', bundle.validate_archive(self.root / 'captured.mbt'))
         self.assertEqual(events[-1]['type'], 'failed')
         self.assertTrue(events[-1]['data']['publication_occurred'])
-        self.assertEqual(events[-1]['data']['code'], 'publication_cleanup_failed')
+        failure = events[-1]['data']
+        self.assertEqual(failure['code'], 'publication_cleanup_failed')
+        self.assertEqual((failure['effect_scope'], failure['effect_status'], failure['failure_class'], failure['cleanup_failed']),
+                         ('bundle', 'committed', 'cleanup', True))
 
     def test_invalid_published_bundle_does_not_emit_success(self):
         self.fixture()
@@ -3972,7 +4061,8 @@ def pack(*args, **kwargs):
         result, events = self.execute(prepared['prepared_capture_id'])
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['type'], 'failed')
-        self.assertEqual(events[-1]['data'], {'code': 'capture_failed', 'publication_occurred': True})
+        self.assertEqual(events[-1]['data'], {'code': 'capture_failed', 'publication_occurred': True,
+            'effect_scope': 'bundle', 'effect_status': 'committed', 'failure_class': 'postcondition', 'postcheck_failed': True})
         self.assertTrue(any(e['type'] == 'phase_started' and e['data'].get('phase') == 'bundle_creation' for e in events))
         self.assertFalse(any(e['type'] in ('result', 'completed') or
                              (e['type'] == 'phase_completed' and e['data'].get('phase') == 'bundle_creation') for e in events))
@@ -4229,6 +4319,7 @@ esac
         result, events = self.execute(prepared['prepared_capture_id'])
         self.assertEqual(result.returncode, 2)
         self.assertEqual(events[-1]['data'], dict(code='stale_prepared_capture', publication_occurred=False,
+            failure_class='freshness', freshness_check='capture', delta_class='changed', evidence_status='available',
             domain='ssh-identities', capture_check='prepared_capture_id', discrepancy='identity_observation'))
         self.assertNotIn(b'id_fixture', result.stdout)
         self.assertNotIn(b'SHA256:', result.stdout)

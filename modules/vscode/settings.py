@@ -54,7 +54,7 @@ def destination(home, changed=None, expected=()):
                 return
             check()
             os.mkdir(child, 0o700, dir_fd=directory)
-            changed()
+            changed('directory_created')
             previous += (stamp(os.stat(child, dir_fd=directory, follow_symlinks=False))[:6],)
             check()
 
@@ -152,25 +152,45 @@ def publish(home, candidate, state, changed):
             raise Invalid('target_changed')
 
     def replace(name, raw, original):
+        scope = 'backup' if name == BACKUP else 'target'
+        print(scope + '_attempt', flush=True)
         try:
             fs.publish_content(home, '/'.join((*PARTS, name)), raw, validate, limit=LIMIT,
                                create_only=original is None, opaque=True,
                                replace_original=original[0] if original else None)
         except fs.base.PublicationUncertain as exc:
             if exc.phase == 'verification':
-                changed()
+                # The exchange returned. The postcondition is still uncertain.
+                changed(scope + '_published')
+                print('postcheck_failed', flush=True)
             raise
-        changed()
+        changed(scope + '_published')
+
+    @contextmanager
+    def postcheck():
+        # This read is outside the safe-save primitive. Its publication receipt
+        # already exists and does not imply the next exchange ever started.
+        try:
+            yield
+        except (OSError, ValueError) as exc:
+            print('postcheck_failed', flush=True)
+            if isinstance(exc, Invalid) and str(exc) in {
+                    'recovery_pending', 'unsafe_backup_permissions', 'unsupported_metadata'}:
+                raise
+            failure = fs.base.PublicationUncertain('verification_failed')
+            failure.phase = 'verification'
+            raise failure from exc
 
     validate()
     if current is not None and (backup is None or backup[0] != current[0]):
         replace(BACKUP, current[0], backup)
-        updated = observe(home, candidate)
-        if updated[:2] != state[:2] or updated[2] is None or updated[2][0] != current[0]:
-            raise Invalid('target_changed')
-        state = updated
+        with postcheck():
+            updated = observe(home, candidate)
+            if updated[:2] != state[:2] or updated[2] is None or updated[2][0] != current[0]:
+                raise Invalid('target_changed')
+            state = updated
     replace(NAME, candidate, current)
-    with destination(home) as (directory, check):
+    with postcheck(), destination(home) as (directory, check):
         published = file_state(directory, NAME)
         if (check()[0] != state[0] or published is None or published[0] != candidate or
                 file_state(directory, BACKUP) != state[2]):
@@ -191,7 +211,7 @@ def main(action, source, expected=''):
         return 0 if same else 1
     if action != 'apply' or not expected or same:
         raise Invalid('target_changed')
-    publish(home, candidate, state, lambda: print('changed', flush=True))
+    publish(home, candidate, state, lambda step: print(step, flush=True))
     return 0
 
 

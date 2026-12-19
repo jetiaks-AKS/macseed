@@ -7,6 +7,7 @@ import importlib.util
 import os
 import plistlib
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import stat
@@ -22,6 +23,150 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "modules/bundle"))
 import bundle
+
+
+def _effect_rows(root, script, mode, *, category='', changed=True, failed=False):
+    """Run the actual decision, operation hook and private Core projection."""
+    home = root / 'home'
+    home.mkdir(mode=0o700, exist_ok=True)
+    result = subprocess.run(['/bin/bash', '-c', r'''
+source modules/core/common/common.sh || exit 99
+source modules/core/verification/verification.sh || exit 99
+verification_reset
+MACSEED_REPORT_FD=3
+exec 3>"$TMPDIR/rows"
+action() { :; }
+info() { :; }
+detail() { :; }
+success() { :; }
+error() { :; }
+''' + script + r'''
+status=$?
+[[ "$MACSEED_REPORT_INVALID" != true ]] || exit 99
+echo "$MODULE_CHANGED"
+exit "$status"
+'''], cwd=ROOT, env=dict(HOME=str(home), TMPDIR=str(root), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
+                        BLUEPRINT_GENERATED_DIR=str(root / 'generated'), MACSEED_APPLICATION_EXECUTION='true',
+                        MODE=mode, CATEGORY=category, PYTHON=sys.executable), capture_output=True, timeout=20)
+    wire = (root / 'rows').read_bytes()
+    assert b'PRIVATE_READ_ERROR' not in result.stdout + result.stderr + wire
+    assert result.returncode == (2 if failed else 0), (result.returncode, result.stderr)
+    assert result.stdout.strip() == (b'true' if changed else b'false'), (result.stdout, result.stderr)
+    evidence = runpy.run_path(str(ROOT / 'modules/core/application-interface/reporting.py'))['operation_evidence']
+    rows = []
+    for line in wire.splitlines():
+        row = json.loads(line)
+        if row.pop('kind') == 'operation':
+            row.update(evidence(row))
+            rows.append(row)
+    return rows
+
+
+def settings_publication_fixture(mode):
+    """Also consumed by Native diagnostics tests. Inject only after a real publication."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        source = root / 'generated/vscode/settings.json'
+        target = root / 'home/Library/Application Support/Code/User/settings.json'
+        backup = target.with_name('settings.json.bootstrap.bak')
+        source.parent.mkdir(parents=True)
+        target.parent.mkdir(parents=True)
+        source.write_bytes(b'// preserved comment\n{"trailing": true,}')
+        target.write_bytes(b'old settings\n')
+        script = r'''
+source modules/vscode/settings.sh || exit 99
+python3() {
+    if [[ "$2" == "$VSCODE_SETTINGS_HELPER" ]]; then
+        "$PYTHON" -B scripts/fixtures/vscode-settings-publication.py "$MODE-reread" "$TMPDIR/calls" "$@"
+    else
+        "$PYTHON" "$@"
+    fi
+}
+apply_vscode_settings
+'''
+        failed = mode in ('backup', 'target')
+        rows = _effect_rows(root, script, mode, failed=failed)
+        assert (root / 'calls').read_text().splitlines().count('reread-failed') == int(failed)
+        assert backup.read_bytes() == b'old settings\n'
+        assert target.read_bytes() == (backup.read_bytes() if mode == 'backup' else source.read_bytes())
+        if mode == 'noop':
+            before = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in (target, backup)]
+            repeated = _effect_rows(root, script, mode, changed=False)
+            assert not repeated
+            assert [(path.stat().st_ino, path.stat().st_mtime_ns) for path in (target, backup)] == before
+            return None
+        row, = rows
+        return row
+
+
+def preference_effect_fixture(mode='success', category='finder'):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        config = root / 'generated/macos' / (category + '.conf')
+        config.parent.mkdir(parents=True)
+        config.write_text({'finder': 'com.apple.finder|ShowPathbar|bool|true\n',
+                           'dock': 'com.apple.dock|autohide|bool|true\n',
+                           'screenshots': 'com.apple.screencapture|location|string|~/Pictures\n'}[category])
+        script = r'''
+source modules/settings/macos/defaults.sh || exit 99
+source "modules/settings/macos/$CATEGORY.sh" || exit 99
+defaults() {
+    [[ "$1" == write ]] || return 2
+    echo "$2/$3" >>"$HOME/writes"
+}
+killall() {
+    echo "$1" >>"$HOME/restarts"
+    [[ "$MODE" != restart-fail ]]
+}
+check_defaults_record() {
+    [[ -s "$HOME/writes" ]] || return 1
+    [[ "$MODE" != reread-fail ]] || return 2
+}
+inspect_screenshots_settings() {
+    SCREENSHOTS_LOCATION_KEY=location
+    SCREENSHOTS_DESTINATION="$HOME/Pictures"
+    SCREENSHOTS_PREFERENCE_CHANGED=true
+}
+screenshots_observe_location() { :; }
+screenshots_boolean_settings() { :; }
+check_screenshots() { [[ "$MODE" != verify-fail ]]; }
+check_defaults_config() { [[ "$MODE" != verify-fail ]]; }
+"apply_$CATEGORY"_settings
+'''
+        rows = _effect_rows(root, script, mode, category=category, failed=mode.endswith('-fail'))
+        if mode == 'noop':
+            rows = _effect_rows(root, script, mode, category=category, changed=False)
+        assert len((root / 'home/writes').read_text().splitlines()) == 1
+        restarts = root / 'home/restarts'
+        if mode == 'reread-fail':
+            assert not restarts.exists()
+        else:
+            assert restarts.read_text().splitlines() == [{'finder': 'Finder', 'dock': 'Dock',
+                                                         'screenshots': 'SystemUIServer'}[category]]
+        return rows
+
+
+def workspace_effect_fixture(mode='success'):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        script = r'''
+source modules/bootstrap/workspace/folders.sh || exit 99
+blueprint_exists() { return 1; }
+blueprint_generated_file() { echo folders.conf; }
+workspace_read_bootstrap_folders() { echo Projects; }
+workspace_bootstrap_path_valid() { [[ "$1" == Projects ]]; }
+mkdir() {
+    [[ "$1" == -p && "$2" == "$HOME/Projects" && "$MODE" != mkdir-fail ]] || return 1
+    command mkdir "$2" || return 1
+    if [[ "$MODE" == verify-fail ]]; then workspace_folder_state() { return 2; }; fi
+}
+bootstrap_workspace_folders
+'''
+        rows = _effect_rows(root, script, mode, failed=mode.endswith('-fail'), changed=mode != 'mkdir-fail')
+        assert (root / 'home/Projects').is_dir() == (mode != 'mkdir-fail')
+        if mode == 'noop':
+            rows = _effect_rows(root, script, mode, changed=False)
+        return rows
 
 
 class RestorePrepareTests(unittest.TestCase):
@@ -1003,6 +1148,137 @@ def write_file(directory, name, *args, **kwargs):
         self.assertFalse((self.home / 'Other').exists())
         self.assertIn('Other', (self.project / 'config/blueprint.conf').read_text())
 
+    def test_unavailable_technical_log_does_not_change_execute_or_protocol(self):
+        self.allow_application_bootstrap()
+        self.pack()
+        outside = self.root / 'unrelated'
+        outside.mkdir()
+        sentinel = outside / 'latest.log'
+        sentinel.write_bytes(b'PRIVATE_TOKEN')
+        (self.project / 'logs').symlink_to(outside, target_is_directory=True)
+        plan = self.plan_result()
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-1]['type'], 'completed')
+        self.assertTrue(all(e['protocol_version'] == 1 and e['operation_id'] == 'execute-1' for e in events))
+        self.assertEqual([e['sequence'] for e in events], sorted({e['sequence'] for e in events}))
+        data = events[-2]['data']
+        self.assertTrue(data['technical_log_unavailable'])
+        self.assertEqual(data['verification']['verdict'], 'selected_requirements_verified')
+        self.assertTrue((self.home / 'Projects').is_dir())
+        self.assertEqual(list(outside.iterdir()), [sentinel])
+        self.assertEqual(sentinel.read_bytes(), b'PRIVATE_TOKEN')
+        self.assertNotIn(b'PRIVATE_TOKEN', result.stdout + result.stderr)
+
+    def test_settings_postcheck_after_each_publication(self):
+        for mode in ('backup', 'target', 'success', 'noop'):
+            with self.subTest(mode=mode):
+                row = settings_publication_fixture(mode)
+                if mode == 'noop':
+                    self.assertIsNone(row)
+                    continue
+                self.assertEqual((row['domain'], row['item_id'], row['action']),
+                                 ('vscode-settings', 'settings.json', 'replace_with_backup'))
+                self.assertTrue(row['backup_published'])
+                self.assertEqual(row.get('target_published', False), mode != 'backup')
+                self.assertEqual(row['effect_scope'], 'backup' if mode == 'backup' else 'target')
+                self.assertEqual(row['effect_status'], 'committed')
+                if mode == 'success':
+                    self.assertEqual(row['outcome'], 'success')
+                    self.assertNotIn('postcheck_failed', row)
+                else:
+                    self.assertEqual(row['outcome'], 'failure')
+                    self.assertTrue(row.get('postcheck_failed'), row)
+                    self.assertEqual((row['phase'], row['failure_class'], row['reason']),
+                                     ('post_apply', 'postcondition', 'vscode_settings_verification_uncertain'))
+
+    def test_preference_and_restart_effect_receipts(self):
+        for category, key, process in (('finder', 'com.apple.finder/ShowPathbar', 'Finder'),
+                                       ('dock', 'com.apple.dock/autohide', 'Dock'),
+                                       ('screenshots', 'com.apple.screencapture/location', 'SystemUIServer')):
+            for mode in ('success', 'verify-fail', 'restart-fail', 'reread-fail', 'noop'):
+                with self.subTest(category=category, mode=mode):
+                    rows = preference_effect_fixture(mode, category)
+                    if mode == 'noop':
+                        self.assertEqual(rows, [])
+                        continue
+                    self.assertEqual([r['domain'] for r in rows], ['macos-' + category] * len(rows))
+                    effects = [(r['item_id'], r['action'], r['outcome'], r.get('effect_scope'),
+                                r.get('effect_status')) for r in rows]
+                    if mode == 'reread-fail':
+                        self.assertEqual(effects, [(key, 'verify', 'failure', 'target', 'committed')])
+                        self.assertTrue(rows[0]['postcheck_failed'])
+                        continue
+                    expected = [(key, 'set_preference', 'success', 'target', 'committed')]
+                    if mode == 'restart-fail':
+                        expected.append((process, 'restart_process', 'failure', 'restart', 'failed'))
+                    else:
+                        expected.append((process, 'restart_process', 'success', 'restart', 'committed'))
+                    if mode == 'verify-fail':
+                        expected.append(('scope', 'verify', 'failure', None, None))
+                    self.assertEqual(effects, expected)
+                    if mode == 'verify-fail':
+                        self.assertTrue(rows[-1]['postcheck_failed'])
+
+    def test_workspace_folder_effect_receipts(self):
+        for mode in ('success', 'verify-fail', 'mkdir-fail', 'noop'):
+            with self.subTest(mode=mode):
+                rows = workspace_effect_fixture(mode)
+                if mode == 'noop':
+                    self.assertEqual(rows, [])
+                    continue
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                self.assertEqual((row['domain'], row['item_id'], row['action']),
+                                 ('workspace-folders', 'Projects', 'create_directory'))
+                self.assertEqual(row['outcome'], 'success' if mode == 'success' else 'failure')
+                self.assertEqual(row['effect_scope'], 'directory')
+                self.assertEqual(row['effect_status'], 'unknown' if mode == 'mkdir-fail' else 'committed')
+                self.assertEqual(row.get('postcheck_failed', False), mode == 'verify-fail')
+                if mode == 'success':
+                    self.assertTrue(row['directory_created'])
+
+    def test_settings_backup_committed_before_target_staging_failure(self):
+        self.allow_application_bootstrap()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', b'new')
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'old')
+        backup = target.with_name('settings.json.bootstrap.bak')
+        self.pack()
+        plan = self.plan_result()
+        helper = self.project / 'modules/vscode/settings.py'
+        original = helper.read_text()
+        anchor = "if __name__ == '__main__':"
+        self.assertEqual(original.count(anchor), 1)
+        helper.write_text(original.replace(anchor, """
+_real = fs.publish_content
+def fail_target(home, name, *args, **kwargs):
+    if name.endswith('/settings.json'):
+        assert Path(home, name + '.bootstrap.bak').read_bytes() == b'old'
+        Path(home, 'reached-target').touch()
+        failure = fs.base.PublicationUncertain('publication_uncertain')
+        failure.phase = 'staging'
+        raise failure
+    return _real(home, name, *args, **kwargs)
+from pathlib import Path
+fs.publish_content = fail_target
+""" + anchor))
+        result, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(result.returncode, 2, events)
+        self.assertTrue((self.home / 'reached-target').exists())
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'old', b'old'))
+        row, = [e['data'] for e in events if e['type'] == 'operation_record' and e['data']['domain'] == 'vscode-settings']
+        self.assertTrue(row['backup_published'])
+        self.assertNotIn('target_published', row)
+        self.assertEqual((row['reason'], row['effect_scope'], row['effect_status'], row['failure_class']),
+                         ('vscode_settings_staging_uncertain', 'target', 'not_committed', 'publication'))
+        self.assertIn(row, events[-1]['data']['operation_failures'])
+        self.assertTrue(events[-1]['data']['publication_occurred'])
+        self.assertEqual(events[-1]['data']['effect_scope'], 'configuration')
+
     def test_settings_cross_origin_replacement_and_metadata_failure_evidence(self):
         self.allow_application_bootstrap()
         blueprint = self.stage / 'blueprint.conf'
@@ -1046,6 +1322,9 @@ fs.attributes = origins
         failures = [e['data'] for e in events if e['type'] == 'operation_record' and e['data']['domain'] == 'vscode-settings']
         self.assertEqual([(r['action'], r['outcome'], r['reason']) for r in failures],
                          [('replace_with_backup', 'failure', 'vscode_settings_staging_metadata_copy_mismatch')])
+        self.assertEqual((failures[0]['effect_scope'], failures[0]['effect_status'], failures[0]['failure_class']),
+                         ('target', 'not_committed', 'publication'))
+        self.assertNotIn('backup_published', failures[0])
         self.assertIn(failures[0], events[-1]['data']['verification']['details']['operation_records'])
         pending, = target.parent.glob('.macseed-shell-pending-*')
         self.assertEqual([p.name for p in pending.iterdir()], ['observed'])
@@ -1100,13 +1379,14 @@ MODULE_CHANGED=false
 apply_vscode_settings
 echo "$? $MODULE_CHANGED"
 """
-        def run(mode, reason):
+        def run(mode, reason, steps=''):
             result = subprocess.run(['bash', '-c', command], cwd=self.project, capture_output=True,
                 env=dict(self.environment, INJECT=str(fixture), MODE=mode, CALLS=str(self.root / 'calls')))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stderr, f'vscode-settings settings.json replace_with_backup failure {reason}\n'.encode())
+            self.assertEqual(result.stderr, f'vscode-settings settings.json replace_with_backup failure {reason}  {steps}\n'.encode())
             return result.stdout
-        self.assertEqual(run('concurrent-save', 'vscode_settings_verification_uncertain'), b'2 true\n')
+        self.assertEqual(run('concurrent-save', 'vscode_settings_verification_uncertain',
+                             'backup_attempt backup_published target_attempt target_published postcheck_failed'), b'2 true\n')
         self.assertEqual(path.read_bytes(), source.read_bytes())
         self.assertEqual(Path(str(path) + '.bootstrap.bak').read_bytes(), b'old settings\n')
         displaced, = path.parent.glob('.macseed-shell-pending-*/swap')
@@ -1226,6 +1506,8 @@ shutil.rmtree = fail_committed_cleanup
         self.assertTrue(terminal['publication_started'])
         self.assertFalse(terminal['target_mutation_may_have_started'])
         self.assertEqual(terminal['code'], 'publication_cleanup_failed')
+        self.assertEqual((terminal['effect_scope'], terminal['effect_status'], terminal['cleanup_failed']),
+                         ('configuration', 'committed', True))
 
     def test_settings_unsafe_backup_blocks_preview_before_publication(self):
         self.allow_application_bootstrap()
@@ -1370,6 +1652,13 @@ esac
         self.assertEqual(verification['selected_count'], 4)
         self.assertEqual(verification['verified_count'], 4)
         details = verification['details']
+        failures = [r for r in details['operation_records'] if r['reason'] == 'restart_failed']
+        self.assertCountEqual([row['domain'] for row in failures], selection['categories'])
+        self.assertEqual(len({r['record_id'] for r in failures}), 3)
+        self.assertTrue(all(r['failure_class'] == 'restart' and r['effect_scope'] == 'restart'
+                            and r['effect_status'] == 'failed' and r in final['operation_failures'] for r in failures))
+        self.assertTrue(any(r.get('effect_scope') == 'directory' and r.get('effect_status') == 'committed'
+                            for r in details['operation_records']))
         self.assertEqual({row['domain'] for row in details['module_outcomes']
                           if row['item_id'] == 'scope' and row['reason'] == 'module_failed'},
                          set(selection['categories']))
@@ -2417,6 +2706,302 @@ verify_workspace_folders() {
         for private in (b'PRIVATE_SOURCE_IDENTITY', b'PRIVATE_TARGET_IDENTITY'):
             self.assertNotIn(private, result.stdout + result.stderr)
 
+    def test_verification_summary_rejects_contradictory_evidence(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        from execution import verified_summary
+        row = dict(domain='workspace-folders', item_id='Projects', predicate='directory',
+                   record_id='v:0', conformity='verified', support='supported', observed_at='2026-10-01T00:00:00Z')
+        coverage = dict(domain=row['domain'], item_id=row['item_id'], record_id='c:0',
+                        disposition='resolved', source_status='unknown')
+        details = dict(status='complete', verification_records=[row], coverage_records=[coverage], diagnostics=[])
+        good = b'v1\tcomplete\tselected_requirements_verified\t1\t1\t0\t0\t0\t0\t0\t0\t0\n'
+        summary = verified_summary(good, details, set())
+        self.assertEqual((summary['verified_count'], summary['unsupported_count']), (1, 0))
+        for bad in (good[:-1], good + good, good + b'\x00', good.replace(b'complete', b'other'),
+                    good.replace(b'complete', b'incomplete'), good.replace(b'selected_requirements_verified', b'unknown'),
+                    good.replace(b'\t1\t1\t0', b'\t5\t1\t2'), good.replace(b'\t1\t1\t0', b'\t2\t2\t0'),
+                    good[:-2] + b'-1\n', good[:-2] + b'8193\n', good[:-2] + b'9' * 4096 + b'\n'):
+            with self.subTest(frame=bad[:100]):
+                self.assertIsNone(verified_summary(bad, details, set()))
+        for update in (dict(status='truncated'), dict(status='partial'), dict(verification_records=[]),
+                       dict(coverage_records=[dict(coverage, disposition='unresolved')]),
+                       dict(diagnostics=[dict(code='input_changed', severity='error')])):
+            self.assertIsNone(verified_summary(good, dict(details, **update), set()))
+        for update in (dict(support='unsupported'), dict(conformity='mismatch'), dict(observed_at=None),
+                       dict(predicate='identity_set_matches_package'), dict(predicate=''),
+                       dict(domain='secure-ssh-identities', predicate='identity_pair_matches_package')):
+            self.assertIsNone(verified_summary(good, dict(details, verification_records=[dict(row, **update)]), set()))
+        duplicate = dict(details, verification_records=[row, dict(row, record_id='v:6')])
+        self.assertIsNone(verified_summary(good.replace(b'\t1\t1\t', b'\t2\t2\t'), duplicate, set()))
+        self.assertIsNone(verified_summary(good, details, {('opaque:missing', 'verified', row['observed_at'])}))
+        contradicted = dict(details, diagnostics=[dict(record_id='v:0', severity='warning', code='confirmed_mismatch')])
+        self.assertIsNone(verified_summary(good[:-8] + b'1\t0\t0\t0\n', contradicted, set()))
+
+    def test_settings_publication_requires_ordered_receipts(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        from reporting import project
+        operation = ['operation', 'o:0', 'vscode-settings', 'settings.json', 'replace_with_backup',
+                     'failure', 'vscode_settings_verification_uncertain', '']
+        for steps in ('target_published', 'backup_attempt target_attempt', 'target_attempt backup_published',
+                      'directory_created ' * 5 + 'target_attempt', 'postcheck_failed',
+                      'target_attempt target_published postcheck_failed target_attempt', 'backup_attempt backup_attempt'):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                project(operation + [steps])
+        steps = 'target_attempt target_published postcheck_failed'
+        self.assertEqual(project(operation + [steps])['publication_steps'], steps)
+
+    def test_verification_pipe_ambiguous_owner_and_damage(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        from execution import OwnedBootstrap
+        root = self.root / 'summary-child'
+        root.mkdir()
+        script = root / 'bootstrap.sh'
+        script.write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+os.write(int(os.environ['MACSEED_REPORT_FD']), Path('rows').read_bytes())
+os.write(int(os.environ['MACSEED_VERIFICATION_FD']), Path('summary').read_bytes())
+''')
+        script.chmod(0o700)
+        row = dict(kind='verification', domain='workspace-folders', item_id='Projects', predicate='directory',
+                   record_id='v:0', conformity='verified', support='supported', observed_at='2026-10-01T00:00:00Z')
+        wire = json.dumps(row).encode() + b'\n'
+        summary = b'v1\tcomplete\tselected_requirements_verified\t1\t1\t0\t0\t0\t0\t0\t0\t0\n'
+        complete = b'{"kind":"details_complete"}\n'
+        invalid = 'verification_summary_invalid'
+        finding = dict(kind='diagnostic', record_id='v:0', code='confirmed_mismatch', phase='observation', severity='warning')
+        for extra, frame, marker, reason in (
+                (json.dumps(dict(row, item_id='second')).encode() + b'\n' + json.dumps(finding).encode() + b'\n',
+                 summary, complete, invalid),
+                (json.dumps(dict(finding, record_id='v:6')).encode() + b'\n', summary, complete, invalid),
+                (b'{"kind":"coverage","kind":"details_complete"}\n', summary, complete, invalid),
+                (wire.replace(b'2026-10', b'2026-14').replace(b'v:0', b'v:6'), summary, complete, invalid),
+                (b'', summary[:-1], complete, invalid),
+                (b'', b'', complete, 'verification_summary_missing'),
+                (b'', summary, b'', 'verification_evidence_incomplete')):
+            with self.subTest(extra=extra, frame=frame, marker=marker):
+                (root / 'rows').write_bytes(wire + extra + marker)
+                (root / 'summary').write_bytes(frame)
+                emitted = []
+                child = OwnedBootstrap(root, self.environment, on_record=lambda kind, value: emitted.append((kind, value)))
+                self.assertEqual(child.wait(), 0)
+                self.assertIsNone(child.verification)
+                self.assertEqual(child.verification_issue, reason)
+                self.assertEqual(len(child.details['verification_records']), 1)
+                self.assertEqual(emitted, [('verification', child.details['verification_records'][0])])
+
+    def test_verification_recovery_requires_consistent_requirement_evidence(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        sys.path.insert(0, str(ROOT / 'modules/shell'))
+        import execution
+        import external_state
+        import sources
+
+        # Exercise the actual private pipes, traversal proof and owned collection.
+        # Only the two final release actions are observers, even on the positive path.
+        script = self.root / 'bootstrap.sh'
+        script.write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+Path(os.environ['MACSEED_ITEM_STATE_DIR'], 'execution-complete').touch(mode=0o600)
+os.write(int(os.environ['MACSEED_REPORT_FD']), Path('rows').read_bytes())
+os.write(int(os.environ['MACSEED_VERIFICATION_FD']), Path('summary').read_bytes())
+''')
+        script.chmod(0o700)
+        row = dict(kind='verification', domain='workspace-folders', item_id='Projects', predicate='directory',
+                   record_id='v:0', conformity='verified', support='supported', observed_at='2026-10-01T00:00:00Z')
+        coverage = dict(kind='coverage', domain=row['domain'], item_id=row['item_id'], record_id='c:0',
+                        disposition='resolved', source_status='unknown')
+        absent = dict(coverage, disposition='no_requirement', source_status='observed_absent')
+        scope = dict(coverage, domain='shell-zsh', item_id='scope', record_id='c:4', source_status='partial')
+        activation = dict(kind='diagnostic', record_id='c:4', code='shell_activation_unknown', phase='scope', severity='info')
+        mismatch = dict(kind='diagnostic', record_id='v:0', code='confirmed_mismatch', phase='observation', severity='warning')
+        postcheck = dict(kind='operation', record_id='o:0', domain='vscode-settings', item_id='settings.json',
+                         action='replace_with_backup', outcome='success', reason=None,
+                         publication_steps='target_attempt target_published postcheck_failed')
+        good = b'v1\tcomplete\tselected_requirements_verified\t1\t1\t0\t0\t0\t0\t0\t0\t0\n'
+        different = b'v1\tcomplete\tdifferences_detected\t1\t0\t1\t0\t0\t1\t0\t0\t0\n'
+
+        def collect(rows, frame=good, *, complete=True, verdict=None):
+            home = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+            with external_state.Lifecycle(home) as previous:
+                predecessor = dict(previous.value, contract=2, state='collected',
+                                   quiescence_confirmed=True, target=previous.target)
+                external_state.journal(None, predecessor, previous.directory_fd)
+            if complete:
+                rows = [*rows, dict(kind='details_complete')]
+            (self.root / 'rows').write_text(''.join(json.dumps(value) + '\n' for value in rows))
+            (self.root / 'summary').write_bytes(frame)
+            lease = external_state.Lifecycle(home).reserve(external_state.digest(predecessor))
+            with lease, patch.object(lease, 'finish', return_value=True) as finish, \
+                    patch.object(sources, 'release_empty_creations', return_value=True) as release:
+                archive = external_state.directory(home) / ('recovery-' + predecessor['owner'] + '.json')
+                before = archive.read_bytes()
+                child = execution.OwnedBootstrap(self.root, dict(self.environment, HOME=str(home)), recovery_lease=lease)
+                self.assertEqual(child.wait(), 0)
+                self.assertTrue(child.independent_work_completed)
+                self.assertFalse(child.unknown_consequences)
+                self.assertEqual(archive.read_bytes(), before)
+                self.assertEqual(len(child.details['verification_records']), 1)
+                self.assertEqual(child.details['verification_records'][0]['conformity'], rows[0]['conformity'])
+                if postcheck in rows:
+                    self.assertTrue(child.details['operation_records'][0]['target_published'])
+                verified = verdict == 'selected_requirements_verified'
+                finish.assert_called_once_with(True, cask=None, verified=verified, traversed=verdict is not None)
+                self.assertEqual(release.call_count, int(verified))
+                if verdict is not None:
+                    self.assertIsNone(child.verification_issue)
+                    self.assertEqual(child.verification['verdict'], verdict)
+                else:
+                    self.assertIsNone(child.verification)
+                    self.assertEqual(child.verification_issue, 'verification_summary_invalid' if complete
+                                     else 'verification_evidence_incomplete')
+
+        collect([row, coverage], verdict='selected_requirements_verified')
+        collect([row, coverage, scope, activation, dict(absent, domain='ssh-configuration', item_id='scope',
+                                                      record_id='c:8')], verdict='selected_requirements_verified')
+        collect([dict(row, conformity='mismatch'), coverage, mismatch], different, verdict='differences_detected')
+        collect([row, coverage], good.replace(b'\t1\t1', b'\t5\t1'))
+        collect([row, coverage], complete=False)
+        for case, rows in (
+                ('absent', [row, absent]),
+                ('contradictory coverage', [row, coverage, dict(absent, record_id='c:4')]),
+                ('duplicate coverage', [row, coverage, dict(coverage, record_id='c:4')]),
+                ('missing coverage', [row]),
+                ('wrong owner', [row, dict(coverage, item_id='Other')]),
+                ('missing predicate', [row, coverage, dict(coverage, item_id='Other', record_id='c:4')]),
+                ('wrong predicate', [dict(row, predicate='installed'), coverage]),
+                ('unknown predicate', [dict(row, predicate='unrecognized'), coverage]),
+                ('false information', [row, coverage, dict(mismatch, severity='info')]),
+                ('wrong scope', [row, coverage, dict(activation, record_id='c:0')]),
+                ('wrong phase', [row, coverage, scope, dict(activation, phase='observation')]),
+                ('failed postcheck', [row, coverage, postcheck])):
+            with self.subTest(case=case):
+                collect(rows)
+
+    def test_verification_summary_resolved_scopes_and_predicate_sets(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        from execution import verified_summary
+        from reporting import item
+
+        def verify(domain, item_id, predicates, source='unknown', *, pair=False, extra=(), unresolved=0):
+            rows = [dict(domain=domain, item_id=item_id, predicate=predicate, record_id='v:' + str(6 * i),
+                         conformity='verified', support='supported', observed_at='2026-10-01T00:00:00Z')
+                    for i, predicate in enumerate(predicates)]
+            coverage = dict(domain=domain, item_id=item_id, record_id='c:0',
+                            disposition='resolved', source_status=source)
+            details = dict(status='complete', verification_records=rows, coverage_records=[coverage, *extra], diagnostics=[])
+            verdict = 'incomplete' if unresolved else 'selected_requirements_verified'
+            frame = ('v1\tcomplete\t%s\t%d\t%d\t0\t0\t%d\t0\t0\t0\t0\n' %
+                     (verdict, len(rows), len(rows), unresolved)).encode()
+            receipt = {(item_id, 'verified', rows[0]['observed_at'])} if pair else set()
+            return verified_summary(frame, details, receipt)
+
+        for domain, subject, predicate in (
+                ('homebrew-packages', 'fixture', 'installed'), ('homebrew-casks', 'fixture', 'installed'),
+                ('app-store', '1234', 'installed'), ('vscode-extensions', 'example.tool', 'installed'),
+                ('macos-screenshots', 'destination', 'directory'), ('macos-finder', 'key', 'stored_preference'),
+                ('workspace-folders', 'Projects', 'directory'), ('vscode-workspaces', 'descriptor', 'folder_relationships'),
+                ('git-configuration', 'user.name', 'direct_global_value'), ('git-configuration', 'macseed.globalIgnore', 'configuration_matches'),
+                ('vscode-settings', 'settings.json', 'file_content'), ('git-repositories', 'repo', 'topology')):
+            with self.subTest(domain=domain, predicate=predicate):
+                self.assertIsNotNone(verify(domain, subject, [predicate]))
+                self.assertIsNone(verify(domain, subject, [predicate], 'observed_absent'))
+                self.assertIsNone(verify(domain, subject, [predicate], 'unobserved'))
+        legacy = ['worktree', 'origin', 'branch']
+        self.assertEqual(verify('git-repositories', 'repo', legacy)['verified_count'], 3)
+        self.assertIsNone(verify('git-repositories', 'repo', legacy[:-1]))
+        self.assertIsNone(verify('git-repositories', 'repo', [*legacy, 'topology']))
+
+        for key in ('user.name', 'alias.st', 'macseed.globalIgnore', 'macseed.workProfile',
+                    'macseed.alias-example-' + 'a' * 24, 'macseed.profile-example-' + 'a' * 24):
+            with self.subTest(git=key):
+                direct = verify('git-configuration', key, ['direct_global_value'])
+                compound = verify('git-configuration', key, ['configuration_matches'])
+                self.assertEqual((direct is not None, compound is not None),
+                                 (not key.startswith('macseed.'), key.startswith('macseed.')))
+        legacy_shell = item('shell-zsh', '.zshrc')
+        self.assertIsNotNone(verify('shell-zsh', legacy_shell, ['file_content'], 'observed_present'))
+        self.assertIsNone(verify('shell-zsh', legacy_shell, ['installed'], 'observed_present'))
+        for kind, predicate in (('alias', 'alias_definition'), ('alias', 'alias_recovery'),
+                                ('script', 'script_file'), ('function', 'function_definition'),
+                                ('variable', 'variable_declaration'), ('path-operation', 'path_operation'),
+                                ('setting', 'setting_declaration'), ('starship-config', 'starship_configuration'),
+                                ('initializer', 'initializer_declaration'), ('fzf-init', 'initializer_declaration'),
+                                ('zoxide-init', 'initializer_declaration'), ('starship-init', 'initializer_declaration')):
+            with self.subTest(shell=kind, predicate=predicate):
+                subject = 'shell-' + kind + ':' + 'a' * 64
+                wrong = 'alias_recovery' if kind != 'alias' else 'function_definition'
+                self.assertIsNotNone(verify('shell-zsh', subject, [predicate], 'observed_present'))
+                self.assertIsNone(verify('shell-zsh', subject, [wrong], 'observed_present'))
+        for domain, subject, predicate in (
+                ('shell-zsh', 'shell-setting:' + 'b' * 64, 'setting_declaration'),
+                ('ssh-configuration', 'config', 'supported_config_match'),
+                ('macos-screenshots', 'destination', 'directory'), ('macos-dock', 'key', 'stored_preference')):
+            for disposition, source in (('no_requirement', 'observed_absent'), ('excluded', 'unknown')):
+                with self.subTest(scope=domain, disposition=disposition):
+                    scope = dict(domain=domain, item_id='scope', record_id='c:4',
+                                 disposition=disposition, source_status=source)
+                    self.assertIsNone(verify(domain, subject, [predicate], 'observed_present', extra=[scope]))
+        for domain, predicate in (('workspace-folders', 'directory'), ('homebrew-packages', 'installed')):
+            self.assertIsNotNone(verify(domain, 'scope', [predicate]))
+            excluded = dict(domain=domain, item_id='scope', record_id='c:4', disposition='excluded', source_status='unknown')
+            self.assertIsNotNone(verify(domain, 'other', [predicate], extra=[excluded]))
+
+        ssh = ('ssh-configuration', 'config', ['supported_config_match'])
+        references = dict(domain='ssh-configuration', item_id='identity-references', record_id='c:4',
+                          disposition='resolved', source_status='observed_present')
+        # A configuration-only observation supplies metadata without counting a key.
+        self.assertEqual(verify(*ssh, 'observed_present', extra=[references])['verified_count'], 1)
+        self.assertIsNone(verify('workspace-folders', 'Projects', ['directory'], extra=[references]))
+        self.assertIsNone(verify('ssh-configuration', 'identity-references',
+                                 ['identity_references_qualified'], 'observed_present'))
+        self.assertIsNone(verify(*ssh, 'partial'))
+        excluded = dict(references, item_id='excluded-profiles', disposition='unresolved', source_status='partial')
+        self.assertEqual(verify(*ssh, 'partial', extra=[excluded], unresolved=1)['verdict'], 'incomplete')
+        key = ('secure-ssh-identities', 'key', ['identity_pair_matches_package'], 'observed_present')
+        self.assertIsNone(verify(*key))
+        self.assertEqual(verify(*key, pair=True)['verified_count'], 1)
+
+    def test_verification_summary_invalid_preserves_operation_and_predecessor(self):
+        sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
+        import external_state
+        self.allow_application_bootstrap()
+        self.pack()
+        with patch.dict(os.environ, HOME=str(self.home)):
+            with external_state.Lifecycle(self.home) as owner:
+                predecessor = dict(owner.value, contract=2, state='collected',
+                                   quiescence_confirmed=True, target=owner.target)
+                external_state.journal(None, predecessor, owner.directory_fd)
+        plan = self.plan_result()
+        self.assertEqual(plan['readiness']['operation_recovery'], dict(eligible=True, reason='operation_collected'))
+        # Corrupt only the private summary, after the real complete detail marker.
+        producer = self.project / 'modules/core/verification/verification.sh'
+        source = producer.read_text()
+        needle = '    application_record complete\n'
+        self.assertEqual(source.count(needle), 1)
+        fired = self.root / 'summary-original'
+        self.environment['TEST_SUMMARY_ORIGINAL'] = str(fired)
+        producer.write_text(source.replace(needle, needle + '''
+    printf '%s %s %s %s' "$GV_VERDICT" "$GV_TOTAL" "$GV_VERIFIED" "$GV_MISMATCH" >"$TEST_SUMMARY_ORIGINAL"
+    GV_TOTAL=5 GV_VERIFIED=1 GV_MISMATCH=2
+'''))
+        proc, events = self.execute(plan['prepared_plan_id'])
+        self.assertEqual(fired.read_text(), 'Selected requirements verified 1 1 0')
+        self.assertEqual((proc.returncode, events[-1]['type']), (0, 'completed'), events)
+        state = events[-2]['data']
+        self.assertEqual(state['bootstrap_status'], 'success')
+        self.assertTrue(state['publication_occurred'])
+        self.assertTrue(state['independent_work_completed'])
+        verification = state['verification']
+        self.assertEqual((verification['status'], verification['verdict'], verification['reason']),
+                         ('unavailable', 'incomplete', 'verification_summary_invalid'))
+        self.assertNotIn('selected_count', verification)
+        self.assertEqual(verification['details']['status'], 'complete')
+        self.assertEqual([row['conformity'] for row in verification['details']['verification_records']], ['verified'])
+        archive = external_state.directory(self.home) / ('recovery-' + predecessor['owner'] + '.json')
+        self.assertEqual(json.loads(archive.read_bytes()), predecessor)
+
     def test_reporting_live_drain_bound_and_privacy(self):
         sys.path.insert(0, str(ROOT / 'modules/core/application-interface'))
         import execution
@@ -2470,6 +3055,173 @@ os.write(fd, b'{"kind":"details_complete"}\\n')
         self.assertFalse(events[-1]['data']['target_mutation_may_have_started'])
         self.assertEqual(events[-1]['data']['bootstrap_status'], 'not_started')
 
+    def assert_preview_drift(self, before, key):
+        result, events = self.execute(before['prepared_plan_id'])
+        failure = events[-1]['data']
+        self.assertEqual((result.returncode, failure.get('code')), (2, 'stale_plan'), events)
+        self.assertFalse(failure['publication_occurred'])
+        self.assertFalse(failure['target_mutation_may_have_started'])
+        validation = failure['plan_validation']
+        self.assertEqual(validation['expected_id'], before['prepared_plan_id'])
+        self.assertNotEqual(validation['expected_id'], validation['recomputed_id'])
+        # V1 sends just the expected ID. Only the client has the original components.
+        with self.subTest(component=key, baseline='absent'):
+            self.assertEqual((failure['freshness_check'], failure['delta_class'], failure['evidence_status']),
+                             ('prepared_plan_id', 'unclassified', 'unavailable'))
+        with self.subTest(component=key, baseline='held'):
+            old, new = before['plan_diagnostics'], validation['components']
+            self.assertEqual(set(old), set(new))
+            self.assertEqual({name for name in old if old[name] != new[name]}, {key})
+            for value in (old[key], new[key]):
+                self.assertRegex(value, r'^[0-9a-f]{64}$')
+            self.assertNotIn(str(self.home), json.dumps(validation))
+
+    def assert_preview_recheck(self, before, check, domain, code='preview_failed'):
+        result, events = self.execute(before['prepared_plan_id'])
+        failure = events[-1]['data']
+        self.assertEqual((result.returncode, failure.get('code')), (2, code), events)
+        self.assertFalse(failure['publication_occurred'])
+        self.assertFalse(failure['target_mutation_may_have_started'])
+        self.assertEqual(tuple(failure.get(key) for key in
+            ('failure_class', 'freshness_check', 'domain', 'delta_class', 'evidence_status')),
+            ('freshness', check, domain, 'changed', 'available'))
+
+    def test_shell_preview_freshness_evidence(self):
+        target = self.home / '.zshrc'
+        target.write_text("alias zebra='ls -la'\n")
+        contract = bundle.shell_contract().source_contract()
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('shell-zsh="false"', 'shell-zsh="true"'))
+        bundle.write_file(self.stage / 'generated/shell/zshrc.snapshot', contract.encode(contract.capture(str(self.home))))
+        self.pack()
+        before = self.plan_result()
+        self.assertEqual(self.plan_result()['plan_diagnostics'], before['plan_diagnostics'])
+        # An unrelated edit leaves the selected alias and its plan row unchanged.
+        target.write_text(target.read_text() + '# private unrelated edit\n')
+        edited = target.read_bytes()
+        self.assert_preview_drift(before, 'shell_observation')
+        self.assertEqual(target.read_bytes(), edited)
+        # A change *within* recomputation is proven even without client evidence.
+        current = self.plan_result()
+        copied = self.project / 'modules/core/application-interface/core.py'
+        original = copied.read_text()
+        boundary = '            current_shell_evidence = '
+        self.assertEqual(original.count(boundary), 1)
+        copied.write_text(original.replace(boundary,
+            '            with (Path.home() / ".zshrc").open("a") as f: f.write("# recheck\\n")\n' + boundary))
+        with self.subTest(operation='execute'):
+            self.assert_preview_recheck(current, 'shell_observation', 'shell-zsh')
+        self.assertEqual(target.read_bytes(), edited + b'# recheck\n')
+        with self.subTest(operation='prepare'):
+            result, events = self.invoke()
+            failure = events[-1]['data']
+            self.assertEqual((result.returncode, failure.get('code')), (2, 'preview_failed'), events)
+            self.assertEqual((failure.get('freshness_check'), failure.get('domain')), ('shell_observation', 'shell-zsh'))
+            self.assertNotIn('private unrelated edit', json.dumps(events))
+
+    def test_shell_preview_rechecks_selected_installed_formula(self):
+        # A typed script needs no parser or execution. A matching selected
+        # formula forces the separate recheck before dropping pending providers.
+        self.select_formula()
+        self.formula_cli()
+        brew = self.root / 'bin/brew'
+        brew.write_text(brew.read_text().replace('exit 0', 'echo fzf'))
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('fixture-formula', 'fzf')
+                             .replace('shell-zsh="false"', 'shell-zsh="true"'))
+        (self.stage / 'generated/brew-packages.conf').write_text('fzf\n')
+        state = bundle.shell_state_contract()
+        script = dict(path='Scripts/independent', text='#!/bin/sh\n:;\n', mode=0o600, managed=False)
+        value = state.with_scripts(state.assemble([], [], [], [], {}), [script])
+        encoded, payloads = state.encode(value)
+        for name, data in {state.SNAPSHOT: encoded, **payloads}.items():
+            bundle.write_file(self.stage / name, data)
+        target = self.home / script['path']
+        target.parent.mkdir(mode=0o700)
+        target.write_text(script['text'])
+        target.chmod(0o600)
+        self.pack()
+        before = self.plan_result()
+        self.assertTrue(any(row['item_id'] == 'fzf' and row['disposition'] == 'satisfied' for row in before['plan']))
+        copied = self.project / 'modules/core/application-interface/core.py'
+        original = copied.read_text()
+        boundary = '            if contract.plan(function_value, '
+        self.assertEqual(original.count(boundary), 1)
+        copied.write_text(original.replace(boundary,
+            '            with (Path.home() / "Scripts/independent").open("a") as f: f.write("# recheck\\n")\n' + boundary))
+        with self.subTest(operation='execute'):
+            self.assert_preview_recheck(before, 'shell_observation', 'shell-zsh')
+        self.assertEqual(target.read_text(), script['text'] + '# recheck\n')
+
+    def test_settings_and_git_preview_freshness_evidence(self):
+        self.environment.update(GIT_CONFIG_NOSYSTEM='1', XDG_CONFIG_HOME=str(self.home / '.config'))
+        blueprint = self.stage / 'blueprint.conf'
+        blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"')
+            .replace('git-configuration="false"', 'git-configuration="true"')
+            .replace('[git-configuration]\n', '[git-configuration]\nuser.name\n'))
+        bundle.write_file(self.stage / 'generated/vscode/settings.json', b'{"editor.fontSize":12}\n')
+        bundle.write_file(self.stage / 'generated/git.conf', b'[user]\nname = Saved\n')
+        settings = self.home / 'Library/Application Support/Code/User/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{}\n')
+        settings.chmod(0o600)
+        git = self.home / '.gitconfig'
+        git.write_text('[user]\nname = Current\n')
+        self.pack()
+        for key, target, edit in (('settings_observation', settings, '{"editor.fontSize":10}\n'),
+                                  ('git_observation', git, '[user]\nname = Changed\n')):
+            with self.subTest(key=key):
+                before = self.plan_result()
+                self.assertEqual(self.plan_result()['plan_diagnostics'], before['plan_diagnostics'])
+                target.write_text(edit)
+                self.assert_preview_drift(before, key)
+                self.assertEqual(target.read_text(), edit)
+
+    def test_private_preview_freshness_components(self):
+        self.pack()
+        keys = ('operation_predecessor', 'cask_predecessor', 'ssh_identity_dependencies',
+                'ssh_approvals', 'secure_destinations')
+        # Isolate private inputs at the plan-identity boundary. Do not grant
+        # approvals, unlock a key or create an actual pending operation.
+        absent = self.plan_result()
+        self.assertTrue(set(keys).isdisjoint(absent['plan_diagnostics']))
+        copied = self.project / 'modules/core/application-interface/core.py'
+        original = copied.read_text()
+        boundary = '        summary["prepared_plan_id"] = '
+        self.assertEqual(original.count(boundary), 1)
+        copied.write_text(original.replace(boundary,
+            '        identity.update(json.loads(os.environ["TEST_PRIVATE_COMPONENTS"]))\n' + boundary))
+        initial = {key: hashlib.sha256(key.encode()).hexdigest() for key in keys}
+        self.environment['TEST_PRIVATE_COMPONENTS'] = json.dumps(initial)
+        before = self.plan_result()
+        self.assertEqual(self.plan_result()['plan_diagnostics'], before['plan_diagnostics'])
+        for key in keys:
+            with self.subTest(key=key):
+                self.environment['TEST_PRIVATE_COMPONENTS'] = json.dumps(dict(initial, **{key: 'e' * 64}))
+                self.assert_preview_drift(before, key)
+                self.assertNotIn(initial[key], json.dumps(before))
+
+    def test_predecessor_preview_rechecks(self):
+        self.pack()
+        before = self.plan_result()
+        self.assertEqual(self.plan_result()['prepared_plan_id'], before['prepared_plan_id'])
+        copied = self.project / 'modules/core/application-interface/core.py'
+        original = copied.read_text()
+        for boundary, variable, domain in (
+                ('        if external_state.inspect(include_completed_owner=True) != ', 'observed_owner', 'orchestration'),
+                ('        if homebrew_lifecycle.resource_binding() != cask_binding:', 'cask_binding', 'homebrew-casks')):
+            with self.subTest(domain=domain):
+                self.assertEqual(original.count(boundary), 1)
+                copied.write_text(original.replace(boundary, f'        {variable} = "e" * 64\n' + boundary))
+                self.assert_preview_recheck(before, 'recovery', domain)
+        # Admission revalidates the Cask binding twice after the ID matches.
+        for stage, indent in (('before_reservation', ' ' * 16), ('before_publication', ' ' * 20)):
+            with self.subTest(stage=stage):
+                boundary = '\n' + indent + 'if homebrew_lifecycle.resource_binding() != expected:'
+                self.assertEqual(original.count(boundary), 1)
+                copied.write_text(original.replace(boundary, '\n' + indent + 'expected = "e" * 64' + boundary))
+                self.assert_preview_recheck(before, 'recovery', 'homebrew-casks', 'stale_plan')
+
     def test_stale_input_recheck_reports_only_fingerprints_and_flags(self):
         copied = self.project / 'modules/core/application-interface/core.py'
         original = copied.read_text()
@@ -2489,6 +3241,8 @@ os.write(fd, b'{"kind":"details_complete"}\\n')
             self.assertEqual(result['code'], 'stale_plan')
             self.assertFalse(result['publication_occurred'])
             self.assertFalse(result['target_mutation_may_have_started'])
+            self.assertEqual((result['failure_class'], result['freshness_check'], result['delta_class']),
+                             ('freshness', 'input_recheck', 'changed'))
             validation = result['plan_validation']
             self.assertEqual(validation['check'], 'input_recheck')
             self.assertEqual(validation['expected_id'], validation['recomputed_id'])
@@ -4561,6 +5315,8 @@ esac
         self.assertEqual(events[-1]["data"]["code"], "stale_plan")
         self.assertFalse(events[-1]["data"]["publication_started"])
         self.assertFalse((self.project / "config/blueprint.conf").exists())
+        self.assertEqual(events[-1]['data']['freshness_check'], 'prepared_plan_id')
+        self.assertEqual(events[-1]['data']['delta_class'], 'unclassified')
         diagnosis = events[-1]['data']['plan_validation']
         self.assertEqual(diagnosis['expected_id'], prepared)
         self.assertNotEqual(diagnosis['recomputed_id'], prepared)
