@@ -1498,41 +1498,71 @@ enum LogUXFixture {
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentView = host; window.isReleasedWhenClosed = false; window.orderFront(nil)
         defer { window.close() }
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(260))
-            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        func waitForLayout(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                try await Task.sleep(for: .milliseconds(25))
+                host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+                if ready() { return }
+            } while ContinuousClock.now < deadline
         }
         func scrolls(_ view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap(scrolls)
         }
-        try await settle()
-        model.historyBrowser.setAll(true)
-        try await settle()
-        model.historyBrowser.reveal(oldest)
+        let browser = model.historyBrowser
+        try await waitForLayout { scrolls(host).count == 2 && !browser.frames.isEmpty }
+        precondition(!browser.frames.isEmpty, "History must publish its initial geometry")
+        browser.setAll(true)
+        browser.reveal(oldest)
         model.pick(oldest); await model.waitForReport()
         model.reading.visit.summary.details = true
-        try await settle()
-        let panes = scrolls(host).sorted { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }
-        check(panes.count == 2)
+        func panesInOrder() -> [NSScrollView] {
+            scrolls(host).sorted { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }
+        }
+        try await waitForLayout { panesInOrder().count == 2 && browser.frames[.row(oldest)] != nil }
+        let panes = panesInOrder()
+        precondition(panes.count == 2, "History and the selected report must have separate scroll views")
         let history = panes[0], detail = panes[1]
-        check(history.contentView.bounds.minY > 0)
+        func visible(_ row: LogHistoryAnchor) -> Bool {
+            guard let frame = browser.frames[row] else { return false }
+            return frame.maxY > browser.headerHeight + 1 && frame.minY < history.contentView.bounds.height
+        }
+        try await waitForLayout { history.contentView.bounds.minY > 0 && visible(.row(oldest)) }
+        precondition(history.contentView.bounds.minY > 0 && visible(.row(oldest)), "Revealing the oldest operation must scroll it into view below the pinned header")
         check(!history.convert(history.bounds, to: host).intersects(detail.convert(detail.bounds, to: host)))
         let top = history.contentView.bounds.minY
         detail.contentView.scroll(to: NSPoint(x: 0, y: 88))
         detail.reflectScrolledClipView(detail.contentView)
-        try await settle()
         let offset = detail.contentView.bounds.minY
         check(offset > 0 && abs(history.contentView.bounds.minY - top) <= 1)
+        let framesAtOldest = browser.frames
         history.contentView.scroll(to: NSPoint(x: 0, y: top * 0.5))
         history.reflectScrolledClipView(history.contentView)
-        try await settle()
-        let anchor = model.historyBrowser.anchor
-        check(anchor != nil && abs(detail.contentView.bounds.minY - offset) <= 1)
+        try await waitForLayout {
+            guard case .row(let id) = browser.anchor else { return false }
+            return id != oldest && browser.frames != framesAtOldest && visible(.row(id))
+        }
+        guard case .row(let id) = browser.anchor else { preconditionFailure("Expected a visible History row before refresh") }
+        let anchor = LogHistoryAnchor.row(id)
+        precondition(id != oldest && browser.frames != framesAtOldest && visible(anchor),
+                     "History must observe the scrolled row before refresh")
+        precondition(abs(detail.contentView.bounds.minY - offset) <= 1, "Scrolling History moved the selected report")
+        let previousFrames = browser.frames
+        let previousOffset = history.contentView.bounds.minY
         try add()
         await model.refreshHistory()
-        try await settle()
-        check(model.history.count == 48 && model.historyBrowser.anchor == anchor && model.selectedID == oldest)
+        precondition(model.history.count == 48, "Refresh must load 48 operations, found \(model.history.count)")
+        precondition(model.selectedID == oldest, "Refresh must retain \(oldest), found \(String(describing: model.selectedID))")
+        // restore() assigns the requested anchor before SwiftUI scrolls. Wait
+        // for the clip view and row preferences to reflect the refreshed list.
+        func restoredGeometry() -> Bool {
+            browser.frames != previousFrames && abs(history.contentView.bounds.minY - previousOffset) > 1 && visible(anchor)
+        }
+        try await waitForLayout { browser.anchor == anchor && restoredGeometry() }
+        precondition(browser.anchor == anchor, "Refresh must restore \(anchor), found \(String(describing: browser.anchor))")
+        precondition(restoredGeometry(), "Restored History row must be visible below the pinned header in the refreshed layout")
+        precondition(abs(detail.contentView.bounds.minY - offset) <= 1, "Refreshing History moved the selected report from \(offset) to \(detail.contentView.bounds.minY)")
         check(model.reading.visit.summary.details && model.report.activity.count == 24)
         if let destination = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] {
             let surface = host.superview ?? host
