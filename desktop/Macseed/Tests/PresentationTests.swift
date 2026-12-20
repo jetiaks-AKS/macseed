@@ -643,7 +643,8 @@ private struct CaptureRefinementHost: View {
         var checks = 0
         let age = BundledAgeSettingsModel { checks += 1; return next }
         await age.check()
-        func render<V: View>(_ view: V, name: String, width: CGFloat, dark: Bool, choice: Int? = nil) async throws {
+        func render<V: View>(_ view: V, name: String, width: CGFloat, dark: Bool,
+                             history: (store: OperationLogStore, expected: Int, choice: Int?)? = nil) async throws {
             let host = NSHostingView(rootView: view.frame(width: width).background(Color(nsColor: .windowBackgroundColor)))
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let fitting = host.fittingSize
@@ -651,7 +652,7 @@ private struct CaptureRefinementHost: View {
             let window = fixtureWindow(contentRect: .init(origin: .zero, size: fitting), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.contentView = host
             window.makeKeyAndOrderFront(nil)
-            defer { window.close() }
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
             func settle() async throws {
                 try await Task.sleep(for: .milliseconds(120))
                 host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
@@ -661,7 +662,7 @@ private struct CaptureRefinementHost: View {
                 return [view] + (view.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
             }
             try await settle()
-            if let choice {
+            if let history {
                 func tabsView(_ view: NSView) -> NSTabView? {
                     if let tabs = view as? NSTabView { return tabs }
                     return view.subviews.compactMap(tabsView).first
@@ -671,23 +672,40 @@ private struct CaptureRefinementHost: View {
                 tabs.selectTabViewItem(at: 2)
                 try await settle()
                 window.setContentSize(host.fittingSize)
+                window.center()
                 try await settle()
                 precondition(tabs.selectedTabViewItem === tabs.tabViewItem(at: 2))
-                let controls = elements(host)
-                guard let menu = controls.first(where: { $0.accessibilityRole?() == .popUpButton && $0.accessibilityLabel?() == "Keep History" }),
-                      let open = controls.first(where: { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Open Operation Logs" }) else {
+                func historyPicker(showing count: Int) -> CGRect {
+                    let controls = elements(host)
+                    let matching = controls.filter { $0.accessibilityIdentifier?() == "logs.keepHistory" }
+                    precondition(matching.count == 1, "Settings must expose one Keep History picker")
+                    let picker = matching[0]
+                    precondition(picker.accessibilityRole?() == .popUpButton && picker.accessibilityLabel?() == "Keep History")
+                    precondition(picker.isAccessibilityEnabled?() == true && picker.accessibilityWindow?() as? NSWindow === window)
+                    let value: String? = picker.accessibilityValue?()
+                    precondition(value == "\(count) operations", "Expected \(count) operations in Settings, got \(value ?? "no value")")
+                    guard let frame = picker.accessibilityFrame?(), !frame.isEmpty,
+                          window.isVisible, host.window === window, host.accessibilityFrame().contains(frame) else {
+                        preconditionFailure("Keep History must be visible in the current Settings window")
+                    }
+                    return frame
+                }
+                guard let open = elements(host).first(where: { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Open Operation Logs" }) else {
                     preconditionFailure("Missing accessible log settings")
                 }
-                precondition(menu.isAccessibilityEnabled?() == true && open.isAccessibilityEnabled?() == true)
-                func choose(_ count: Int) async throws {
+                precondition(open.isAccessibilityEnabled?() == true)
+                precondition(history.store.historyLimit == history.expected)
+                let pickerFrame = historyPicker(showing: history.expected)
+                if let choice = history.choice {
+                    print("CHECK: Keep History \(history.expected) to \(choice), active: \(NSApp.isActive), key: \(window.isKeyWindow)")
                     let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification,
                         object: nil, queue: .main) { note in
                         MainActor.assumeIsolated {
                             guard let tracking = note.object as? NSMenu else { return }
                             precondition(tracking.items.map(\.title) == ["100 operations", "250 operations", "500 operations"])
-                            let index = tracking.indexOfItem(withTitle: "\(count) operations")
-                            precondition(index >= 0)
-                            precondition(tracking.items.filter { $0.state == .on }.map(\.title) == ["\(logs.historyLimit) operations"])
+                            precondition(tracking.items.filter { $0.state == .on }.map(\.title) == ["\(history.expected) operations"])
+                            let index = tracking.indexOfItem(withTitle: "\(choice) operations")
+                            precondition(index >= 0 && tracking.items[index].isEnabled)
                             RunLoop.main.perform(inModes: [.eventTracking, .default]) {
                                 MainActor.assumeIsolated {
                                     tracking.cancelTracking()
@@ -697,12 +715,22 @@ private struct CaptureRefinementHost: View {
                         }
                     }
                     defer { NotificationCenter.default.removeObserver(token) }
-                    precondition(menu.accessibilityPerformPress?() == true)
-                    for _ in 0..<12 where logs.historyLimit != count { try await settle() }
+                    // Send the click to this fixture window so a frontmost app or a
+                    // previously key test window cannot receive it.
+                    let point = window.convertPoint(fromScreen: CGPoint(x: pickerFrame.midX, y: pickerFrame.midY))
+                    for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                        let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
+                        window.sendEvent(event)
+                    }
+                    for _ in 0..<12 where history.store.historyLimit != choice { try await settle() }
                     try await settle()
-                    precondition(logs.historyLimit == count && window.attachedSheet == nil, "Wanted \(count), got \(logs.historyLimit)")
+                    precondition(history.store.historyLimit == choice && window.attachedSheet == nil,
+                                 "Menu selection \(choice) did not save without a sheet (visible: \(window.isVisible), key: \(window.isKeyWindow), active: \(NSApp.isActive))")
+                    precondition(preferences.object(forKey: OperationLogHistoryLimit.key) as? Int == choice)
+                    _ = historyPicker(showing: choice)
                 }
-                try await choose(choice)
                 precondition(tabs.selectedTabViewItem === tabs.tabViewItem(at: 2))
                 precondition(abs(host.fittingSize.width - width) < 1 && host.fittingSize.height > 80 && host.fittingSize.height < 530)
             }
@@ -719,9 +747,12 @@ private struct CaptureRefinementHost: View {
             try await render(OperationLogHistorySettings(store: logs, openLogs: {}), name: "log-settings", width: 440, dark: dark)
         }
         precondition(!FileManager.default.fileExists(atPath: logPath.path))
-        for choice in [100, 250, 500] {
-            try await render(FoundationSettingsView(homebrew: homebrew, showAbout: {}, logStore: logs).defaultAppStorage(preferences),
-                             name: choice == 500 ? "tabs-reopened" : "tabs", width: 440, dark: choice == 250, choice: choice)
+        let historySteps: [(expected: Int, choice: Int?)] = [(500, 100), (100, 250), (250, 500), (500, nil)]
+        for step in historySteps {
+            let reopenedStore = OperationLogStore(directory: logPath, historyPreferences: preferences)
+            try await render(FoundationSettingsView(homebrew: homebrew, showAbout: {}, logStore: reopenedStore).defaultAppStorage(preferences),
+                             name: step.choice.map { "tabs-\($0)" } ?? "tabs-reopened", width: 440, dark: step.choice == 250,
+                             history: (reopenedStore, step.expected, step.choice))
         }
         precondition(checks == 1, "SwiftUI body/reappearance must not repeat validation")
         print("PASS: native Operation Logs tab stays selected, accessible menu and button, choices 100/250/500 persist on reopen")
@@ -731,7 +762,7 @@ private struct CaptureRefinementHost: View {
         } }
         precondition(checks == 2)
         print("PASS: three native Settings tabs; General Appearance/About; moved shared Homebrew controls/reminders; editable history count and shared Logs action; no updater placeholders")
-        print("PASS: Light/Dark native Settings renders at 440/620 pt; healthy/invalid age; compact geometry; no body-driven repeated checks (17 renders)")
+        print("PASS: Light/Dark native Settings renders at 440/620 pt; healthy/invalid age; compact geometry; no body-driven repeated checks (18 renders)")
     }
 
     @MainActor static func securePassphraseChecks() async throws {
