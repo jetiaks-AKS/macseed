@@ -1793,11 +1793,15 @@ private struct LogEventAnchorView: NSViewRepresentable {
         weak var row: NSView?
 
         @MainActor func restore(inset: CGFloat) -> Bool {
-            guard let row, let scroll = row.enclosingScrollView, let document = scroll.documentView,
-                  row.window != nil, row.bounds.height > 0 else { return false }
-            let frame = row.convert(row.bounds, to: document)
-            let clipped = min(inset, max(0, frame.height - 1))
+            guard let window = row?.window else { return false }
+            window.contentView?.layoutSubtreeIfNeeded()
+            guard let row, row.window === window, let scroll = row.enclosingScrollView, scroll.window === window,
+                  let document = scroll.documentView, row.isDescendant(of: document), !row.bounds.isEmpty else { return false }
             let clip = scroll.contentView
+            let frame = row.convert(row.bounds, to: document)
+            guard !clip.bounds.isEmpty, !frame.isEmpty, frame.minY >= document.bounds.minY - 1,
+                  frame.maxY <= document.bounds.maxY + 1 else { return false }
+            let clipped = min(inset, max(0, frame.height - 1))
             var bounds = clip.bounds
             bounds.origin.y = document.isFlipped ? frame.minY + clipped : frame.maxY - clipped - bounds.height
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
@@ -1821,9 +1825,9 @@ struct LogEventsView: View {
     let back: () -> Void
     @StateObject private var browser = LogEventBrowser()
     @Binding var events: LogVisit.Events
-    @LogViewState private var visibleOrdinal: Int?
     @LogViewState private var restoreAnchor: LogVisit.Events.Anchor?
     @LogViewState private var location = LogEventAnchorView.Location()
+    @LogViewState private var layoutRevision = UUID()
     private var query: LogEventQuery { events.query }
     private var number: Int? { events.number }
     private var target: LogPosition? { events.target }
@@ -1837,7 +1841,6 @@ struct LogEventsView: View {
         self.small = small
         self.find = find; self.back = back
         _events = events
-        _visibleOrdinal = LogViewState(initialValue: events.wrappedValue.anchor?.ordinal)
         _restoreAnchor = LogViewState(initialValue: events.wrappedValue.anchor)
     }
 
@@ -1846,7 +1849,7 @@ struct LogEventsView: View {
             damaged: model.report.damaged || model.report.unavailable || model.report.conflictingResult, target: target)
     }
 
-    private func move(_ page: Int?) { restoreAnchor = nil; visibleOrdinal = nil; events.move(page) }
+    private func move(_ page: Int?) { restoreAnchor = nil; layoutRevision = UUID(); events.move(page) }
     private func reset() { events.query = LogEventQuery(); move(0) }
 
     private var searchHeader: some View {
@@ -1951,7 +1954,13 @@ struct LogEventsView: View {
     }
 
     private func eventList(_ result: LogEventBrowser.Result) -> some View {
-        ScrollViewReader { proxy in
+        let revision = layoutRevision
+        let input = request.input
+        func isCurrent() -> Bool {
+            model.selectedID == id && result.index.generation == model.generation && request.input == input
+                && browser.result?.number == result.number && browser.result?.rows.last?.id == result.rows.last?.id
+        }
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(result.rows) { row in
@@ -1962,28 +1971,26 @@ struct LogEventsView: View {
                             .focused($eventFocus, equals: row.id.ordinal)
                             .accessibilityFocused($eventVoice, equals: row.id.ordinal)
                             .background {
-                                if let restored = restoreAnchor, restored.ordinal == row.id.ordinal, restored.inset > 0 {
+                                if let restored = restoreAnchor, restored.ordinal == row.id.ordinal {
                                     LogEventAnchorView(location: location).allowsHitTesting(false)
                                 }
                             }
-                            .logRow(row.id.ordinal, in: "events-scroll")
+                            .logRow(row.id.ordinal, in: "events-scroll", revision: revision)
                         Divider()
                     }
-                }.scrollTargetLayout()
+                }
             }
-            .scrollPosition(id: $visibleOrdinal, anchor: .top)
             .coordinateSpace(name: "events-scroll")
-            .onPreferenceChange(LogRowFrames<Int>.self) { frames in
-                guard let first = LogRowFrames<Int>.first(in: frames), let frame = frames[first],
-                      result.index.generation == model.generation, result.index.query == query else { return }
+            .onPreferenceChange(LogLayoutFrames<Int>.self) { layouts in
+                guard restoreAnchor == nil, isCurrent(), let frames = layouts[layoutRevision],
+                      let first = LogRowFrames<Int>.first(in: frames), let frame = frames[first] else { return }
                 let position = LogVisit.Events.Anchor(ordinal: first, inset: max(0, -frame.minY))
                 if position != events.anchor { events.anchor = position }
             }
             .task(id: result.rows.last?.id) {
                 let restored = restoreAnchor
                 await Task.yield()
-                guard !Task.isCancelled, result.index.generation == model.generation, result.index.query == query else { return }
-                defer { restoreAnchor = nil }
+                guard !Task.isCancelled, isCurrent() else { return }
                 let visible = Set(result.rows.map(\.id.ordinal))
                 if !events.details.keys.allSatisfy(visible.contains) {
                     events.details = events.details.filter { visible.contains($0.key) }
@@ -1991,7 +1998,19 @@ struct LogEventsView: View {
                 if let restored, let nearest = result.rows.min(by: {
                     abs($0.id.ordinal - restored.ordinal) < abs($1.id.ordinal - restored.ordinal)
                 }), number != nil || !active {
-                    if nearest.id.ordinal != restored.ordinal || restored.inset == 0 || !location.restore(inset: restored.inset) {
+                    if nearest.id.ordinal == restored.ordinal {
+                        // The row and its clip view can be installed after the
+                        // event page is published. Preserve the saved position
+                        // until the native layout can apply it.
+                        let deadline = ContinuousClock.now + .seconds(2)
+                        var applied = location.restore(inset: restored.inset)
+                        while !applied && ContinuousClock.now < deadline {
+                            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                            guard !Task.isCancelled, isCurrent(), restoreAnchor == restored else { return }
+                            applied = location.restore(inset: restored.inset)
+                        }
+                        if !applied { proxy.scrollTo(nearest.id.ordinal, anchor: .top) }
+                    } else {
                         proxy.scrollTo(nearest.id.ordinal, anchor: .top)
                     }
                 } else if let target, !result.missing {
@@ -1999,6 +2018,12 @@ struct LogEventsView: View {
                     eventFocus = target.ordinal; eventVoice = target.ordinal
                 } else if number == nil, let last = result.rows.last { proxy.scrollTo(last.id.ordinal, anchor: .bottom) }
                 else if let first = result.rows.first { proxy.scrollTo(first.id.ordinal, anchor: .top) }
+                if restored != nil {
+                    // Pending preference deliveries belong to the viewport
+                    // before restoration, even if they contain the same rows.
+                    layoutRevision = UUID()
+                    restoreAnchor = nil
+                }
             }
         }
     }

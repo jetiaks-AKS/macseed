@@ -520,11 +520,11 @@ struct LogRowFrames<ID: Hashable>: PreferenceKey {
     }
 }
 
-// Measure the History layout that produced each frame. A callback can receive
-// preferences from children that SwiftUI has not removed from layout yet.
-private struct LogHistoryFrames: PreferenceKey {
-    static var defaultValue: [UUID: [LogHistoryAnchor: CGRect]] { [:] }
-    static func reduce(value: inout [UUID: [LogHistoryAnchor: CGRect]], nextValue: () -> [UUID: [LogHistoryAnchor: CGRect]]) {
+// Keep each frame with the layout that measured it. SwiftUI can deliver
+// preferences from children that have not left the old layout yet.
+struct LogLayoutFrames<ID: Hashable>: PreferenceKey {
+    static var defaultValue: [UUID: [ID: CGRect]] { [:] }
+    static func reduce(value: inout [UUID: [ID: CGRect]], nextValue: () -> [UUID: [ID: CGRect]]) {
         for (request, frames) in nextValue() {
             value[request, default: [:]].merge(frames, uniquingKeysWith: { _, new in new })
         }
@@ -540,11 +540,11 @@ extension View {
         }.id(id)
     }
 
-    fileprivate func historyFrame(_ id: LogHistoryAnchor, for request: UUID) -> some View {
+    func logRow<ID: Hashable>(_ id: ID, in space: String, revision: UUID) -> some View {
         self.background {
             GeometryReader { proxy in
-                Color.clear.preference(key: LogHistoryFrames.self,
-                    value: [request: [id: proxy.frame(in: .named("history-scroll"))]])
+                Color.clear.preference(key: LogLayoutFrames<ID>.self,
+                    value: [revision: [id: proxy.frame(in: .named(space))]])
             }
         }.id(id)
     }
@@ -739,15 +739,15 @@ struct OperationLogHistoryList: View {
                         Section {
                             if browser.expanded.contains(group.id) {
                                 ForEach(group.rows, id: \.id) { entry in
-                                    row(entry).historyFrame(.row(entry.id), for: request)
+                                    row(entry).logRow(LogHistoryAnchor.row(entry.id), in: "history-scroll", revision: request)
                                 }
                             }
-                        } header: { header(group).historyFrame(.day(group.id), for: request) }
+                        } header: { header(group).logRow(LogHistoryAnchor.day(group.id), in: "history-scroll", revision: request) }
                     }
                 }.padding(.horizontal, 9).padding(.bottom, 12)
             }
             .coordinateSpace(name: "history-scroll")
-            .onPreferenceChange(LogHistoryFrames.self) { layouts in
+            .onPreferenceChange(LogLayoutFrames<LogHistoryAnchor>.self) { layouts in
                 if let frames = layouts[browser.scrollRequest] {
                     browser.observe(frames, for: browser.scrollRequest)
                 }

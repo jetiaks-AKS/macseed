@@ -2147,12 +2147,31 @@ enum LogUXFixture {
                 }
                 let bottom = document.bounds.height - right.contentView.bounds.height
                 check(bottom > 0)
+                let beforeScroll = model.reading.visit.events.anchor
                 right.contentView.scroll(to: NSPoint(x: 0, y: bottom))
                 right.reflectScrolledClipView(right.contentView)
-                try await settle()
+                try await waitForLayout(in: host) {
+                    model.reading.visit.events.anchor != beforeScroll && abs(right.contentView.bounds.minY - bottom) <= 1
+                }
                 let offset = right.contentView.bounds.minY
-                let eventAnchor = model.reading.visit.events.anchor
-                check(offset > 0 && eventAnchor != nil)
+                guard let eventAnchor = model.reading.visit.events.anchor, eventAnchor != beforeScroll else {
+                    preconditionFailure("No fresh Problems anchor after scrolling to \(bottom), actual offset \(offset)")
+                }
+                precondition(offset > 0 && abs(offset - bottom) <= 1, "Expected Problems bottom \(bottom), got \(offset)")
+                func checkRestoration(_ position: LogVisit.Events.Anchor, offset: CGFloat) async throws {
+                    try await waitForLayout(in: host) {
+                        guard let clip = detailScroller()?.contentView else { return false }
+                        return model.report.activity.header?.storageID == failure
+                            && model.reading.visit.events.anchor == position && abs(clip.bounds.minY - offset) <= 1
+                    }
+                    let operationID = model.report.activity.header?.storageID
+                    let actual = model.reading.visit.events.anchor
+                    let actualOffset = detailScroller()?.contentView.bounds.minY
+                    precondition(operationID == failure, "Expected Problems for \(failure), got \(String(describing: operationID))")
+                    precondition(actual == position, "Problems anchor for \(failure) expected ordinal \(position.ordinal), inset \(position.inset), got \(String(describing: actual)); offset \(String(describing: actualOffset)) expected \(offset)")
+                    precondition(actualOffset.map { abs($0 - offset) <= 1 } == true,
+                                 "Problems offset for \(failure), ordinal \(position.ordinal), inset \(position.inset): expected \(offset), got \(String(describing: actualOffset))")
+                }
                 check(LogOverview(report: model.report, active: false).matched == "153 of 155 requirements matched. Two mismatches.")
                 try await press(title)
                 try await command("Capture")
@@ -2188,21 +2207,22 @@ enum LogUXFixture {
                 check(LogOverview(report: model.report, active: false).matched == "155 of 155 requirements matched.")
                 try await chooseHistory(failure)
                 try await wait("#472,")
-                try await settle()
-                let restoredOffset = detailScroller()?.contentView.bounds.minY ?? 0
-                check(model.report.activity.header?.storageID == failure && model.reading.visit.events.anchor == eventAnchor)
-                check(abs(restoredOffset - offset) <= 1)
+                try await checkRestoration(eventAnchor, offset: offset)
                 guard let list = detailScroller() else { preconditionFailure("Missing restored Problems list") }
                 list.contentView.scroll(to: NSPoint(x: 0, y: offset / 2))
                 list.reflectScrolledClipView(list.contentView)
-                try await settle()
+                try await waitForLayout(in: host) {
+                    model.reading.visit.events.anchor != eventAnchor && abs(list.contentView.bounds.minY - offset / 2) <= 1
+                }
                 let middle = list.contentView.bounds.minY
                 check(middle > 0 && middle < offset)
+                guard let middleAnchor = model.reading.visit.events.anchor, middleAnchor != eventAnchor, middleAnchor.inset > 0 else {
+                    preconditionFailure("Expected fresh intra-row anchor for Problems at \(middle), got \(String(describing: model.reading.visit.events.anchor))")
+                }
                 try await chooseHistory(success)
                 try await chooseHistory(failure)
                 try await wait("#472,")
-                try await settle()
-                check(abs((detailScroller()?.contentView.bounds.minY ?? 0) - middle) <= 1)
+                try await checkRestoration(middleAnchor, offset: middle)
                 print("PASS: restored Problems position at the bottom and within a row after A-B-A")
                 visible(["Details 121–134 of 134", "1–13 of 13 events"])
                 check(model.reading.visit.events.details[472] == 3 && model.reading.visit.events.query.focus == .issues)
