@@ -1248,42 +1248,70 @@ enum LogUXFixture {
             styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host; window.isReleasedWhenClosed = false; window.orderFront(nil)
         defer { window.close() }
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(300))
-            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
-        }
         func scrolls(_ view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap(scrolls)
         }
-        try await settle()
         let browser = model.historyBrowser
-        let day = browser.days.last!.id
-        let history = scrolls(host).min { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }!
-        let last = model.history.last!.id
-        browser.setAll(false)
-        try await settle()
-        check(browser.expanded.isEmpty)
-        browser.reveal(last)
-        try await settle()
-        check(history.contentView.bounds.minY > 0)
-        guard let header = browser.frames[.day(day)], let selected = browser.frames[.row(last)] else {
-            preconditionFailure("Missing pinned header or last row")
+        func currentLayout() -> Bool { browser.observedScrollRequest == browser.scrollRequest }
+        try await waitForLayout(in: host) { !model.historyLoading && currentLayout() && !scrolls(host).isEmpty }
+        guard currentLayout(), let day = browser.days.last?.id, let last = model.history.last?.id,
+              let history = scrolls(host).min(by: { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }) else {
+            preconditionFailure("History must lay out its initial list before testing pinned headers")
         }
-        check(abs(header.minY) <= 1 && selected.minY >= header.maxY - 1)
-        check(selected.maxY <= history.contentView.bounds.height + 1)
+        let dayAnchor = LogHistoryAnchor.day(day), rowAnchor = LogHistoryAnchor.row(last)
+        browser.setAll(false)
+        func collapsedLayout() -> Bool {
+            currentLayout() && browser.expanded.isEmpty && browser.frames[rowAnchor] == nil
+        }
+        try await waitForLayout(in: host, until: collapsedLayout)
+        precondition(collapsedLayout(), "Collapse All must publish its own layout without the last row")
+        browser.reveal(last)
+        func revealedLayout() -> Bool {
+            guard currentLayout(), let header = browser.frames[dayAnchor], let selected = browser.frames[rowAnchor] else { return false }
+            let clip = history.contentView.bounds
+            return clip.minY > 0 && abs(header.minY) <= 1 && selected.minY >= header.maxY - 1 && selected.maxY <= clip.height + 1
+        }
+        // LazyVStack can publish the last row while scrollTo is still settling.
+        // Confirm the same clip and row geometry on the next layout pass before
+        // dispatching an independent native scroll.
+        var revealed: (request: UUID, clip: CGRect, header: CGRect?, row: CGRect?)?
+        var settledReveal = false
+        try await waitForLayout(in: host) {
+            guard !model.historyLoading && revealedLayout() else { revealed = nil; return false }
+            let current = (browser.scrollRequest, history.contentView.bounds, browser.frames[dayAnchor], browser.frames[rowAnchor])
+            settledReveal = revealed.map { ($0.request, $0.clip, $0.header, $0.row) == current } == true
+            revealed = (current.0, current.1, current.2, current.3)
+            return settledReveal
+        }
+        precondition(settledReveal && revealedLayout(), "Expected last row \(last) fully visible below its pinned day header; header \(String(describing: browser.frames[dayAnchor])), row \(String(describing: browser.frames[rowAnchor])), clip \(history.contentView.bounds), current layout \(currentLayout())")
         let mid = history.contentView.bounds.minY / 2
+        let revealedFrames = browser.frames
         history.contentView.scroll(to: NSPoint(x: 0, y: mid))
         history.reflectScrolledClipView(history.contentView)
-        try await settle()
-        check(abs(browser.frames[.day(day)]!.minY) <= 1)
-        let previous = browser.anchor
+        func middleLayout() -> Bool {
+            guard currentLayout(), browser.frames != revealedFrames, let header = browser.frames[dayAnchor] else { return false }
+            return abs(header.minY) <= 1 && abs(history.contentView.bounds.minY - mid) <= 1
+        }
+        try await waitForLayout(in: host, until: middleLayout)
+        guard middleLayout(), let previous = browser.anchor else {
+            preconditionFailure("Expected fresh History geometry and a pinned day at offset \(mid), got \(history.contentView.bounds.minY)")
+        }
         browser.setFilter(.init(kind: .check), selected: last)
-        try await settle()
+        func emptyLayout() -> Bool {
+            browser.frames.isEmpty && (history.documentView?.bounds.height ?? 0) <= history.contentView.bounds.height + 1
+        }
+        try await waitForLayout(in: host, until: emptyLayout)
+        precondition(emptyLayout(), "The empty Check filter must remove the scrollable History rows before reset")
         check(browser.count == 0 && browser.hidden(last) && model.canReport)
         browser.setFilter(.init(), selected: last)
-        try await settle()
-        check(previous != nil && previous == browser.anchor && model.selectedID == last)
+        func restoredLayout() -> Bool {
+            guard currentLayout(), browser.anchor == previous, let frame = browser.frames[previous] else { return false }
+            return frame.maxY > 0 && frame.minY < history.contentView.bounds.height
+        }
+        try await waitForLayout(in: host, until: restoredLayout)
+        precondition(restoredLayout(), "Expected visible History anchor \(previous) after reset, got \(String(describing: browser.anchor))")
+        precondition(model.selectedID == last, "Reset must retain selected operation \(last), got \(String(describing: model.selectedID))")
         print("PASS: pinned day, last row after Collapse All, no occlusion and anchor restored after reset")
     }
 
