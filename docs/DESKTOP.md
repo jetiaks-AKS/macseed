@@ -2568,10 +2568,11 @@ list, the arrow keys select immediately.
 
 History groups operations by their local start day, newest first. Initially
 the selected day opens, or the newest available day if nothing is selected.
-Use the pinned day headers or **Expand All** and **Collapse All** to change
-which rows are visible. With focus on a header, Return or Space toggles it
-and Left or Right collapses or expands it. A collapsed day marks the current
-operation. Times include seconds and distinguish runs with the same timestamp.
+Day headers scroll with their rows. Use a day header or **Expand All** and
+**Collapse All** to change which rows are visible. With focus on a header,
+Return or Space toggles it and Left or Right collapses or expands it. A collapsed
+day marks the current operation. Times include seconds and distinguish runs
+with the same timestamp.
 The information and question mark symbols identify incomplete logs and
 legacy logs of unknown integrity. Their explanations are available in tooltips
 and accessibility labels.
@@ -2586,11 +2587,12 @@ journals even when no matches are visible.
 Rebuild fractions require consistent Verification counts.
 
 Filtering or collapsing a day keeps the current journal and Report available.
-Reset restores the previous day expansions and position, revealing any newly
-selected run. **View Log** reveals its linked entry and removes conflicting
-filters. These choices last for the window session. **Refresh History** updates
-the list. Confirming **Clear Logs** removes all saved inactive logs, including
-hidden entries. Active logs remain protected. Stop and Cancel controls belong
+Reset restores the previous day expansions and scroll position by day or
+operation identity, revealing any newly selected run. **View Log** reveals its
+linked entry and removes conflicting filters. These choices last for the window
+session. **Refresh History** updates the list. Confirming **Clear Logs** removes
+all saved inactive logs, including hidden entries. Active logs remain protected.
+Stop and Cancel controls belong
 to the selected active operation.
 
 While the window is open, each visited journal retains its search, filters,

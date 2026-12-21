@@ -169,12 +169,6 @@ enum LogHistoryAnchor: Hashable {
     private(set) var anchor: LogHistoryAnchor?
     private(set) var frames: [LogHistoryAnchor: CGRect] = [:]
     private(set) var observedScrollRequest: UUID?
-    var headerHeight: CGFloat {
-        for (id, rect) in frames {
-            if case .day = id { return rect.height }
-        }
-        return 34
-    }
 
     func observe(_ measurements: [LogHistoryAnchor: CGRect], for request: UUID) {
         guard request == scrollRequest else { return }
@@ -182,14 +176,7 @@ enum LogHistoryAnchor: Hashable {
         guard !values.isEmpty else { return }
         frames = values
         observedScrollRequest = request
-        // A pinned header can stay at the top for an entire day. Track the
-        // first unobscured row, including when every section is collapsed.
-        let top = headerHeight
-        let first = values.filter { key, rect in
-            if case .day(let id) = key { return rect.minY > 1 || (!expanded.contains(id) && rect.maxY > 0) }
-            return rect.maxY > top + 1
-        }.min { $0.value.minY < $1.value.minY }
-        if let position = first?.key ?? LogRowFrames<LogHistoryAnchor>.first(in: values) { anchor = position }
+        if let position = LogRowFrames<LogHistoryAnchor>.first(in: values) { anchor = position }
     }
 
     private func visibleFrames(_ values: [LogHistoryAnchor: CGRect]) -> [LogHistoryAnchor: CGRect] {
@@ -610,7 +597,7 @@ struct OperationLogHistoryList: View {
         let next = visible[min(visible.count - 1, max(0, index + delta))]
         model.pick(next)
         let row = LogHistoryAnchor.row(next)
-        if let frame = browser.frames[row], frame.minY >= browser.headerHeight, frame.maxY <= height { return .handled }
+        if let frame = browser.frames[row], frame.minY >= 0, frame.maxY <= height { return .handled }
         proxy.scrollTo(row, anchor: .center)
         return .handled
     }
@@ -734,7 +721,7 @@ struct OperationLogHistoryList: View {
         let request = browser.scrollRequest
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(browser.days) { group in
                         Section {
                             if browser.expanded.contains(group.id) {
@@ -756,14 +743,10 @@ struct OperationLogHistoryList: View {
                 guard current == browser.scrollRequest else { return }
                 let target = previous == current ? browser.anchor : browser.scrollTarget
                 guard let target else { return }
-                switch target {
-                case .day:
-                    if previous == current || browser.frames[target] == nil {
-                        proxy.scrollTo(target, anchor: .top)
-                    } else { proxy.scrollTo(target) }
-                case .row:
-                    let inset = browser.headerHeight / max(1, height - (browser.frames[target]?.height ?? 60))
-                    proxy.scrollTo(target, anchor: UnitPoint(x: 0, y: min(0.5, inset)))
+                if case .day = target, previous != current, browser.frames[target] != nil {
+                    proxy.scrollTo(target)
+                } else {
+                    proxy.scrollTo(target, anchor: .top)
                 }
             }
             .focusable().focused($listFocus).focusEffectDisabled()

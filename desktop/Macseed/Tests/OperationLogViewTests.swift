@@ -1050,7 +1050,7 @@ enum LogUXFixture {
         let otherDay = LogHistoryAnchor.day(browser.day(of: previous.id)!)
         let header = CGRect(x: 0, y: 0, width: 200, height: 34)
         let row = CGRect(x: 0, y: -8, width: 200, height: 70)
-        let staleRows = [day: header, LogHistoryAnchor.row(rebuild.id): row]
+        let staleRows = [day: header.offsetBy(dx: 0, dy: -42), LogHistoryAnchor.row(rebuild.id): row]
         let expanded = browser.scrollRequest
         browser.observe(staleRows, for: expanded)
         check(browser.anchor == .row(rebuild.id))
@@ -1060,7 +1060,7 @@ enum LogUXFixture {
         browser.observe(staleRows, for: expanded)
         precondition(browser.anchor == day && browser.observedScrollRequest != collapsed,
                      "A delayed expanded layout replaced the collapsed day anchor")
-        browser.observe(staleRows, for: collapsed)
+        browser.observe([day: header, .row(rebuild.id): row], for: collapsed)
         precondition(browser.anchor == day && browser.frames == [day: header],
                      "A row in a collapsed day must be ignored even in current preferences")
 
@@ -1152,7 +1152,7 @@ enum LogUXFixture {
         browser.setAll(true)
         reader.pick(last); await reader.waitForReport()
         check(reader.canReport && reader.report.activity.header?.storageID == last)
-        try await pinnedDayCheck(reader, store: singleStore)
+        try await historyBoundaryChecks(reader, store: singleStore)
 
         // Deferred results arrive through the real bounded inspection queue.
         // No matches in the first batch must not hide the rest of the history.
@@ -1223,7 +1223,7 @@ enum LogUXFixture {
         check(browser.countText == "1 of 500" && browser.day(of: failed) != nil)
         check(browser.hidden(oldest.id) && model.canReport)
         browser.setFilter(.init(), selected: oldest.id)
-        try await pinnedDayCheck(model, store: store)
+        try await historyBoundaryChecks(model, store: store)
         // The native host closes its reader on disappearance. Reopen with
         // a fresh reader and exercise a real removal while Report is open.
         let selected = OperationLogViewerModel(store: store, target: oldest.id)
@@ -1241,7 +1241,11 @@ enum LogUXFixture {
         print("PASS: 500 operations across \(days) day(s), oldest accessible, deferred 4+1, rotation invalidates selected Report")
     }
 
-    @MainActor static func pinnedDayCheck(_ model: OperationLogViewerModel, store: OperationLogStore) async throws {
+    @MainActor static func historyBoundaryChecks(_ model: OperationLogViewerModel, store: OperationLogStore) async throws {
+        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let prior = NSApp.accessibilityAttributeValue(enhanced)
+        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
+        defer { NSApp.accessibilitySetValue(prior, forAttribute: enhanced) }
         let runtime = CoreRuntime(operationLogs: store)
         let host = NSHostingView(rootView: OperationLogSheet(runtime: runtime, target: model.selectedID, model: model))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
@@ -1255,48 +1259,46 @@ enum LogUXFixture {
         let browser = model.historyBrowser
         func currentLayout() -> Bool { browser.observedScrollRequest == browser.scrollRequest }
         try await waitForLayout(in: host) { !model.historyLoading && currentLayout() && !scrolls(host).isEmpty }
-        guard currentLayout(), let day = browser.days.last?.id, let last = model.history.last?.id,
+        guard currentLayout(), let first = model.history.first?.id, let last = model.history.last?.id,
               let history = scrolls(host).min(by: { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }) else {
-            preconditionFailure("History must lay out its initial list before testing pinned headers")
+            preconditionFailure("History must lay out its initial list before testing boundary rows")
         }
-        let dayAnchor = LogHistoryAnchor.day(day), rowAnchor = LogHistoryAnchor.row(last)
-        browser.setAll(false)
-        func collapsedLayout() -> Bool {
-            currentLayout() && browser.expanded.isEmpty && browser.frames[rowAnchor] == nil
+        func button(_ view: AnyObject, for id: String, depth: Int = 0) -> AnyObject? {
+            guard depth < 40 else { return nil }
+            if view.accessibilityIdentifier?() == id && view.accessibilityRole?() == .button { return view }
+            return (view.accessibilityChildren?() ?? []).lazy.compactMap {
+                button($0 as AnyObject, for: id, depth: depth + 1)
+            }.first
         }
-        try await waitForLayout(in: host, until: collapsedLayout)
-        precondition(collapsedLayout(), "Collapse All must publish its own layout without the last row")
-        browser.reveal(last)
-        func revealedLayout() -> Bool {
-            guard currentLayout(), let header = browser.frames[dayAnchor], let selected = browser.frames[rowAnchor] else { return false }
-            let clip = history.contentView.bounds
-            return clip.minY > 0 && abs(header.minY) <= 1 && selected.minY >= header.maxY - 1 && selected.maxY <= clip.height + 1
+        func fullyVisible(_ anchor: LogHistoryAnchor) -> Bool {
+            guard !model.historyLoading, currentLayout(), let frame = browser.frames[anchor] else { return false }
+            return frame.height > 0 && frame.minY >= -1 && frame.maxY <= history.contentView.bounds.height + 1
         }
-        // LazyVStack can publish the last row while scrollTo is still settling.
-        // Confirm the same clip and row geometry on the next layout pass before
-        // dispatching an independent native scroll.
-        var revealed: (request: UUID, clip: CGRect, header: CGRect?, row: CGRect?)?
-        var settledReveal = false
-        try await waitForLayout(in: host) {
-            guard !model.historyLoading && revealedLayout() else { revealed = nil; return false }
-            let current = (browser.scrollRequest, history.contentView.bounds, browser.frames[dayAnchor], browser.frames[rowAnchor])
-            settledReveal = revealed.map { ($0.request, $0.clip, $0.header, $0.row) == current } == true
-            revealed = (current.0, current.1, current.2, current.3)
-            return settledReveal
+        func revealAndSelect(_ id: UUID) async throws {
+            let anchor = LogHistoryAnchor.row(id)
+            browser.setAll(false)
+            func collapsed() -> Bool { currentLayout() && browser.expanded.isEmpty && browser.frames[anchor] == nil }
+            try await waitForLayout(in: host, until: collapsed)
+            precondition(collapsed(), "Collapse All must remove the operation rows")
+            browser.reveal(id)
+            try await waitForLayout(in: host) { fullyVisible(anchor) && button(host, for: id.uuidString) != nil }
+            guard fullyVisible(anchor), let item = button(host, for: id.uuidString) else {
+                preconditionFailure("History must reveal the entire operation row \(id), got \(String(describing: browser.frames[anchor])) in viewport \(history.contentView.bounds)")
+            }
+            precondition(item.accessibilityPerformPress?() == true && model.selectedID == id,
+                         "Revealed operation \(id) must be selectable")
+            await model.waitForReport()
         }
-        precondition(settledReveal && revealedLayout(), "Expected last row \(last) fully visible below its pinned day header; header \(String(describing: browser.frames[dayAnchor])), row \(String(describing: browser.frames[rowAnchor])), clip \(history.contentView.bounds), current layout \(currentLayout())")
-        let mid = history.contentView.bounds.minY / 2
-        let revealedFrames = browser.frames
-        history.contentView.scroll(to: NSPoint(x: 0, y: mid))
-        history.reflectScrolledClipView(history.contentView)
-        func middleLayout() -> Bool {
-            guard currentLayout(), browser.frames != revealedFrames, let header = browser.frames[dayAnchor] else { return false }
-            return abs(header.minY) <= 1 && abs(history.contentView.bounds.minY - mid) <= 1
-        }
-        try await waitForLayout(in: host, until: middleLayout)
-        guard middleLayout(), let previous = browser.anchor else {
-            preconditionFailure("Expected fresh History geometry and a pinned day at offset \(mid), got \(history.contentView.bounds.minY)")
-        }
+        try await revealAndSelect(first)
+        try await revealAndSelect(last)
+        precondition(history.contentView.bounds.minY > 0 && model.canReport, "The last operation must be reachable and readable")
+
+        let middle = model.history[model.history.count / 2].id
+        let position = LogHistoryAnchor.row(middle)
+        browser.reveal(middle)
+        try await waitForLayout(in: host) { fullyVisible(position) && browser.anchor == position }
+        precondition(fullyVisible(position) && browser.anchor == position, "History must reach the middle operation \(middle)")
+        let expanded = browser.expanded
         browser.setFilter(.init(kind: .check), selected: last)
         func emptyLayout() -> Bool {
             browser.frames.isEmpty && (history.documentView?.bounds.height ?? 0) <= history.contentView.bounds.height + 1
@@ -1305,14 +1307,11 @@ enum LogUXFixture {
         precondition(emptyLayout(), "The empty Check filter must remove the scrollable History rows before reset")
         check(browser.count == 0 && browser.hidden(last) && model.canReport)
         browser.setFilter(.init(), selected: last)
-        func restoredLayout() -> Bool {
-            guard currentLayout(), browser.anchor == previous, let frame = browser.frames[previous] else { return false }
-            return frame.maxY > 0 && frame.minY < history.contentView.bounds.height
-        }
-        try await waitForLayout(in: host, until: restoredLayout)
-        precondition(restoredLayout(), "Expected visible History anchor \(previous) after reset, got \(String(describing: browser.anchor))")
-        precondition(model.selectedID == last, "Reset must retain selected operation \(last), got \(String(describing: model.selectedID))")
-        print("PASS: pinned day, last row after Collapse All, no occlusion and anchor restored after reset")
+        try await waitForLayout(in: host) { browser.anchor == position && fullyVisible(position) }
+        precondition(browser.anchor == position && fullyVisible(position),
+                     "Expected visible History anchor \(position) after reset, got \(String(describing: browser.anchor))")
+        check(browser.expanded == expanded && model.selectedID == last)
+        print("PASS: first and last History operations selectable after Collapse All, filter reset restores position and selection")
     }
 
     @MainActor static func oneWindowChecks() async throws {
@@ -1620,10 +1619,10 @@ enum LogUXFixture {
         let history = panes[0], detail = panes[1]
         func visible(_ row: LogHistoryAnchor) -> Bool {
             guard let frame = browser.frames[row] else { return false }
-            return frame.maxY > browser.headerHeight + 1 && frame.minY < history.contentView.bounds.height
+            return frame.maxY > 0 && frame.minY < history.contentView.bounds.height
         }
         try await waitForLayout(in: host) { history.contentView.bounds.minY > 0 && visible(.row(oldest)) }
-        precondition(history.contentView.bounds.minY > 0 && visible(.row(oldest)), "Revealing the oldest operation must scroll it into view below the pinned header")
+        precondition(history.contentView.bounds.minY > 0 && visible(.row(oldest)), "Revealing the oldest operation must scroll it into view")
         check(!history.convert(history.bounds, to: host).intersects(detail.convert(detail.bounds, to: host)))
         let top = history.contentView.bounds.minY
         detail.contentView.scroll(to: NSPoint(x: 0, y: 88))
@@ -1656,7 +1655,7 @@ enum LogUXFixture {
         }
         try await waitForLayout(in: host) { browser.anchor == anchor && restoredGeometry() }
         precondition(browser.anchor == anchor, "Refresh must restore \(anchor), found \(String(describing: browser.anchor))")
-        precondition(restoredGeometry(), "Restored History row must be visible below the pinned header in the refreshed layout")
+        precondition(restoredGeometry(), "Restored History row must be visible in the refreshed layout")
         precondition(abs(detail.contentView.bounds.minY - offset) <= 1, "Refreshing History moved the selected report from \(offset) to \(detail.contentView.bounds.minY)")
         check(model.reading.visit.summary.details && model.report.activity.count == 24)
         if let destination = ProcessInfo.processInfo.environment["MACSEED_UI_ARTIFACTS"] {
@@ -2144,11 +2143,36 @@ enum LogUXFixture {
                 try await resize(800)
                 try render("Days-Dark")
                 window.appearance = NSAppearance(named: .aqua)
-                try await press(title)
+                // The selected row can scroll its day header out of view. Bring
+                // the header into the viewport before clicking it for keyboard focus.
+                let dayAnchor = LogHistoryAnchor.day(selectedDay)
+                guard let history = scrollers(host).min(by: { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }),
+                      let dayFrame = browser.frames[dayAnchor] else {
+                    preconditionFailure("Missing selected day before History keyboard navigation")
+                }
+                let clip = history.contentView
+                clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(0, clip.bounds.minY + dayFrame.minY)))
+                history.reflectScrolledClipView(clip)
+                func visibleHeader() -> Bool {
+                    guard let header = browser.frames[dayAnchor] else { return false }
+                    return header.minY >= -1 && header.maxY <= clip.bounds.height + 1
+                }
+                try await waitForLayout(in: host, until: visibleHeader)
+                guard visibleHeader(), let frame = named(title)?.accessibilityFrame?(), !frame.isEmpty else {
+                    preconditionFailure("The day header must be visible before testing its keyboard actions")
+                }
+                let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+                precondition(clip.bounds.contains(clip.convert(point, from: nil)), "Click must land in the History viewport")
+                for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
+                }
+                try await settle()
                 check(browser.expanded.isEmpty && model.generation == original && model.canReport)
                 check((named(title)?.accessibilityLabel?() ?? "").contains("contains current operation"))
                 try await key(124, "\u{f703}")
-                check(browser.expanded == [selectedDay])
+                precondition(browser.expanded == [selectedDay], "Right Arrow must expand the focused day; header \(String(describing: browser.frames[dayAnchor])), viewport \(clip.bounds), responder \(String(describing: window.firstResponder.map { type(of: $0) }))")
                 try await key(123, "\u{f702}")
                 check(browser.expanded.isEmpty)
                 try await key(36, "\r")
@@ -2563,12 +2587,17 @@ enum LogUXFixture {
             isARepeat: false, keyCode: 3)!
         // Plain activate() is cooperative and can leave a standalone test
         // process inactive. The shortcut intentionally requires a real key window.
-        if !window.isKeyWindow {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+        func prepareFindWindow() async throws {
+            try await waitForLayout(in: host) { window.attachedSheet == nil && model.diagnosticRequest == nil }
+            if !window.isKeyWindow {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+            try await waitForLayout(in: host) { window.isKeyWindow && window.attachedSheet == nil }
+            precondition(window.isKeyWindow && window.attachedSheet == nil && window.viewer === model && model.diagnosticRequest == nil,
+                         "Find requires the key log window after the Report sheet has closed")
         }
-        for _ in 0..<20 where !window.isKeyWindow { try await settle() }
-        check(window.isKeyWindow && window.attachedSheet == nil && window.viewer === model)
+        try await prepareFindWindow()
         check(window.performKeyEquivalent(with: find))
         try await wait("Back to Summary")
         try await settle()
@@ -2576,6 +2605,7 @@ enum LogUXFixture {
         editor.insertText("#389", replacementRange: NSRange(location: 0, length: 0))
         try await wait("#389,")
         try await press("#389,")
+        try await waitForLayout(in: host) { named("Copy Details") != nil && named("#147,") == nil }
         check(named("Copy Details") != nil && named("#147,") == nil)
         try render("Filtered")
         try await press("Back to Summary")
@@ -2603,6 +2633,7 @@ enum LogUXFixture {
         check(named("Show event #147 ") != nil)
         try render("History")
         let oldFind = model.findRequest
+        try await prepareFindWindow()
         check(window.performKeyEquivalent(with: find))
         try await wait("Back to Summary")
         check(model.findRequest != oldFind && !model.layout.hidden && controls[1].isEnabled)
