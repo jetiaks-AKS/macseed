@@ -166,8 +166,9 @@ enum LogHistoryAnchor: Hashable {
     @Published private(set) var filter = LogHistoryFilter()
     @Published private(set) var scrollRequest = UUID()
     private(set) var scrollTarget: LogHistoryAnchor?
-    var anchor: LogHistoryAnchor?
+    private(set) var anchor: LogHistoryAnchor?
     private(set) var frames: [LogHistoryAnchor: CGRect] = [:]
+    private(set) var observedScrollRequest: UUID?
     var headerHeight: CGFloat {
         for (id, rect) in frames {
             if case .day = id { return rect.height }
@@ -175,9 +176,12 @@ enum LogHistoryAnchor: Hashable {
         return 34
     }
 
-    func observe(_ values: [LogHistoryAnchor: CGRect]) {
+    func observe(_ measurements: [LogHistoryAnchor: CGRect], for request: UUID) {
+        guard request == scrollRequest else { return }
+        let values = visibleFrames(measurements)
         guard !values.isEmpty else { return }
         frames = values
+        observedScrollRequest = request
         // A pinned header can stay at the top for an entire day. Track the
         // first unobscured row, including when every section is collapsed.
         let top = headerHeight
@@ -186,6 +190,17 @@ enum LogHistoryAnchor: Hashable {
             return rect.maxY > top + 1
         }.min { $0.value.minY < $1.value.minY }
         if let position = first?.key ?? LogRowFrames<LogHistoryAnchor>.first(in: values) { anchor = position }
+    }
+
+    private func visibleFrames(_ values: [LogHistoryAnchor: CGRect]) -> [LogHistoryAnchor: CGRect] {
+        let headers = Set(days.map(\.id))
+        let rows = Set(visible)
+        return values.filter { key, _ in
+            switch key {
+            case .day(let id): return headers.contains(id)
+            case .row(let id): return rows.contains(id)
+            }
+        }
     }
 
     private var original: Place?
@@ -229,7 +244,8 @@ enum LogHistoryAnchor: Hashable {
             if entries.isEmpty { initialDay = true; original = nil; anchor = nil }
         }
         rebuild(selected: selected)
-        if refresh { restore(anchor) }
+        if refresh || validAnchor(anchor) != anchor || validAnchor(scrollTarget) != scrollTarget { restore(anchor) }
+        else { frames = visibleFrames(frames) }
     }
 
     func changeCalendar(_ next: Calendar, now: Date, selected: UUID?) {
@@ -299,6 +315,8 @@ enum LogHistoryAnchor: Hashable {
                 expanded.insert(group)
                 restore(.row(selected))
             } else { restore(saved.anchor) }
+        } else if days.isEmpty {
+            restore(nil)
         }
     }
 
@@ -323,21 +341,25 @@ enum LogHistoryAnchor: Hashable {
         initialDay = false
         let current = Set(days.map(\.id))
         if open { expanded.formUnion(current) } else { expanded.subtract(current) }
-        if case .row(let id) = anchor, !open, let group = day(of: id) { restore(.day(group)) }
-        else { restore(anchor) }
+        restore(anchor)
+    }
+
+    private func validAnchor(_ target: LogHistoryAnchor?) -> LogHistoryAnchor? {
+        switch target {
+        case .row(let id):
+            guard let group = day(of: id) else { return nil }
+            return expanded.contains(group) ? target : .day(group)
+        case .day(let id):
+            return days.contains(where: { $0.id == id }) ? target : nil
+        case nil:
+            return nil
+        }
     }
 
     private func restore(_ target: LogHistoryAnchor?) {
-        guard let target else { return }
-        switch target {
-        case .row(let id):
-            guard let group = day(of: id) else { anchor = nil; return }
-            anchor = expanded.contains(group) ? target : .day(group)
-        case .day(let id):
-            guard days.contains(where: { $0.id == id }) else { anchor = nil; return }
-            anchor = target
-        }
+        anchor = validAnchor(target)
         scrollTarget = anchor
+        frames = visibleFrames(frames)
         scrollRequest = UUID()
     }
 }
@@ -498,11 +520,31 @@ struct LogRowFrames<ID: Hashable>: PreferenceKey {
     }
 }
 
+// Measure the History layout that produced each frame. A callback can receive
+// preferences from children that SwiftUI has not removed from layout yet.
+private struct LogHistoryFrames: PreferenceKey {
+    static var defaultValue: [UUID: [LogHistoryAnchor: CGRect]] { [:] }
+    static func reduce(value: inout [UUID: [LogHistoryAnchor: CGRect]], nextValue: () -> [UUID: [LogHistoryAnchor: CGRect]]) {
+        for (request, frames) in nextValue() {
+            value[request, default: [:]].merge(frames, uniquingKeysWith: { _, new in new })
+        }
+    }
+}
+
 extension View {
     func logRow<ID: Hashable>(_ id: ID, in space: String) -> some View {
         self.background {
             GeometryReader { proxy in
                 Color.clear.preference(key: LogRowFrames<ID>.self, value: [id: proxy.frame(in: .named(space))])
+            }
+        }.id(id)
+    }
+
+    fileprivate func historyFrame(_ id: LogHistoryAnchor, for request: UUID) -> some View {
+        self.background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: LogHistoryFrames.self,
+                    value: [request: [id: proxy.frame(in: .named("history-scroll"))]])
             }
         }.id(id)
     }
@@ -669,7 +711,6 @@ struct OperationLogHistoryList: View {
         .accessibilityLabel(label).accessibilityValue(open ? "Expanded" : "Collapsed")
         .accessibilityAddTraits(.isHeader).help(label)
         .background(background)
-        .logRow(LogHistoryAnchor.day(group.id), in: "history-scroll")
     }
 
     private func row(_ entry: OperationLogHistory) -> some View {
@@ -687,27 +728,32 @@ struct OperationLogHistoryList: View {
         .onChange(of: model.historyEpoch) { _, _ in
             if entry.id != activeID { model.scheduleInspection(entry) }
         }
-        .logRow(LogHistoryAnchor.row(entry.id), in: "history-scroll")
     }
 
     private func list(height: CGFloat) -> some View {
-        ScrollViewReader { proxy in
+        let request = browser.scrollRequest
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     ForEach(browser.days) { group in
                         Section {
                             if browser.expanded.contains(group.id) {
-                                ForEach(group.rows, id: \.id) { entry in row(entry) }
+                                ForEach(group.rows, id: \.id) { entry in
+                                    row(entry).historyFrame(.row(entry.id), for: request)
+                                }
                             }
-                        } header: { header(group) }
+                        } header: { header(group).historyFrame(.day(group.id), for: request) }
                     }
                 }.padding(.horizontal, 9).padding(.bottom, 12)
             }
             .coordinateSpace(name: "history-scroll")
-            .onPreferenceChange(LogRowFrames<LogHistoryAnchor>.self) { frames in
-                browser.observe(frames)
+            .onPreferenceChange(LogHistoryFrames.self) { layouts in
+                if let frames = layouts[browser.scrollRequest] {
+                    browser.observe(frames, for: browser.scrollRequest)
+                }
             }
             .onChange(of: browser.scrollRequest, initial: true) { previous, current in
+                guard current == browser.scrollRequest else { return }
                 let target = previous == current ? browser.anchor : browser.scrollTarget
                 guard let target else { return }
                 switch target {

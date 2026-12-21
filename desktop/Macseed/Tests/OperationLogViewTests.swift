@@ -1031,11 +1031,63 @@ enum LogUXFixture {
         check(browser.count == 0)
         browser.update([values[0]], selected: selected, active: nil, refresh: true)
         check(browser.visible == [selected])
+        browser.update([values[0]], selected: selected, active: selected)
+        precondition(browser.anchor == nil && browser.scrollTarget == nil,
+                     "An inspection update must clear an anchor removed by the failures filter")
         print("PASS: storage IDs, operation matrix, six outcomes, calendar rollover, DST, time zone and live completion")
+    }
+
+    @MainActor static func historyGeometryChecks() {
+        let time = Date(timeIntervalSince1970: 1_800_100_000)
+        let rebuild = historyEntry(.restoreExecute, time)
+        let capture = historyEntry(.captureExecute, time)
+        let otherCapture = historyEntry(.capturePrepare, time)
+        let previous = historyEntry(.environmentCompare, time.addingTimeInterval(-86_400))
+        let browser = LogHistoryBrowser()
+        let entries = OperationLogHistoryList.sorted([rebuild, capture, otherCapture, previous])
+        browser.update(entries, selected: rebuild.id, active: nil, refresh: true)
+        let day = LogHistoryAnchor.day(browser.day(of: rebuild.id)!)
+        let otherDay = LogHistoryAnchor.day(browser.day(of: previous.id)!)
+        let header = CGRect(x: 0, y: 0, width: 200, height: 34)
+        let row = CGRect(x: 0, y: -8, width: 200, height: 70)
+        let staleRows = [day: header, LogHistoryAnchor.row(rebuild.id): row]
+        let expanded = browser.scrollRequest
+        browser.observe(staleRows, for: expanded)
+        check(browser.anchor == .row(rebuild.id))
+
+        browser.setAll(false)
+        let collapsed = browser.scrollRequest
+        browser.observe(staleRows, for: expanded)
+        precondition(browser.anchor == day && browser.observedScrollRequest != collapsed,
+                     "A delayed expanded layout replaced the collapsed day anchor")
+        browser.observe(staleRows, for: collapsed)
+        precondition(browser.anchor == day && browser.frames == [day: header],
+                     "A row in a collapsed day must be ignored even in current preferences")
+
+        browser.setFilter(.init(kind: .capture), selected: rebuild.id)
+        let filtered = browser.scrollRequest
+        browser.observe([.row(capture.id): row, .row(rebuild.id): row, otherDay: header], for: filtered)
+        precondition(browser.anchor == .row(capture.id) && browser.frames == [.row(capture.id): row],
+                     "Filtered rows and headers must be excluded from the observed layout")
+        browser.observe([.row(otherCapture.id): row], for: expanded)
+        precondition(browser.anchor == .row(capture.id), "An old layout must be ignored even when its row ID is still visible")
+
+        browser.update(entries, selected: rebuild.id, active: nil, refresh: true)
+        browser.observe([.row(otherCapture.id): row], for: filtered)
+        precondition(browser.anchor == .row(capture.id), "The previous layout must not move the anchor after refresh")
+        let refreshed = browser.scrollRequest
+        browser.toggle(browser.day(of: capture.id)!, open: false)
+        browser.observe([day: header, .row(capture.id): row], for: refreshed)
+        check(browser.anchor == day && browser.expanded.isEmpty)
+        browser.setFilter(.init(kind: .rebuild, failedOnly: true), selected: rebuild.id)
+        browser.observe(staleRows, for: expanded)
+        check(browser.days.isEmpty && browser.anchor == nil && browser.scrollTarget == nil && browser.frames.isEmpty)
+        print("PASS: stale History preferences rejected across Collapse All, day collapse and filter changes")
     }
 
     @MainActor static func historyDaysChecks() async throws {
         dayModelChecks()
+        historyGeometryChecks()
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSEED_DESKTOP_TEST_ROOT"] ?? "/private/tmp")
             .appendingPathComponent("log-days-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -1256,12 +1308,21 @@ enum LogUXFixture {
         try await historyLifecycleChecks(ids, store: store, root: root)
     }
 
+    @MainActor static func waitForLayout(in host: NSView, until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            try await Task.sleep(for: .milliseconds(25))
+            host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+            if ready() { return }
+        } while ContinuousClock.now < deadline
+    }
+
     @MainActor static func historyLifecycleChecks(_ ids: [UUID], store: OperationLogStore, root: URL) async throws {
         let a = ids[1], b = ids[2]
         let runtime = CoreRuntime(operationLogs: store)
         let controller = OperationLogWindowController()
         controller.open(runtime: runtime, target: a)
-        guard let window = controller.window as? OperationLogWindow, let viewer = window.viewer else {
+        guard let window = controller.window as? OperationLogWindow, let viewer = window.viewer, let windowContent = window.contentView else {
             preconditionFailure("Missing shared log window")
         }
         await viewer.refreshHistory(); await viewer.waitForReport()
@@ -1270,8 +1331,19 @@ enum LogUXFixture {
         let first = viewer.generation
         let sidebar = viewer.historyBrowser
         sidebar.setFilter(.init(kind: .capture), selected: a)
+        let capture = LogHistoryAnchor.row(ids[0])
+        try await waitForLayout(in: windowContent) {
+            sidebar.observedScrollRequest == sidebar.scrollRequest && sidebar.frames[capture] != nil
+        }
+        precondition(sidebar.observedScrollRequest == sidebar.scrollRequest && sidebar.frames[capture] != nil,
+                     "Capture filter must lay out its expanded row before Collapse All")
+        let position = LogHistoryAnchor.day(sidebar.day(of: ids[0])!)
         sidebar.setAll(false)
-        let position = sidebar.anchor
+        func collapsedLayout() -> Bool {
+            sidebar.observedScrollRequest == sidebar.scrollRequest && sidebar.frames[position] != nil && sidebar.frames[capture] == nil
+        }
+        try await waitForLayout(in: windowContent, until: collapsedLayout)
+        precondition(collapsedLayout() && sidebar.anchor == position, "Collapse All must anchor the Capture day header")
         let epoch = viewer.historyEpoch
         for minimize in [false, true] {
             if minimize {
@@ -1280,11 +1352,13 @@ enum LogUXFixture {
                 check(window.isMiniaturized)
             }
             controller.open(runtime: runtime, target: nil)
-            for _ in 0..<30 where window.isMiniaturized { try await Task.sleep(for: .milliseconds(30)) }
+            try await waitForLayout(in: windowContent) { window.isVisible && !window.isMiniaturized && collapsedLayout() }
             check(controller.window === window && window.isVisible && !window.isMiniaturized)
             check(viewer.selectedID == a && viewer.generation == first && viewer.historyEpoch == epoch)
             check(viewer.reading.visit.summary.details && viewer.canReport && sidebar.filter.kind == .capture)
-            check(sidebar.expanded.isEmpty && sidebar.anchor == position)
+            precondition(sidebar.expanded.isEmpty, "Reopening Settings logs must keep all History days collapsed")
+            precondition(sidebar.anchor == position && collapsedLayout(),
+                         "Reopening Settings logs must keep the collapsed header as the measured History anchor")
         }
         print("PASS: visible and minimized Settings re-entry preserves window, hidden selection, disclosures, filter and anchor")
         let point = LogPosition(LogUXFixture.rebuild(true)[472], 472)
@@ -1498,20 +1572,12 @@ enum LogUXFixture {
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentView = host; window.isReleasedWhenClosed = false; window.orderFront(nil)
         defer { window.close() }
-        func waitForLayout(_ ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
-            repeat {
-                try await Task.sleep(for: .milliseconds(25))
-                host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
-                if ready() { return }
-            } while ContinuousClock.now < deadline
-        }
         func scrolls(_ view: NSView) -> [NSScrollView] {
             if let scroll = view as? NSScrollView { return [scroll] }
             return view.subviews.flatMap(scrolls)
         }
         let browser = model.historyBrowser
-        try await waitForLayout { scrolls(host).count == 2 && !browser.frames.isEmpty }
+        try await waitForLayout(in: host) { scrolls(host).count == 2 && !browser.frames.isEmpty }
         precondition(!browser.frames.isEmpty, "History must publish its initial geometry")
         browser.setAll(true)
         browser.reveal(oldest)
@@ -1520,7 +1586,7 @@ enum LogUXFixture {
         func panesInOrder() -> [NSScrollView] {
             scrolls(host).sorted { $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX }
         }
-        try await waitForLayout { panesInOrder().count == 2 && browser.frames[.row(oldest)] != nil }
+        try await waitForLayout(in: host) { panesInOrder().count == 2 && browser.frames[.row(oldest)] != nil }
         let panes = panesInOrder()
         precondition(panes.count == 2, "History and the selected report must have separate scroll views")
         let history = panes[0], detail = panes[1]
@@ -1528,7 +1594,7 @@ enum LogUXFixture {
             guard let frame = browser.frames[row] else { return false }
             return frame.maxY > browser.headerHeight + 1 && frame.minY < history.contentView.bounds.height
         }
-        try await waitForLayout { history.contentView.bounds.minY > 0 && visible(.row(oldest)) }
+        try await waitForLayout(in: host) { history.contentView.bounds.minY > 0 && visible(.row(oldest)) }
         precondition(history.contentView.bounds.minY > 0 && visible(.row(oldest)), "Revealing the oldest operation must scroll it into view below the pinned header")
         check(!history.convert(history.bounds, to: host).intersects(detail.convert(detail.bounds, to: host)))
         let top = history.contentView.bounds.minY
@@ -1539,7 +1605,7 @@ enum LogUXFixture {
         let framesAtOldest = browser.frames
         history.contentView.scroll(to: NSPoint(x: 0, y: top * 0.5))
         history.reflectScrolledClipView(history.contentView)
-        try await waitForLayout {
+        try await waitForLayout(in: host) {
             guard case .row(let id) = browser.anchor else { return false }
             return id != oldest && browser.frames != framesAtOldest && visible(.row(id))
         }
@@ -1557,9 +1623,10 @@ enum LogUXFixture {
         // restore() assigns the requested anchor before SwiftUI scrolls. Wait
         // for the clip view and row preferences to reflect the refreshed list.
         func restoredGeometry() -> Bool {
-            browser.frames != previousFrames && abs(history.contentView.bounds.minY - previousOffset) > 1 && visible(anchor)
+            browser.observedScrollRequest == browser.scrollRequest && browser.frames != previousFrames
+                && abs(history.contentView.bounds.minY - previousOffset) > 1 && visible(anchor)
         }
-        try await waitForLayout { browser.anchor == anchor && restoredGeometry() }
+        try await waitForLayout(in: host) { browser.anchor == anchor && restoredGeometry() }
         precondition(browser.anchor == anchor, "Refresh must restore \(anchor), found \(String(describing: browser.anchor))")
         precondition(restoredGeometry(), "Restored History row must be visible below the pinned header in the refreshed layout")
         precondition(abs(detail.contentView.bounds.minY - offset) <= 1, "Refreshing History moved the selected report from \(offset) to \(detail.contentView.bounds.minY)")
