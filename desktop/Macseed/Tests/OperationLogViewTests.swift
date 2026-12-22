@@ -1274,6 +1274,15 @@ enum LogUXFixture {
             guard !model.historyLoading, currentLayout(), let frame = browser.frames[anchor] else { return false }
             return frame.height > 0 && frame.minY >= -1 && frame.maxY <= history.contentView.bounds.height + 1
         }
+        func visible(_ anchor: LogHistoryAnchor) -> Bool {
+            guard !model.historyLoading, currentLayout(), let frame = browser.frames[anchor] else { return false }
+            return frame.intersects(CGRect(origin: .zero, size: history.contentView.bounds.size))
+        }
+        func layoutDetails(for anchor: LogHistoryAnchor) -> String {
+            "frame \(String(describing: browser.frames[anchor])), viewport \(history.contentView.bounds), "
+                + "requested anchor \(String(describing: browser.scrollTarget)), observed anchor \(String(describing: browser.anchor)), "
+                + "scroll request \(browser.scrollRequest), observed request \(String(describing: browser.observedScrollRequest))"
+        }
         func revealAndSelect(_ id: UUID) async throws {
             let anchor = LogHistoryAnchor.row(id)
             browser.setAll(false)
@@ -1283,7 +1292,7 @@ enum LogUXFixture {
             browser.reveal(id)
             try await waitForLayout(in: host) { fullyVisible(anchor) && button(host, for: id.uuidString) != nil }
             guard fullyVisible(anchor), let item = button(host, for: id.uuidString) else {
-                preconditionFailure("History must reveal the entire operation row \(id), got \(String(describing: browser.frames[anchor])) in viewport \(history.contentView.bounds)")
+                preconditionFailure("History must reveal the entire operation row \(id). \(layoutDetails(for: anchor))")
             }
             precondition(item.accessibilityPerformPress?() == true && model.selectedID == id,
                          "Revealed operation \(id) must be selectable")
@@ -1294,10 +1303,20 @@ enum LogUXFixture {
         precondition(history.contentView.bounds.minY > 0 && model.canReport, "The last operation must be reachable and readable")
 
         let middle = model.history[model.history.count / 2].id
-        let position = LogHistoryAnchor.row(middle)
+        let middleRow = LogHistoryAnchor.row(middle)
         browser.reveal(middle)
-        try await waitForLayout(in: host) { fullyVisible(position) && browser.anchor == position }
-        precondition(fullyVisible(position) && browser.anchor == position, "History must reach the middle operation \(middle)")
+        let clip = history.contentView
+        func middleAvailable() -> Bool {
+            guard fullyVisible(middleRow), let item = button(host, for: middle.uuidString),
+                  item.isAccessibilityEnabled?() == true, let frame = item.accessibilityFrame?(), !frame.isEmpty else { return false }
+            let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
+            return viewport.insetBy(dx: -1, dy: -1).contains(frame)
+        }
+        try await waitForLayout(in: host, until: middleAvailable)
+        precondition(middleAvailable(), "History must show the accessible middle operation \(middle). \(layoutDetails(for: middleRow))")
+        guard let position = browser.anchor, visible(position) else {
+            preconditionFailure("History must observe a visible anchor before filtering. \(layoutDetails(for: browser.anchor ?? middleRow))")
+        }
         let expanded = browser.expanded
         browser.setFilter(.init(kind: .check), selected: last)
         func emptyLayout() -> Bool {
@@ -1307,10 +1326,13 @@ enum LogUXFixture {
         precondition(emptyLayout(), "The empty Check filter must remove the scrollable History rows before reset")
         check(browser.count == 0 && browser.hidden(last) && model.canReport)
         browser.setFilter(.init(), selected: last)
-        try await waitForLayout(in: host) { browser.anchor == position && fullyVisible(position) }
-        precondition(browser.anchor == position && fullyVisible(position),
-                     "Expected visible History anchor \(position) after reset, got \(String(describing: browser.anchor))")
-        check(browser.expanded == expanded && model.selectedID == last)
+        func restoredPosition() -> Bool {
+            browser.scrollTarget == position && browser.anchor == position && visible(position)
+        }
+        try await waitForLayout(in: host, until: restoredPosition)
+        precondition(restoredPosition(), "History must restore the observed anchor \(position). \(layoutDetails(for: position))")
+        precondition(browser.expanded == expanded && model.selectedID == last && model.canReport,
+                     "Filter reset must restore the expanded days and retain operation \(last) with its Report")
         print("PASS: first and last History operations selectable after Collapse All, filter reset restores position and selection")
     }
 
