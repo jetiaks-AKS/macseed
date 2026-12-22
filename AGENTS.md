@@ -61,13 +61,11 @@ jobs in CI #200, attempt 2, at `1a359ec`. Stage 3C.1 covers ordinary-Cask
 resources. Stage 3C.2 implements evidence-bound fresh Rebuild and predecessor
 disposition. CI #202 passed all nine jobs on attempt 1 at `c7191ca`, closing
 Stage 3C hosted qualification. Functional scope is frozen until Alpha / Early Access.
-Corrective A hosted qualification remains unconfirmed. Corrective B covers Native
-and Recovery corrections locally. The December 16 Logging & Diagnostics Audit
-is accepted. Logging & Diagnostics Corrective A and B cover groups 1–4 locally.
-Corrective C addresses the six blocking findings from their integrated review locally.
-Corrective D covers the remaining six findings in focused local fixtures.
-Publication and further stage work require separate direction. Preserve
-hosted, manual Native, real-Mac recovery and security gates.
+The December 16 Logging & Diagnostics Audit is accepted. [CI #216](docs/qualification/README.md#hosted-ci-216)
+passed all nine jobs at `bd94b8c`, qualifying Corrective A Core safety, Corrective B
+Native and Recovery and the completed Logging & Diagnostics work. Keep Operation
+Logs development closed. Preserve manual Native, real-Mac interruption and
+recovery, independent security and packaged clean-Mac gates.
 Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current

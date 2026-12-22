@@ -1085,7 +1085,11 @@ B1/B2A byte, source, load, nesting and item budgets remain unchanged. Each prepa
 has a 60-second deadline covering observation, saved-definition admission and candidates;
 each candidate source is at most 128 KiB. Bundle integrity alone is insufficient:
 the trusted parser revalidates each saved definition and its relative name/body spans,
-then the entire append candidate. Definitions remain byte-exact, including qualified
+then the entire append candidate. For schema 1, up to 32 saved functions from
+one source can share a protected launch within one plan. Each must occupy
+exactly one outer statement and one complete named definition at its expected
+byte range. Without that boundary evidence, Core checks units individually.
+Parser failures remain fail-closed. Definitions remain byte-exact, including qualified
 UTF-8/interior CRLF; only separating LF bytes are appended outside definition spans.
 Prospective aggregate source bytes, structural declarations (including nested units),
 parser-output bytes and loads are checked before the first publication.

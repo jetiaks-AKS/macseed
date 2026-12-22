@@ -3110,6 +3110,40 @@ class ShellParser(unittest.TestCase):
         value, helper, home = self.function_restore_fixture({'simple': b'simple() { :; }'})
         if not self.function_mode(value, helper, home): return
         c = functions.state
+        definitions = {'first': 'first() { print café; }'.encode(),
+                       'second': b'second() { inner() { :; }; }'}
+        pair, parser, destination = self.function_restore_fixture(definitions)
+        joined = b'\n'.join(definitions.values())
+        with patch.object(parser, 'parse', wraps=parser.parse) as parse:
+            plan = functions.plan(pair, str(destination), helper=parser)
+        self.assertEqual([call.args[0] for call in parse.call_args_list], [joined, joined + b'\n'])
+        self.assertEqual(plan.writes, {'.zshrc': joined + b'\n'})
+        self.assertEqual([s for _, s, _ in plan.rows], ['missing', 'missing'])
+        # A valid first unit cannot attest a forged relative span in its sibling.
+        bad = c.decode(*c.encode(pair))
+        next(r for r in bad._value['items'] if r['key'] == 'second')['details']['body'][0] += 1
+        c.encode(bad)
+        plan = functions.plan(bad, str(destination), helper=parser)
+        self.assertIn(('second', 'unverified', 'definition_invalid'), [(r['key'], s, p) for r, s, p in plan.rows])
+        with self.assertRaises(functions.base.Invalid):
+            functions.publish(bad, str(destination), helper=parser)
+        # Together these bytes parse as one definition with a nested function.
+        # Neither saved fragment is a complete unit on its own.
+        split, split_parser, empty = self.function_restore_fixture(
+            {'first': b'first() { :;', 'second': b'second() { :; }; }'})
+        rejected = functions.plan(split, str(empty), helper=split_parser)
+        self.assertEqual([s for _, s, _ in rejected.rows], ['unverified', 'unverified'])
+        self.assertEqual(rejected.writes, {})
+        self.assertFalse(list(empty.iterdir()))
+        for failure in ('cancelled', 'process_cleanup_failed'):
+            with patch.object(parser, 'parse', side_effect=functions.client.Invalid(failure)), \
+                    self.assertRaisesRegex(functions.client.Invalid, failure):
+                functions.plan(pair, str(destination), helper=parser)
+        self.assertFalse(list(destination.iterdir()))
+        self.source_file(destination, '.zshrc', joined + b'\n')
+        matched = functions.plan(pair, str(destination), helper=parser)
+        self.assertEqual([s for _, s, _ in matched.rows], ['matching', 'matching'])
+        self.assertEqual(matched.writes, {})
         with patch.object(functions, 'PLAN_SECONDS', 0), patch.object(functions.base, 'home_directory') as read:
             result = functions.plan(value, str(home), helper=helper)
             self.assertEqual(result.rows[0][1:], ('unverified', 'observation_failed'))

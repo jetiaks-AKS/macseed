@@ -356,6 +356,9 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* Rebuild Preview now checks large selections of Shell functions in batches
+  to avoid timing out when SSH Keys are also selected.
+
 * Mixed Rebuilds recognize a verified formula's new completion when all Shell
   requirements already match. VS Code settings updates preserve system-assigned
   provenance and report retained recovery files separately from settings conflicts.

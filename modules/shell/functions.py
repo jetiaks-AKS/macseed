@@ -4,6 +4,7 @@ The B2A observer owns discovery and parser transport. The existing Shell
 publisher owns safe append, metadata, competing writers and recovery fences.
 """
 import importlib.util
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ sources, base = observe.sources, observe.base
 ROOT = Path(__file__).resolve().parents[2]
 providers = observe.providers
 PLAN_SECONDS = 60
+FUNCTION_BATCH_SIZE = 32
 MANAGED_PATH = '.macseed-shell-definitions.zsh'
 MANAGED_HEADER = b'# Macseed portable definitions 1\n'
 PARTIAL_INIT = re.compile(rb'eval "\$\(([A-Za-z][A-Za-z0-9_-]*) init zsh\)"')
@@ -169,6 +171,7 @@ class Plan:
         self.script_plan = None
         self.script_evidence = None
         self._alias_evidence = {}
+        self._function_units = {}
         inputs = dict(snapshot=state.digest(raw), payloads={k: state.digest(v) for k, v in payloads.items()})
         try:
             self._check()
@@ -1555,6 +1558,7 @@ class Plan:
         if any(r['condition'] == 'conditional' for r in self._value._value['loads']):
             self.rows = [(r, 'unverified', 'source_prerequisite') for r in definitions]
             return
+        self._parse_saved_functions(definitions)
         existing = self._existing_definitions(self.observed)
         if len(existing) == len(definitions):
             self.rows = [(r, *existing[r['id']]) for r in definitions]
@@ -1783,18 +1787,53 @@ class Plan:
                 self.rows = [(r, 'unverified', 'source_prerequisite') if s == 'missing' else (r, s, p)
                              for r, s, p in self.rows]
 
+    def _parse_saved_functions(self, definitions):
+        """Share protected launches within this plan, never target observations."""
+        functions = sorted((item for item in definitions if item['kind'] == 'function'),
+                           key=lambda item: (item['source'], item['details']['span']))
+        for _, group in groupby(functions, key=lambda item: item['source']):
+            items = list(group)
+            for start in range(0, len(items), FUNCTION_BATCH_SIZE):
+                self._check()
+                batch = items[start:start + FUNCTION_BATCH_SIZE]
+                if len(batch) < 2:
+                    continue
+                saved = [content(self._value, item) for item in batch]
+                spans, offset = [], 0
+                for data in saved:
+                    spans.append([offset, offset + len(data)])
+                    offset += len(data) + 1
+                if spans[-1][1] > state.MAX_SOURCE:
+                    continue
+                raw = b'\n'.join(saved)
+                response = self.helper.parse(raw, cancelled=self._check)
+                statements = state.parser_response(raw, response, 0).get('statements')
+                # Older helpers and non-independent boundaries need the original
+                # individual checks. Never admit a prefix or a cross-unit span.
+                if statements != spans:
+                    continue
+                units, _, commands, opaque, _ = observe._outer(raw, response, self._home)
+                if commands or opaque or [unit[2]['span'] for unit in units] != spans:
+                    continue
+                self._function_units.update((item['id'], unit) for item, unit in zip(batch, units))
+
     def _definition_valid(self, item, saved):
-        response = self.helper.parse(saved, cancelled=self._check)
-        units, _, commands, opaque, _ = observe._outer(saved, response, self._home)
-        if item['kind'] == 'alias':
-            # A literal alias declaration is saved state. Availability of tools,
-            # operands and services at invocation is not declaration conformity.
-            # Legacy capabilities 1–5 keep their existing prerequisite policy.
-            return not units and not opaque and commands == [('alias', item['key'], [0, len(saved)])]
-        relative = {key: [n - item['details']['span'][0] for n in item['details'][key]]
-                    for key in ('span', 'name', 'body')}
-        return (len(units) == 1 and units[0][0] == item['key'] and units[0][1] == saved and not commands and not opaque and
-                all(units[0][2][key] == span for key, span in relative.items()))
+        unit = self._function_units.get(item['id'])
+        offset = 0
+        if unit is None:
+            response = self.helper.parse(saved, cancelled=self._check)
+            units, _, commands, opaque, _ = observe._outer(saved, response, self._home)
+            if item['kind'] == 'alias':
+                # Literal declaration conformity is independent of tool availability.
+                return not units and not opaque and commands == [('alias', item['key'], [0, len(saved)])]
+            if len(units) != 1 or commands or opaque:
+                return False
+            unit = units[0]
+        else:
+            offset = unit[2]['span'][0]
+        shift = offset - item['details']['span'][0]
+        return (unit[0] == item['key'] and unit[1] == saved and
+                all(unit[2][key] == [n + shift for n in item['details'][key]] for key in ('span', 'name', 'body')))
 
     def _inspect_managed(self, ordered, externally_managed):
         """Portable fallback, using the same observer, parser and append publisher.

@@ -1337,7 +1337,8 @@ import CryptoKit
         setbuf(stdout, nil)
         let fm = FileManager.default
         let root = secureFixtureBase.appendingPathComponent("macseed-request-budget-" + UUID().uuidString)
-        let mixed = CommandLine.arguments.contains("--secure-mixed-budget-only")
+        let functionsOnly = CommandLine.arguments.contains("--secure-functions-preview-only")
+        let mixed = functionsOnly || CommandLine.arguments.contains("--secure-mixed-budget-only")
         try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: root) }
         guard let age = ["/opt/homebrew/bin/age", "/usr/local/bin/age"].first(where: fm.isExecutableFile(atPath:)) else { preconditionFailure("Existing age required; no installation attempted") }
@@ -1345,6 +1346,7 @@ import CryptoKit
         let setup = Process(), input = Pipe()
         setup.executableURL = python
         setup.arguments = ["-B", repository.appendingPathComponent("desktop/Macseed/Tests/SecureRestoreFixture.py").path, repository.path, root.path, age, mixed ? "--mixed-selection" : "--large-selection"]
+        if functionsOnly { setup.arguments?.append("--functions-only") }
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TMPDIR": root.path, "PYTHONDONTWRITEBYTECODE": "1"]
         setup.standardInput = input; setup.standardOutput = FileHandle.nullDevice; setup.standardError = FileHandle.nullDevice
         try setup.run(); try input.fileHandleForWriting.write(contentsOf: keySecret + Data([10]) + bundleSecret)
@@ -1373,8 +1375,7 @@ import CryptoKit
             return try JSONEncoder().encode(value).count
         }
         func interact(cancel: Bool = false) async -> [CoreSecureChallenge] {
-            // Native Preview runs Prepare and Compare sequentially; both perform
-            // authoritative inspection of all 93 selected requirements.
+            // Native Preview shares one deadline across Prepare and Compare.
             let deadline = Date().addingTimeInterval(180)
             var seen = Set<String>(), challenges: [CoreSecureChallenge] = []
             while model.busy || runtime.isActive {
@@ -1409,14 +1410,38 @@ import CryptoKit
             precondition(!model.includeSecure)
             model.selectSecureTransfer(true)
             precondition(model.selectedIdentityIDs.count == 32)
+            let clock = ContinuousClock()
+            var launched = clock.now
+            var completed: [CoreOperation] = []
+            let timing = runtime.$state.dropFirst().sink { state in
+                if state == .launching { launched = clock.now }
+                if state == .completed, let operation = runtime.operation {
+                    completed.append(operation)
+                    print("\(operation.rawValue) \(launched.duration(to: clock.now))")
+                }
+            }
+            let started = clock.now
             model.refreshPreview()
             let prompts = await interact()
+            let elapsed = started.duration(to: clock.now)
+            timing.cancel()
+            print("Native Preview \(elapsed)")
+            precondition(elapsed < .seconds(180) && completed == [.restorePrepare, .secureRestoreCompare])
             precondition(model.canRebuild && prompts.map(\.kind) == [.bundleUnlock],
                          "Mixed Preview failed: \(model.technicalReason ?? String(describing: model.state))")
             let plan = model.preparation!, receipt = plan.secureComparison!
             precondition(plan.selection == selection && receipt.selection == selection && plan.shellScriptSelection == ids)
             precondition(Set(plan.shellScripts!.map(\.id)) == Set(ids))
             precondition(try! snapshot() == before)
+            if functionsOnly {
+                let selected = selection.items["shell-zsh"]!
+                let rows = plan.plan.filter { $0.domain == "shell-zsh" && $0.itemID != "scope" }
+                precondition(selected.filter { $0.hasPrefix("shell-function:") }.count == 512)
+                precondition(rows.count == 640 && Set(rows.map(\.itemID)) == Set(selected))
+                precondition(rows.allSatisfy { $0.disposition == "planned" } && receipt.decision == .importRequired)
+                print("PASS: read-only Preview, 512 functions, 128 authorized Scripts, 32 selected SSH Keys")
+                return
+            }
             let request = CoreRequest(.restoreExecute(path: bundle.path, disabledGroups: [], includeSecure: true,
                 preparedID: plan.preparedPlanID, selection: selection, secureComparison: receipt),
                 restoreDestinations: model.privateDestinations, shellScriptIDs: ids, shellScriptSelection: ids)
@@ -4506,7 +4531,7 @@ import CryptoKit
         if CommandLine.arguments.contains("--secure-startup-only") {
             try await secureStartupChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }
-        if CommandLine.arguments.contains("--secure-request-budget-only") || CommandLine.arguments.contains("--secure-mixed-budget-only") {
+        if CommandLine.arguments.contains("--secure-request-budget-only") || CommandLine.arguments.contains("--secure-mixed-budget-only") || CommandLine.arguments.contains("--secure-functions-preview-only") {
             try await secureRequestBudgetChecks(repository: URL(fileURLWithPath: CommandLine.arguments[1]), python: URL(fileURLWithPath: CommandLine.arguments[2])); return
         }
         if CommandLine.arguments.contains("--secure-blocked-preview-only") || CommandLine.arguments.contains("--secure-compare-only") || CommandLine.arguments.contains("--secure-compare-binding-only") || CommandLine.arguments.contains("--secure-destinations-only") || CommandLine.arguments.contains("--secure-identity-selection-only") {

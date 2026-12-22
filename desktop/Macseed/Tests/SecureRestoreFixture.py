@@ -18,7 +18,8 @@ import tarfile
 sys.dont_write_bytecode = True
 repository, root, age = map(Path, sys.argv[1:4])
 flags = set(sys.argv[4:])
-assert flags <= {"--two-identities", "--large-selection", "--mixed-selection", "--capture-source", "--passphrase-source"} and len(flags) == len(sys.argv[4:])
+assert flags <= {"--two-identities", "--large-selection", "--mixed-selection", "--functions-only", "--capture-source", "--passphrase-source"} and len(flags) == len(sys.argv[4:])
+assert '--functions-only' not in flags or '--mixed-selection' in flags
 two_identities = "--two-identities" in flags
 core, home, stage, tools = [root / name for name in ('core', 'home', 'stage', 'bin')]
 for directory in (core / 'config', core / 'scripts', core / 'bin', home, stage, tools):
@@ -137,8 +138,11 @@ if '--mixed-selection' in flags:
     state = functions.state
     source = root / 'shell-source'
     source.mkdir(mode=0o700)
-    declarations = ['fixture_command() { print fixture; }']
-    declarations += [f'export FIXTURE_{i}=value' for i in range(state.MAX_DECLARATIONS - 1)]
+    if '--functions-only' in flags:
+        declarations = [f'fixture_command_{i}() {{ print fixture; }}' for i in range(state.MAX_DECLARATIONS)]
+    else:
+        declarations = ['fixture_command() { print fixture; }']
+        declarations += [f'export FIXTURE_{i}=value' for i in range(state.MAX_DECLARATIONS - 1)]
     bundle.write_file(source / '.zshrc', ('\n'.join(declarations) + '\n').encode())
     typed = functions.observe.observe(str(source), functions.capture.parser(core),
                                       aliases=True, independent=True, environment=True).snapshot

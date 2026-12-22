@@ -29,14 +29,6 @@ retains the lookup-order collision and required safeguards.
   signed parser manifest anchor to authenticated Core release metadata in Stage 17.
 - [ ] Qualify Native behavior on supported platforms and retain selection,
   conflict, approval and repeat/no-op coverage for B4, B5, B6A and historical Bundles.
-- [ ] **Mandatory Stage 16 performance investigation.** The mixed Shell and SSH Keys
-  fixture with 512 functions exceeded the 180-second Native Preview deadline.
-  Measure Restore Prepare and Secure Compare separately, preserve read-only
-  behavior and reproduce against the same deadline. The [Corrective B request
-  qualification](docs/qualification/README.md#corrective-b-native-and-recovery)
-  covers admission through the first unlock with one function, 511 variables,
-  128 authorized Scripts and 32 selected SSH Keys. That run stopped before
-  import and leaves 512-function Preview performance unqualified.
 
 Existing references retain the
 [provider qualification limits](docs/toolkit/CONFIGURATION.md#variables--path-recovery-b5c)
@@ -236,16 +228,14 @@ blocked retry do not establish recovery or installer quiescence.
 D1–D4/R5 implementation and automated integration are accepted. The real lifecycle,
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
-- [ ] Qualify [Corrective A Core safety](docs/qualification/README.md#corrective-a-core-safety) in hosted CI separately from Stage 3C.
-- [ ] Qualify [Corrective B Native and Recovery](docs/qualification/README.md#corrective-b-native-and-recovery) in hosted CI.
 - [ ] Before Alpha, qualify [VS Code Settings recovery](docs/toolkit/CONFIGURATION.md#vs-code-settings-lifecycle)
   when a failure before file exchange leaves only `observed` and no publication receipt.
   Recovery currently cannot resolve this state. Verify that recovery preserves evidence,
   refuses changed or ambiguous state and allows a fresh Preview after safe resolution.
-- [ ] Qualify [Logging & Diagnostics A through D](docs/qualification/README.md#logging-and-diagnostics-corrective-d)
-  in hosted CI and manual Native acceptance after authorization. Check immediate
+- [ ] Complete manual Native acceptance of [Logging & Diagnostics](docs/qualification/README.md#hosted-ci-216)
+  after authorization. Check immediate
   Quit and relaunch, history under load, Important and All, report-only incident
-  attribution, accessibility, copy and the Save panel. Keep publication on hold.
+  attribution, accessibility, copy and the Save panel.
 - [ ] Decide technical-log retention limits and unresolved-incident protection
   before enabling automatic removal. Preserve existing operator history.
 - [ ] Qualify native installer Stop timing and detached/privileged process

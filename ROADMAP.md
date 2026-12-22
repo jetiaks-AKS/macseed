@@ -272,22 +272,15 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    Stage 3C.2 implements receipt-bound fresh Preview/Rebuild and predecessor disposition.
    [CI #202, attempt 1](docs/qualification/README.md#stage-3c2-recovery-lifecycle)
    passed all nine jobs at `c7191ca`, closing Stage 3C hosted qualification.
-   Functional scope is frozen until Alpha / Early Access. Track
-   [Corrective A Core safety fixes](docs/qualification/README.md#corrective-a-core-safety)
-   and [Corrective B Native and Recovery](docs/qualification/README.md#corrective-b-native-and-recovery)
-   separately from that run. Hosted qualification of both corrections remains
-   open. The December 16 Logging & Diagnostics Audit is accepted.
-   [Logging & Diagnostics Corrective A](docs/qualification/README.md#logging-and-diagnostics-corrective-a)
-   covers local evidence and causal facts.
-   [Logging & Diagnostics Corrective B](docs/qualification/README.md#logging-and-diagnostics-corrective-b)
-   covers completion integrity and support locally.
-   [Corrective C](docs/qualification/README.md#logging-and-diagnostics-corrective-c)
-   addresses the six blocking integrated review findings locally.
-   [Corrective D](docs/qualification/README.md#logging-and-diagnostics-corrective-d)
-   covers the remaining six findings in focused local checks. Publication, hosted and
-   manual acceptance, real-Mac interruption, recovery and independent security
-   qualification remain open.
-6. **Remaining Stage 16 functional completion.** Close outstanding implementation
+   Functional scope is frozen until Alpha / Early Access. The December 16 Logging
+   & Diagnostics Audit is accepted. [CI #216](docs/qualification/README.md#hosted-ci-216)
+   passed all nine jobs at `bd94b8c`, closing hosted qualification for Corrective A
+   Core safety, Corrective B Native and Recovery, and the completed Logging &
+   Diagnostics work. Manual Native checks, real-Mac interruption and recovery,
+   independent security review and packaged clean-Mac qualification remain open.
+6. **Remaining Stage 16 functional completion.** The [512-function Shell and SSH Keys
+   Preview](docs/qualification/README.md#large-shell-preview) passed locally within
+   the existing deadline. Close outstanding implementation
    gaps in existing supported capabilities, including remaining 16I/16K work, without
    reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve
    Homebrew Setup, Workspace, SSH, security, lifecycle and accessibility qualification

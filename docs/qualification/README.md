@@ -282,9 +282,9 @@ baseline. The local corrections have separate evidence from CI #202.
 The canonical runner passed 75 distinct individual cases across 14 suites
 during this local checkpoint, including selection, consent, cancellation,
 re-entry and CI partition checks. Bash syntax, canonical lint and whitespace
-checks passed. The cases use fixture homes and injected failures. Hosted
-qualification of Corrective A, representative real-Mac recovery and independent
-security qualification remain open.
+checks passed. The cases use fixture homes and injected failures.
+[CI #216](#hosted-ci-216) subsequently qualified the integrated baseline.
+Representative real-Mac recovery and independent security qualification remain open.
 
 ### Corrective B Native and Recovery
 
@@ -313,12 +313,12 @@ The maximum mixed request used 512 declarations (one function and 511 variables)
 wire bytes and 121,773 of 262,144 private manifest bytes in this fixture.
 It reached the first Bundle unlock and was cancelled before import. This checks
 request admission only. A separate 512-function fixture exceeded the existing
-180-second Preview test deadline. That timing remains unqualified.
+180-second Preview test deadline. See the [Stage 16 follow-up](#large-shell-preview).
 
 Canonical lint, Bash syntax and whitespace checks passed. These are disposable
-local fixtures. Hosted qualification, representative
-real-Mac recovery, independent security review and packaged clean-Mac gates
-remain open. Functional scope stays frozen until Alpha / Early Access.
+local fixtures. [CI #216](#hosted-ci-216) subsequently qualified the integrated
+baseline. Representative real-Mac recovery, independent security review and
+packaged clean-Mac gates remain open.
 
 ## Logging and Diagnostics Corrective A
 
@@ -343,13 +343,13 @@ OperationLogViewTests. Canonical lint, Bash and changed Python syntax checks
 passed. The mixed report fixture uses synthetic importer evidence and does
 not perform a real mixed recovery.
 
-**NOT RUN** for full local regression, hosted CI, manual UI, real-Mac
+**NOT RUN at this checkpoint** for full local regression, hosted CI, manual UI, real-Mac
 interruption and packaged qualification. Automatic technical-log pruning is
 disabled. The next checkpoint covers completion integrity and support.
 
 ## Logging and Diagnostics Corrective B
 
-Groups 3 and 4 continue the same unpublished working tree based on `92bcbd8`.
+Groups 3 and 4 continued the same working tree based on `92bcbd8`.
 [Protocol V1](../core/APPLICATION-INTERFACE.md#events-completion-and-mutation)
 retains increasing sequences with gaps. [Desktop diagnostics](../DESKTOP.md#local-logs-and-diagnostic-report)
 own the dual journal reader, schema 2 finish proof, bounded Quit and schema 2
@@ -366,10 +366,9 @@ success reports. No historical outcome was reconstructed from a fixture.
 
 **LOCAL PASS** within these boundaries. Production projectors used isolated
 inputs. No installation, external handoff or real interruption is certified.
-**NOT RUN** for full local regression, hosted CI, manual Native acceptance,
+**NOT RUN at this checkpoint** for full local regression, hosted CI, manual Native acceptance,
 real-Mac recovery, distribution and final Security & Privacy qualification.
-The retention decision, performance work and separate 512-function Preview
-investigation remain open.
+Technical-log retention remains a separate decision.
 
 ## Logging and Diagnostics Corrective C
 
@@ -401,9 +400,42 @@ recheck, a later matching predicate and a separate Settings staging failure.
 It checks the same operation across Result, reopened history, Important, All
 and immutable export, with high-volume, success and missing-evidence controls.
 These fixtures establish no historical incident facts or production loss rate.
-Manual Native acceptance, hosted CI,
-real interruption and recovery, packaging and independent security
-qualification remain separate gates.
+
+## Hosted CI 216
+
+[CI #216](https://github.com/jetiaks-AKS/macseed/actions/runs/51013673155)
+passed all nine configured jobs at `bd94b8cfbe45a2102a3c89eb1d05052d74fe4cc5`.
+This closes hosted qualification for Corrective A (Core safety), Corrective B
+(Native and Recovery) and Logging & Diagnostics A through D, including
+the subsequent Operation Logs changes. Manual Native checks, real interruption
+and recovery, independent security review and packaged clean-Mac qualification
+remain open. The separate 512-function Preview case falls outside this run.
+
+## Large Shell Preview
+
+On macOS 27.3 arm64, supervised Debug `RestoreTests --secure-functions-preview-only`
+reproduced the 180-second timeout on `bd94b8c` during Restore Prepare. Secure
+Compare did not start. An isolated Shell plan reached its 60-second limit
+after starting 415 individual parses. The opt-in trace measured 59.32 s in
+parser calls, including 51.63 s in 1,254 process-table reads.
+
+The [saved-function checks](../toolkit/CONFIGURATION.md#functions-restore-verify--check-b3)
+now share protected launches. The target candidate is still parsed separately.
+Both local runs used 128 authorized Scripts, 32 selected SSH Keys and the
+unchanged 180-second deadline. Timings use the Native runtime's launch and
+completion events. Preview includes client validation and excludes fixture
+setup and initial key inventory.
+
+| Local PASS on the patch | Restore Prepare | Secure Compare | Native Preview |
+| --- | ---: | ---: | ---: |
+| 512 functions | 30.69 s | 31.61 s | 62.37 s |
+| One function and 511 variables (`--secure-mixed-budget-only`) | 10.27 s | 11.05 s | 21.39 s |
+
+Both Previews preserved the recursive target HOME snapshot. The 512-function
+case verified all 640 planned Shell rows, the bound comparison and the import
+requirement, then stopped before Execute. The original control cancelled Execute
+at the first unlock. These local fixtures do not qualify real import, packaged
+performance or hosted CI for this change.
 
 ## Reports
 
