@@ -356,6 +356,10 @@ The format is based on the principles of **Keep a Changelog**.
 
 ### Fixed
 
+* VS Code Settings recovery can now archive an interrupted pre-exchange
+  observation and allow a fresh Preview when the original settings and backup
+  are provably unchanged.
+
 * Rebuild Preview now checks large selections of Shell functions in batches
   to avoid timing out when SSH Keys are also selected.
 

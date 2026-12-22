@@ -1425,7 +1425,10 @@ The selected [VS Code Settings observation](../toolkit/CONFIGURATION.md#vs-code-
 contributes to the prepared ID and remains private through Apply.
 An unfinished settings publication keeps the operation-wide
 `preview_observation_failed` gate and reports `vscode_settings_recovery_pending`
-on the blocked plan row. Apply failures carry a bounded reason on the
+on the blocked plan row. A collected pre-exchange failure can support
+[explicit VS Code Settings recovery](../toolkit/CONFIGURATION.md#recovery-before-vs-code-settings-exchange).
+The archived observation changes the private preparation fingerprint.
+Apply failures carry a bounded reason on the
 `vscode-settings` / `replace_with_backup` operation record. Typed Shell failures
 also retain their qualified phase and reason. Desktop logs and diagnostic
 reports accept only reviewed codes. File contents, xattr bytes and exception text

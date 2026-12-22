@@ -2832,6 +2832,43 @@ may already be visible. The actual displaced edit remains in
 `.macseed-shell-pending-*/swap`. Apply reports failure and blocks automatic
 retry pending review. Preserve both sides and the backup.
 
+### Recovery before VS Code settings exchange
+
+Application Restore records a private fingerprint of the directory chain,
+settings and backup immediately before each replacement, including a backup
+already published by this attempt. After collecting the failed Bootstrap and
+its workers with complete reporting, Core can retain a separate
+`vscode-observed-<owner>` record under the private ExternalProcesses journal.
+This binds the operation, lock and HOME identities, replacement scope, original
+file observations, pending directory and its sole `observed` file. It records
+no successful publication. The copy can have incomplete metadata and is never
+used to reconstruct settings.
+
+For an explicitly authorized recovery, run this from the checkout for the
+affected account while other workflows are stopped.
+
+```bash
+python3 -B modules/vscode/settings.py recover
+```
+
+The helper takes the configuration, HOME and lifecycle locks. It requires the
+same quiescent owner, unchanged bytes, file identities and metadata, and exactly
+one qualifying pending directory. It archives that directory intact under
+`.macseed-vscode-recovered-<token>` beside the settings using exclusive renames.
+A second pending name keeps publication blocked through the move and recheck.
+If the final rename races with an edit, the helper keeps the archive and
+restores the pending fence before releasing the locks.
+The settings, backup, earlier predecessors and failure evidence stay in place.
+Exit 0 permits a fresh Preview. The archive invalidates the previous prepared ID.
+Rebuild still requires its usual confirmation and Verification.
+
+Exit 2 requires review. Preserve all evidence. This includes legacy observations
+without independent owner evidence, an active or unconfirmed operation, multiple
+workspaces, unexpected entries, a swap, a publication receipt or a predecessor
+with the same token, unsafe links, changed files and interrupted archival.
+Repeating recovery after success cannot
+consume the archive. Preview and Check never perform recovery.
+
 ## Git generated state
 
 `git.conf` uses native Git config syntax. Readers use `git config --file ...

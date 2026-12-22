@@ -46,6 +46,7 @@ authorized archival of its evidence before this run.
 
 **NOT RUN in this acceptance** — automatic resolution of an observed-only
 pre-exchange failure, interruption recovery, independent security qualification
-and packaged clean-Mac qualification. The [pre-Alpha recovery follow-up](../../TODO.md#cancellation-recovery-and-runtime-reliability)
-remains open. Hosted CI and the cross-domain Logging & Diagnostics Audit are
+and packaged clean-Mac qualification. The later [isolated recovery checks](README.md#vs-code-settings-recovery)
+cover explicit recovery after a collected writer failure.
+Hosted CI and the cross-domain Logging & Diagnostics Audit are
 separate gates.

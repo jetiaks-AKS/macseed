@@ -437,6 +437,22 @@ requirement, then stopped before Execute. The original control cancelled Execute
 at the first unlock. These local fixtures do not qualify real import, packaged
 performance or hosted CI for this change.
 
+## VS Code Settings recovery
+
+On `0ea3d14`, a metadata copy failure left only `observed` in the pending
+directory and blocked Preview. The local patch passed focused
+`RestorePrepareTests` in disposable HOME directories. In the same HOME,
+[explicit recovery](../toolkit/CONFIGURATION.md#recovery-before-vs-code-settings-exchange)
+preserved the original, backup and diagnostic evidence. The old plan was
+rejected. Fresh Preview, Rebuild and file-content Verification passed.
+Repeating Rebuild verified the selection without changing the saved files.
+
+The fixtures also terminated the writer immediately after saving `observed`
+during backup and target replacement. Missing owner evidence, changed files,
+unsafe links, conflicting publication evidence and concurrent edits blocked
+recovery. These checks cover collected writer failures. Loss of the supervisor,
+real power loss, Native and packaged qualification remain separate.
+
 ## Reports
 
 - [Mixed Native Rebuild acceptance, December 15, 2026](NATIVE-REBUILD-2026-12-15.md) records the verified formula and VS Code settings changes, Shell conformity, final Check and repeat Preview.

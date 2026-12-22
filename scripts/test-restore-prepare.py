@@ -1306,7 +1306,7 @@ def origins(fd):
         result[b'com.apple.provenance'] = b'editor'
     else:
         result[b'com.apple.provenance'] = b'publisher'
-        if FORCE_MISMATCH and b'com.macseed.fixture' in result:
+        if FORCE_MISMATCH and __name__ == '__main__' and b'com.macseed.fixture' in result:
             result[b'com.macseed.fixture'] = b'altered'
     return result
 fs.attributes = origins
@@ -1336,21 +1336,35 @@ fs.attributes = origins
         self.assertEqual((row['disposition'], row['reason']), ('blocked', 'vscode_settings_recovery_pending'))
         self.assertFalse(blocked['readiness']['ready'])
         self.assertEqual((pending / 'observed').read_bytes(), b'old')
-        # Independent destination. Leave the failed attempt and its fence intact.
-        self.home = self.root.resolve() / 'clean-home'
-        self.environment['HOME'] = str(self.home)
-        target = self.home / 'Library/Application Support/Code/User/settings.json'
-        backup = target.with_name('settings.json.bootstrap.bak')
-        target.parent.mkdir(parents=True)
-        for path in (target, backup):
-            path.write_bytes(b'old')
-            path.chmod(0o644)
-        subprocess.run(['/usr/bin/xattr', '-w', 'com.macseed.fixture', 'preserve', str(target)], check=True)
-        old, saved = target.stat(), backup.stat()
-        inject(False)
+        # Recover in the same HOME. Only the original collected owner can
+        # attest this workspace. The pre-failure prepared ID must expire.
+        journal = self.home / 'Library/Application Support/Macseed/ExternalProcesses'
+        owner = json.loads((journal / 'active.json').read_bytes())['owner']
+        proof = journal / ('vscode-observed-' + owner)
+        self.assertTrue(proof.is_file())
+        original_proof = proof.read_bytes()
+        observed = (pending / 'observed').stat()
+        self.recover_settings(allowed=True)
+        self.assertFalse(pending.exists())
+        archive, = target.parent.glob('.macseed-vscode-recovered-*')
+        pending = archive / pending.name
+        self.assertTrue(os.path.samestat(observed, (pending / 'observed').stat()))
+        self.assertTrue(os.path.samestat(old, target.stat()) and os.path.samestat(saved, backup.stat()))
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'old', b'old'))
+        self.assertEqual(proof.read_bytes(), original_proof)
+        previous = plan['prepared_plan_id']
         plan = self.plan_result()
+        self.assertTrue(plan['readiness']['ready'])
+        self.assertNotEqual(plan['prepared_plan_id'], previous)
+        stale, rejected = self.execute(previous)
+        self.assertEqual((stale.returncode, rejected[-1]['data']['code']), (2, 'stale_plan'))
+        self.assertFalse(rejected[-1]['data']['publication_occurred'])
         result, events = self.execute(plan['prepared_plan_id'])
         self.assertEqual(result.returncode, 0, events)
+        verification = events[-2]['data']['verification']
+        self.assertEqual(verification['verdict'], 'selected_requirements_verified')
+        self.assertTrue(any(r['domain'] == 'vscode-settings' and r['predicate'] == 'file_content' and
+                            r['conformity'] == 'verified' for r in verification['details']['verification_records']))
         self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'new', b'old'))
         self.assertTrue(os.path.samestat(saved, backup.stat()))
         displaced, = target.parent.glob('.macseed-shell-predecessor-*/swap')
@@ -1359,7 +1373,188 @@ fs.attributes = origins
         self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', 'com.macseed.fixture', str(target)]).strip(), b'preserve')
         self.assertEqual(list(target.parent.glob('.macseed-shell-pending-*')), [])
         self.assertEqual((pending / 'observed').read_bytes(), b'old')
-        self.assertEqual(next(r for r in self.plan_result()['plan'] if r['domain'] == 'vscode-settings')['disposition'], 'satisfied')
+        again = self.plan_result()
+        self.assertEqual(next(r for r in again['plan'] if r['domain'] == 'vscode-settings')['disposition'], 'satisfied')
+        self.assertFalse(again['has_executable_changes'])
+        def retained():
+            return [(p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                    for p in (target, backup, displaced, pending / 'observed', proof)]
+        before = retained()
+        result, events = self.execute(again['prepared_plan_id'])
+        self.assertEqual(result.returncode, 0, events)
+        self.assertEqual(events[-2]['data']['verification']['verdict'], 'selected_requirements_verified')
+        self.assertEqual(before, retained())
+
+    def interrupt_settings(self, *, backup_exists):
+        if not (self.project / 'bin/bs').exists():
+            self.allow_application_bootstrap()
+            blueprint = self.stage / 'blueprint.conf'
+            blueprint.write_text(blueprint.read_text().replace('vscode-settings="false"', 'vscode-settings="true"'))
+            bundle.write_file(self.stage / 'generated/vscode/settings.json', b'new')
+            self.pack()
+        self.home = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+        self.environment['HOME'] = str(self.home)
+        target = self.home / 'Library/Application Support/Code/User/settings.json'
+        target.parent.mkdir(parents=True)
+        backup = target.with_name('settings.json.bootstrap.bak')
+        target.write_bytes(b'PRIVATE_SETTINGS')
+        if backup_exists:
+            backup.write_bytes(b'PRIVATE_BACKUP')
+        plan = self.plan_result()
+        helper = self.project / 'modules/vscode/settings.py'
+        original = helper.read_text()
+        anchor = "if __name__ == '__main__':"
+        helper.write_text(original.replace(anchor, """
+_write = fs.write_file
+def interrupt(directory, name, *args, **kwargs):
+    result = _write(directory, name, *args, **kwargs)
+    if name == 'observed':
+        os._exit(79)
+    return result
+fs.write_file = interrupt
+""" + anchor))
+        result, events = self.execute(plan['prepared_plan_id'])
+        helper.write_text(original)
+        self.assertEqual(result.returncode, 2, events)
+        self.assertNotIn(b'PRIVATE_', result.stdout + result.stderr)
+        pending, = target.parent.glob('.macseed-shell-pending-*')
+        self.assertEqual(list(pending.iterdir()), [pending / 'observed'])
+        self.assertEqual((pending / 'observed').read_bytes(), backup.read_bytes())
+        self.assertEqual(backup.read_bytes(), b'PRIVATE_BACKUP' if backup_exists else b'PRIVATE_SETTINGS')
+        self.assertEqual(target.read_bytes(), b'PRIVATE_SETTINGS')
+        journal = self.home / 'Library/Application Support/Macseed/ExternalProcesses'
+        proof, = journal.glob('vscode-observed-*')
+        self.assertNotIn(b'PRIVATE_', proof.read_bytes())
+        return target, backup, pending, proof
+
+    def recover_settings(self, allowed=False):
+        result = subprocess.run([sys.executable, '-B', 'modules/vscode/settings.py', 'recover'],
+                                cwd=self.project, env=self.environment, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0 if allowed else 2, result.stdout)
+        self.assertEqual(result.stderr, b'')
+        self.assertNotIn(b'PRIVATE_', result.stdout)
+        if allowed:
+            self.assertEqual(result.stdout, b'vscode_settings_observation_archived\n')
+
+    def test_settings_interrupted_backup_recovery(self):
+        target, backup, pending, proof = self.interrupt_settings(backup_exists=True)
+        original = [(p.stat().st_ino, p.read_bytes()) for p in (target, backup, proof)]
+        observed = (pending / 'observed').stat()
+        self.recover_settings(allowed=True)
+        self.assertEqual(original, [(p.stat().st_ino, p.read_bytes()) for p in (target, backup, proof)])
+        archived, = target.parent.glob('.macseed-vscode-recovered-*/*/observed')
+        self.assertTrue(os.path.samestat(archived.stat(), observed))
+        self.assertEqual(archived.read_bytes(), b'PRIVATE_BACKUP')
+        self.assertTrue(self.plan_result()['readiness']['ready'])
+        self.recover_settings()  # A second request has no active observation.
+        self.assertEqual(archived.read_bytes(), b'PRIVATE_BACKUP')
+
+    def test_settings_recovery_rechecks_before_archive_release(self):
+        for final in (False, True):
+            with self.subTest(final=final):
+                self.race_settings_recovery(final)
+
+    def race_settings_recovery(self, final):
+        target, backup, pending, proof = self.interrupt_settings(backup_exists=False)
+        helper = self.project / 'modules/vscode/settings.py'
+        original = helper.read_text()
+        anchor = "if __name__ == '__main__':"
+        # A competing edit during either rename must leave a pending fence.
+        helper.write_text(original.replace(anchor, """
+_move = fs.rename
+def raced(a, source, b, destination, flag):
+    _move(a, source, b, destination, flag)
+    if destination.startswith(ARCHIVE) == FINAL_MOVE:
+        with os.fdopen(os.open(BACKUP, os.O_WRONLY | os.O_TRUNC, dir_fd=a), 'wb') as stream:
+            stream.write(b'PRIVATE_EDIT')
+fs.rename = raced
+""".replace('FINAL_MOVE', str(final)) + anchor))
+        self.recover_settings()
+        helper.write_text(original)
+        guard, = target.parent.glob('.macseed-shell-pending-*')
+        self.assertEqual(guard.name, pending.name + '.recovering')
+        retained = guard
+        if final:
+            retained, = target.parent.glob('.macseed-vscode-recovered-*')
+        self.assertEqual((retained / pending.name / 'observed').read_bytes(), b'PRIVATE_SETTINGS')
+        self.assertEqual((target.read_bytes(), backup.read_bytes()), (b'PRIVATE_SETTINGS', b'PRIVATE_EDIT'))
+        self.assertTrue(proof.is_file())
+        self.recover_settings()
+        self.assertFalse(self.plan_result()['readiness']['ready'])
+
+    def test_settings_observed_recovery_rejects_changed_or_ambiguous_evidence(self):
+        import fcntl
+        target, backup, pending, proof = self.interrupt_settings(backup_exists=False)
+        observed = pending / 'observed'
+        saved = proof.read_bytes()
+        def blocked():
+            self.recover_settings()
+            self.assertTrue(pending.is_dir())
+            self.assertEqual(list(target.parent.glob('.macseed-vscode-recovered-*')), [])
+        with (proof.parent / 'lifecycle.lock').open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            blocked()
+        active = proof.parent / 'active.json'
+        record = active.read_bytes()
+        active.write_text(json.dumps(dict(json.loads(record), quiescence_confirmed=False)))
+        blocked()
+        active.write_bytes(record)
+        hidden = proof.rename(proof.with_suffix('.hidden'))
+        blocked()
+        proof.symlink_to(hidden)
+        blocked()
+        proof.unlink()
+        proof.write_bytes(b'v1 target ' + b'0' * 64)
+        proof.chmod(0o600)
+        blocked()
+        proof.unlink()
+        hidden.rename(proof)
+        second = target.parent / ('.macseed-shell-pending-' + 'e' * 32)
+        second.mkdir(mode=0o700)
+        blocked()
+        second.rmdir()
+        predecessor = target.parent / ('.macseed-shell-predecessor-' + pending.name[-32:])
+        predecessor.mkdir(mode=0o700)
+        blocked()
+        predecessor.rmdir()
+        conflict = target.parent / ('.macseed-vscode-recovered-' + pending.name[-32:])
+        conflict.mkdir()
+        self.recover_settings()
+        self.assertTrue(pending.is_dir())
+        conflict.rmdir()
+        self.assertEqual(proof.read_bytes(), saved)
+        self.assertEqual((target.read_bytes(), backup.read_bytes(), observed.read_bytes()), (b'PRIVATE_SETTINGS',) * 3)
+        self.assertEqual(set(pending.iterdir()), {observed})
+        self.recover_settings(allowed=True)
+
+        # A rename or link changes ctime even after undo. Each alteration
+        # starts with a separately collected interrupted replacement.
+        for change in ('target', 'backup', 'swap', 'publication.json', 'observed', 'hardlink', 'metadata'):
+            with self.subTest(change=change):
+                target, backup, pending, proof = self.interrupt_settings(backup_exists=False)
+                observed = pending / 'observed'
+                if change == 'target':
+                    held = target.rename(target.with_suffix('.held'))
+                    target.write_bytes(held.read_bytes())
+                    self.assertFalse(os.path.samestat(target.stat(), held.stat()))
+                elif change == 'backup':
+                    backup.rename(backup.with_suffix('.held'))
+                    backup.symlink_to(target)
+                elif change in ('swap', 'publication.json'):
+                    (pending / change).write_bytes(b'PRIVATE_EDIT')
+                elif change == 'metadata':
+                    subprocess.run(['/usr/bin/xattr', '-w', 'com.macseed.fixture', 'changed', str(backup)], check=True)
+                elif change == 'hardlink':
+                    os.link(observed, self.home / 'link')
+                else:
+                    observed.write_bytes(b'PRIVATE_EDIT')
+                def snapshot():
+                    return {p: (p.lstat().st_ino, p.lstat().st_ctime_ns, p.read_bytes())
+                            for p in (target, backup, proof, *pending.iterdir())}
+                before = snapshot()
+                blocked()
+                self.assertEqual(snapshot(), before)
+        self.assertFalse(self.plan_result()['readiness']['ready'])
 
     def test_settings_publication_retains_last_gap_edit_and_blocks_retry(self):
         path = self.home / 'Library/Application Support/Code/User/settings.json'

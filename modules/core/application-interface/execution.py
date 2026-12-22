@@ -718,6 +718,16 @@ class OwnedBootstrap:
                         and all(row['outcome'] in ('success', 'noop', 'skipped') for row in self.details['operation_records'])
                         and all(row['state'] in ('changed', 'already_satisfied', 'satisfied', 'completed', 'skipped')
                                 for row in self.details['module_outcomes']))
+                if confirmed and self.independent_work_completed and report_complete and self.process.returncode == 2:
+                    settings_rows = [r for r in self.details['operation_records'] if r['domain'] == 'vscode-settings']
+                    if len(settings_rows) == 1 and settings_rows[0]['outcome'] == 'failure':
+                        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'vscode'))
+                        import settings
+                        try:
+                            settings.collect_interruption(self.external_lifecycle, self.item_state.name,
+                                                          self.item_state_identity, settings_rows[0])
+                        except (OSError, ValueError):
+                            pass  # No proof leaves the original failure and pending fence intact.
                 if verified and self.external_lifecycle.owns_active():
                     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shell'))
                     import sources

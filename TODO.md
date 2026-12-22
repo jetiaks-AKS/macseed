@@ -228,10 +228,6 @@ blocked retry do not establish recovery or installer quiescence.
 D1–D4/R5 implementation and automated integration are accepted. The real lifecycle,
 broader Git and macOS 27 gates below remain separate from that completed repair queue.
 
-- [ ] Before Alpha, qualify [VS Code Settings recovery](docs/toolkit/CONFIGURATION.md#vs-code-settings-lifecycle)
-  when a failure before file exchange leaves only `observed` and no publication receipt.
-  Recovery currently cannot resolve this state. Verify that recovery preserves evidence,
-  refuses changed or ambiguous state and allows a fresh Preview after safe resolution.
 - [ ] Complete manual Native acceptance of [Logging & Diagnostics](docs/qualification/README.md#hosted-ci-216)
   after authorization. Check immediate
   Quit and relaunch, history under load, Important and All, report-only incident
