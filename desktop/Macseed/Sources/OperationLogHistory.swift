@@ -165,18 +165,30 @@ enum LogHistoryAnchor: Hashable {
     @Published private(set) var expanded = Set<LogDay>()
     @Published private(set) var filter = LogHistoryFilter()
     @Published private(set) var scrollRequest = UUID()
+    private(set) var stackID = UUID()
     private(set) var scrollTarget: LogHistoryAnchor?
     private(set) var anchor: LogHistoryAnchor?
     private(set) var frames: [LogHistoryAnchor: CGRect] = [:]
     private(set) var observedScrollRequest: UUID?
 
-    func observe(_ measurements: [LogHistoryAnchor: CGRect], for request: UUID) {
+    func observe(_ measurements: [LogHistoryAnchor: CGRect], for request: UUID, height: CGFloat = .infinity) {
         guard request == scrollRequest else { return }
         let values = visibleFrames(measurements)
         guard !values.isEmpty else { return }
         frames = values
+        // Lazy height estimates can leave a fraction of the preceding row
+        // above a top-aligned target. Keep the anchor on the visible row.
+        if let first = values.filter({ $0.value.maxY > 1 && $0.value.minY < height })
+            .min(by: { $0.value.minY < $1.value.minY }) {
+            anchor = first.key
+        }
+        // A new layout can still describe the old viewport. Mounted neighbours
+        // (or a prefetched target outside the clip) do not complete a reveal.
+        if let target = scrollTarget {
+            guard let frame = values[target], !frame.isEmpty, frame.minY >= -1,
+                  frame.maxY <= height + 1 else { return }
+        }
         observedScrollRequest = request
-        if let position = LogRowFrames<LogHistoryAnchor>.first(in: values) { anchor = position }
     }
 
     private func visibleFrames(_ values: [LogHistoryAnchor: CGRect]) -> [LogHistoryAnchor: CGRect] {
@@ -327,7 +339,14 @@ enum LogHistoryAnchor: Hashable {
     func setAll(_ open: Bool) {
         initialDay = false
         let current = Set(days.map(\.id))
-        if open { expanded.formUnion(current) } else { expanded.subtract(current) }
+        if open {
+            expanded.formUnion(current)
+        } else if !expanded.isDisjoint(with: current) {
+            // Removing every row can leave the lazy stack's leading header
+            // outside its mounted range, even when all headers now fit.
+            stackID = UUID()
+            expanded.subtract(current)
+        }
         restore(anchor)
     }
 
@@ -545,6 +564,7 @@ struct OperationLogHistoryList: View {
     @FocusState private var dayFocus: LogDay?
     @FocusState private var resetFocus: Bool
     @State private var confirm = false
+    @State private var scrolledRequest: UUID?
 
     init(model: OperationLogViewerModel, activeID: UUID?) {
         self.model = model
@@ -717,36 +737,66 @@ struct OperationLogHistoryList: View {
         }
     }
 
+    // Give the lazy stack one stable scroll ID per visible element, even when
+    // expanding one day inserts many rows between two existing headers.
+    private enum Item: Identifiable {
+        case day(LogDayGroup), operation(OperationLogHistory)
+
+        var id: LogHistoryAnchor {
+            switch self {
+            case .day(let group): return .day(group.id)
+            case .operation(let entry): return .row(entry.id)
+            }
+        }
+    }
+
+    private var items: [Item] {
+        var result: [Item] = []
+        for group in browser.days {
+            result.append(.day(group))
+            if browser.expanded.contains(group.id) {
+                result.append(contentsOf: group.rows.lazy.map(Item.operation))
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder private func content(_ item: Item) -> some View {
+        switch item {
+        case .day(let group): header(group)
+        case .operation(let entry): row(entry)
+        }
+    }
+
     private func list(height: CGFloat) -> some View {
         let request = browser.scrollRequest
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(browser.days) { group in
-                        Section {
-                            if browser.expanded.contains(group.id) {
-                                ForEach(group.rows, id: \.id) { entry in
-                                    row(entry).logRow(LogHistoryAnchor.row(entry.id), in: "history-scroll", revision: request)
-                                }
-                            }
-                        } header: { header(group).logRow(LogHistoryAnchor.day(group.id), in: "history-scroll", revision: request) }
+                    ForEach(items) { item in
+                        content(item).logRow(item.id, in: "history-scroll", revision: request)
                     }
-                }.padding(.horizontal, 9).padding(.bottom, 12)
+                }.id(browser.stackID).padding(.horizontal, 9).padding(.bottom, 12)
             }
             .coordinateSpace(name: "history-scroll")
             .onPreferenceChange(LogLayoutFrames<LogHistoryAnchor>.self) { layouts in
-                if let frames = layouts[browser.scrollRequest] {
-                    browser.observe(frames, for: browser.scrollRequest)
-                }
-            }
-            .onChange(of: browser.scrollRequest, initial: true) { previous, current in
-                guard current == browser.scrollRequest else { return }
-                let target = previous == current ? browser.anchor : browser.scrollTarget
-                guard let target else { return }
-                if case .day = target, previous != current, browser.frames[target] != nil {
-                    proxy.scrollTo(target)
-                } else {
-                    proxy.scrollTo(target, anchor: .top)
+                guard request == browser.scrollRequest, height > 0, let frames = layouts[request], !frames.isEmpty else { return }
+                let target = scrolledRequest == nil ? browser.anchor : browser.scrollTarget
+                let mounted = scrolledRequest != nil && target.flatMap { browser.frames[$0] } != nil
+                browser.observe(frames, for: request, height: height)
+                // Scroll only once the expanded layout has reported geometry.
+                // Reconcile lazy estimates on layout changes until the target
+                // is visible, then leave subsequent user scrolling alone.
+                let initial = scrolledRequest != request
+                if initial { scrolledRequest = request }
+                guard let target, initial || browser.observedScrollRequest != request else { return }
+                DispatchQueue.main.async {
+                    guard request == browser.scrollRequest, initial || browser.observedScrollRequest != request else { return }
+                    if case .day = target, mounted {
+                        proxy.scrollTo(target)
+                    } else {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
                 }
             }
             .focusable().focused($listFocus).focusEffectDisabled()
