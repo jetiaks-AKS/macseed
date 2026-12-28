@@ -368,19 +368,27 @@ enum LogHistoryAnchor: Hashable {
     }
 }
 
-struct LogHistoryRow: View {
-    let entry: OperationLogHistory
+private struct LogHistoryRow: View, Hashable {
+    let operation: CoreOperation?
     let time: String
-    let active: Bool
-    let selected: Bool
-    let focused: Bool
+    let start: Date
+    let end: Date?
+    let status: String
+    let incomplete: Bool
+    let legacy: Bool
     let matches: String?
 
-    private var status: String {
-        if active { return "Running" }
-        if entry.needsInspection { return "Checking log…" }
-        return OperationLogPresentation.outcome(entry.finish)
+    init(_ entry: OperationLogHistory, time: String, active: Bool, matches: String?) {
+        operation = entry.header.operation
+        self.time = time
+        start = entry.header.time
+        end = entry.finish?.time
+        status = active ? "Running" : entry.needsInspection ? "Checking log…" : OperationLogPresentation.outcome(entry.finish)
+        incomplete = !active && !entry.needsInspection && entry.incomplete
+        legacy = !active && !entry.needsInspection && entry.header.schema == 1
+        self.matches = matches
     }
+
     private var symbol: (String, Color) {
         switch status {
         case "Completed": return ("checkmark.circle", .green)
@@ -392,23 +400,22 @@ struct LogHistoryRow: View {
         }
     }
     private var integrity: (symbol: String, text: String)? {
-        guard !active, !entry.needsInspection else { return nil }
-        if entry.incomplete { return ("info.circle", "Incomplete log") }
-        return entry.header.schema == 1 ? ("questionmark.circle", "Legacy log · Integrity unknown") : nil
+        if incomplete { return ("info.circle", "Incomplete log") }
+        return legacy ? ("questionmark.circle", "Legacy log · Integrity unknown") : nil
     }
     private var timing: String {
-        [time, LogLabels.duration(entry.header.time, entry.finish?.time)].compactMap { $0 }.joined(separator: " · ")
+        [time, LogLabels.duration(start, end)].compactMap { $0 }.joined(separator: " · ")
     }
     private var compactTime: String {
-        guard let end = entry.finish?.time else { return time }
-        let seconds = end.timeIntervalSince(entry.header.time)
-        guard seconds >= 1, LogLabels.duration(entry.header.time, end) != nil else { return timing }
+        guard let end else { return time }
+        let seconds = end.timeIntervalSince(start)
+        guard seconds >= 1, LogLabels.duration(start, end) != nil else { return timing }
         let short = Duration.seconds(seconds).formatted(
             .units(allowed: [.hours, .minutes, .seconds], width: .narrow).locale(LogLabels.locale))
         return "\(time) · \(short)"
     }
     private var parts: [String] {
-        OperationLogPresentation.operation(entry.header.operation)
+        OperationLogPresentation.operation(operation)
             .replacingOccurrences(of: " / ", with: " · ").components(separatedBy: " · ")
     }
     private var mode: String {
@@ -442,8 +449,6 @@ struct LogHistoryRow: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 9).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { if focused { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2) } }
         .contentShape(Rectangle()).help(description)
         .accessibilityElement(children: .ignore).accessibilityLabel(description)
     }
@@ -558,8 +563,6 @@ struct OperationLogHistoryList: View {
     @ObservedObject var model: OperationLogViewerModel
     @ObservedObject private var browser: LogHistoryBrowser
     let activeID: UUID?
-    @FocusState private var listFocus: Bool
-    @FocusState private var dayFocus: LogDay?
     @FocusState private var resetFocus: Bool
     @State private var confirm = false
 
@@ -599,22 +602,6 @@ struct OperationLogHistoryList: View {
             }
         }
         return times
-    }
-
-    private func pick(_ id: UUID) {
-        dayFocus = nil
-        listFocus = true
-        model.pick(id)
-    }
-
-    private func step(_ delta: Int) -> KeyPress.Result {
-        let visible = browser.visible
-        guard !visible.isEmpty else { return .ignored }
-        let index = visible.firstIndex { $0 == model.selectedID } ?? (delta > 0 ? -1 : visible.count)
-        let next = visible[min(visible.count - 1, max(0, index + delta))]
-        model.pick(next)
-        browser.moveSelection(to: next)
-        return .handled
     }
 
     private var background: some View {
@@ -671,222 +658,374 @@ struct OperationLogHistoryList: View {
             .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 5)
     }
 
-    private func header(_ group: LogDayGroup) -> some View {
-        let open = browser.expanded.contains(group.id)
-        let inside = !open && group.rows.contains { $0.id == model.selectedID }
-        let label = group.label(containsSelection: inside)
-        return Button {
-            dayFocus = group.id
-            browser.toggle(group.id)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption).frame(width: 11)
-                ViewThatFits(in: .horizontal) {
-                    Text(group.title).fixedSize()
-                    Text(group.shortTitle).fixedSize(horizontal: false, vertical: true)
-                }.fontWeight(.semibold)
-                Spacer(minLength: 0)
-                if !browser.filter.failedOnly { Text("\(group.rows.count)").monospacedDigit() }
-                if group.failures > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "xmark.circle")
-                        Text("\(group.failures)").monospacedDigit()
-                    }.foregroundStyle(.red).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.red.opacity(0.09), in: Capsule())
-                }
-                if group.pending > 0 {
-                    Image(systemName: "ellipsis").help("\(group.pending) results pending")
-                }
-            }
-            .font(.callout.weight(.medium)).foregroundStyle(inside ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, 8).frame(minHeight: 34)
-            .overlay(alignment: .top) { Color(nsColor: .separatorColor).frame(height: 1).padding(.horizontal, 7) }
-            .overlay(alignment: .leading) { if inside { Capsule().fill(Color.accentColor).frame(width: 2, height: 18) } }
-            .overlay { if dayFocus == group.id { RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor, lineWidth: 2) } }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).focusable().focused($dayFocus, equals: group.id).focusEffectDisabled()
-        .onKeyPress(.leftArrow) { browser.toggle(group.id, open: false); return .handled }
-        .onKeyPress(.rightArrow) { browser.toggle(group.id, open: true); return .handled }
-        .onKeyPress(.return) { browser.toggle(group.id); return .handled }
-        .onKeyPress(.space) { browser.toggle(group.id); return .handled }
-        .accessibilityLabel(label).accessibilityValue(open ? "Expanded" : "Collapsed")
-        .accessibilityAddTraits(.isHeader).help(label)
-        .background(background)
-    }
-
-    private func row(_ entry: OperationLogHistory) -> some View {
-        let selected = entry.id == model.selectedID
-        return Button { pick(entry.id) } label: {
-            LogHistoryRow(entry: entry, time: browser.timeLabels[entry.id] ?? "", active: entry.id == activeID,
-                selected: selected, focused: listFocus && dayFocus == nil && selected,
-                matches: model.matches(entry))
-        }
-        .buttonStyle(.plain).focusable(false)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier(entry.id.uuidString)
-    }
-
-    private enum Item: Identifiable {
-        case day(LogDayGroup), operation(OperationLogHistory)
-
-        var id: LogHistoryAnchor {
-            switch self {
-            case .day(let group): return .day(group.id)
-            case .operation(let entry): return .row(entry.id)
-            }
-        }
-    }
-
-    private var items: [Item] {
-        var result: [Item] = []
-        for group in browser.days {
-            result.append(.day(group))
-            if browser.expanded.contains(group.id) {
-                result.append(contentsOf: group.rows.lazy.map(Item.operation))
-            }
-        }
-        return result
-    }
-
-    @ViewBuilder private func content(_ item: Item) -> some View {
-        switch item {
-        case .day(let group): header(group)
-        case .operation(let entry): row(entry)
-        }
-    }
-
     private var list: some View {
-        let request = browser.scrollRequest
-        let rows = items
-        return ScrollView {
-            // Lay out only bounded metadata. An eager row's appearance says
-            // nothing about whether its journal should be read.
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { item in
-                    content(item).logRow(item.id, in: "history-document", revision: request)
+        var items: [HistoryItem] = []
+        for group in browser.days {
+            let open = browser.expanded.contains(group.id)
+            let inside = !open && group.rows.contains { $0.id == model.selectedID }
+            items.append(.day(group.id, HistoryHeader(title: group.title, shortTitle: group.shortTitle,
+                count: group.rows.count, failures: group.failures, pending: group.pending,
+                failedOnly: browser.filter.failedOnly, open: open, inside: inside,
+                label: group.label(containsSelection: inside))))
+            if open {
+                for entry in group.rows {
+                    items.append(.operation(entry.id, LogHistoryRow(entry, time: browser.timeLabels[entry.id] ?? "",
+                        active: entry.id == activeID, matches: model.matches(entry))))
                 }
             }
-            .coordinateSpace(name: "history-document")
-            .backgroundPreferenceValue(LogLayoutFrames<LogHistoryAnchor>.self) { layouts in
-                HistoryViewport(model: model, activeID: activeID, request: request,
-                    count: rows.count, frames: layouts[request] ?? [:])
-                    .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        return HistoryTable(model: model, items: items, request: browser.scrollRequest,
+                            reset: { resetFocus = true })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct HistoryHeader: Hashable {
+    let title, shortTitle: String
+    let count, failures, pending: Int
+    let failedOnly, open, inside: Bool
+    let label: String
+
+    @MainActor func content(focused: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption).frame(width: 11)
+            ViewThatFits(in: .horizontal) {
+                Text(title).fixedSize()
+                Text(shortTitle).fixedSize(horizontal: false, vertical: true)
+            }.fontWeight(.semibold)
+            Spacer(minLength: 0)
+            if !failedOnly { Text("\(count)").monospacedDigit() }
+            if failures > 0 {
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark.circle")
+                    Text("\(failures)").monospacedDigit()
+                }.foregroundStyle(.red).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.red.opacity(0.09), in: Capsule())
             }
-            .padding(.horizontal, 9).padding(.bottom, 12)
+            if pending > 0 {
+                Image(systemName: "ellipsis").help("\(pending) results pending")
+            }
         }
-        .focusable().focused($listFocus).focusEffectDisabled()
-        .onKeyPress(.upArrow) { step(-1) }
-        .onKeyPress(.downArrow) { step(1) }
-        .onKeyPress(.return) {
-            guard let id = model.selectedID, browser.visible.contains(id) else { return .ignored }
-            pick(id)
-            return .handled
-        }
-        .onChange(of: browser.visible) { _, ids in
-            guard listFocus, let id = model.selectedID, !ids.contains(id) else { return }
-            dayFocus = browser.day(of: id) ?? browser.days.first?.id
-            if dayFocus == nil && browser.filter != LogHistoryFilter() { resetFocus = true }
+        .font(.callout.weight(.medium)).foregroundStyle(inside ? Color.accentColor : Color.secondary)
+        .padding(.horizontal, 8).frame(minHeight: 34)
+        .overlay(alignment: .top) { Color(nsColor: .separatorColor).frame(height: 1).padding(.horizontal, 7) }
+        .overlay(alignment: .leading) { if inside { Capsule().fill(Color.accentColor).frame(width: 2, height: 18) } }
+        .overlay { if focused { RoundedRectangle(cornerRadius: 5).stroke(Color.accentColor, lineWidth: 2) } }
+        .contentShape(Rectangle())
+    }
+}
+
+private enum HistoryItem: Hashable {
+    case day(LogDay, HistoryHeader), operation(UUID, LogHistoryRow)
+
+    var id: LogHistoryAnchor {
+        switch self {
+        case .day(let day, _): return .day(day)
+        case .operation(let id, _): return .row(id)
         }
     }
 }
 
-// One document-relative frame map per layout. Only the native clip origin
-// changes during a user scroll, so no row needs to remeasure or issue a scroll.
-private struct HistoryViewport: NSViewRepresentable {
-    let model: OperationLogViewerModel
-    let activeID: UUID?
-    let request: UUID
-    let count: Int
-    let frames: [LogHistoryAnchor: CGRect]
+private struct HistoryButton: View {
+    let item: HistoryItem
+    let selected: Bool
+    let focused: Bool
+    let press: () -> Void
 
-    final class Document: NSView {
-        override var isFlipped: Bool { true }
-        var layoutInfo: HistoryViewport?
-        private var applied: UUID?
-        private var scheduled = false
+    @ViewBuilder var body: some View {
+        switch item {
+        case .day(_, let header):
+            Button(action: press) { header.content(focused: focused) }
+                .buttonStyle(.plain).focusable(false)
+                .accessibilityLabel(header.label).accessibilityValue(header.open ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(.isHeader).help(header.label)
+        case .operation(let id, let row):
+            Button(action: press) {
+                row.background(selected ? Color.accentColor.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { if focused { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 2) } }
+            }
+            .buttonStyle(.plain).focusable(false)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(id.uuidString)
+        }
+    }
+}
+
+// The table owns the document and its row rects. SwiftUI draws the same buttons
+// in reusable cells, without publishing geometry back through preferences.
+private struct HistoryTable: NSViewRepresentable {
+    let model: OperationLogViewerModel
+    let items: [HistoryItem]
+    let request: UUID
+    let reset: () -> Void
+    @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.font) var font
+
+    func makeNSView(context: Context) -> Scroll {
+        let scroll = Scroll()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let table = scroll.table
+        table.style = .plain
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.focusRingType = .none
+        table.selectionHighlightStyle = .none
+        table.intercellSpacing = .zero
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.addTableColumn(NSTableColumn(identifier: .init("history")))
+        table.delegate = table
+        table.dataSource = table
+        scroll.documentView = table
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(scroll, selector: #selector(Scroll.scrolled),
+            name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: Scroll, context: Context) {
+        scroll.input = self
+        scroll.needsLayout = true
+    }
+
+    static func dismantleNSView(_ scroll: Scroll, coordinator: ()) { scroll.detach() }
+
+    final class Table: NSTableView, NSTableViewDataSource, NSTableViewDelegate {
+        var input: HistoryTable?
+        var heights: [CGFloat] = []
+        var dayFocus: LogDay?
+        private var hasFocus = false
+        var updating = false
+        private var items: [HistoryItem] { input?.items ?? [] }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+            heights[row] + (row == heights.count - 1 ? 12 : 0)
+        }
+
+        func content(_ item: HistoryItem) -> AnyView {
+            let selected = item.id == input?.model.selectedID.map(LogHistoryAnchor.row)
+            let focused = hasFocus && (dayFocus.map(LogHistoryAnchor.day) == item.id ||
+                (dayFocus == nil && selected))
+            return AnyView(HistoryButton(item: item, selected: selected, focused: focused) { [weak self] in
+                self?.press(item.id)
+            }.padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(\.dynamicTypeSize, input?.typeSize ?? .large).environment(\.font, input?.font))
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+            let identifier = NSUserInterfaceItemIdentifier("historyButton")
+            let button = content(items[row])
+            if let cell = makeView(withIdentifier: identifier, owner: self) as? NSHostingView<AnyView> {
+                cell.rootView = button
+                return cell
+            }
+            let cell = NSHostingView(rootView: button)
+            cell.sizingOptions = []
+            cell.identifier = identifier
+            return cell
+        }
+
+        func updateButtons() {
+            enumerateAvailableRowViews { _, row in
+                guard self.items.indices.contains(row),
+                      let cell = self.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSHostingView<AnyView> else { return }
+                cell.rootView = self.content(self.items[row])
+            }
+        }
+
+        private func press(_ anchor: LogHistoryAnchor) {
+            guard let model = input?.model, items.contains(where: { $0.id == anchor }) else { return }
+            window?.makeFirstResponder(self)
+            switch anchor {
+            case .day(let day):
+                dayFocus = day
+                model.historyBrowser.toggle(day)
+            case .row(let id):
+                dayFocus = nil
+                model.pick(id)
+            }
+            updateButtons()
+        }
+
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+            if case .operation = items[row] { return true }
+            return false
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !updating, items.indices.contains(selectedRow) else { return }
+            press(items[selectedRow].id)
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            hasFocus = true
+            updateButtons()
+            return true
+        }
+        override func resignFirstResponder() -> Bool {
+            guard super.resignFirstResponder() else { return false }
+            hasFocus = false
+            dayFocus = nil
+            updateButtons()
+            return true
+        }
+
+        // A collapsed group stays keyboard reachable even when there are
+        // no operation rows to select. Moving focus leaves the journal open.
+        private func moveDayFocus(_ delta: Int) -> Bool {
+            guard let days = input?.model.historyBrowser.days else { return false }
+            let current = days.firstIndex { $0.id == dayFocus } ?? (delta > 0 ? -1 : days.count)
+            let next = current + delta
+            guard days.indices.contains(next),
+                  let row = items.firstIndex(where: { $0.id == .day(days[next].id) }) else { return false }
+            dayFocus = days[next].id
+            scrollRowToVisible(row)
+            updateButtons()
+            return true
+        }
+
+        override func keyDown(with event: NSEvent) {
+            guard let model = input?.model else { return super.keyDown(with: event) }
+            let browser = model.historyBrowser
+            switch event.keyCode {
+            case 48:
+                if !moveDayFocus(event.modifierFlags.contains(.shift) ? -1 : 1) { super.keyDown(with: event) }
+            case 123, 124:
+                if let day = dayFocus ?? browser.day(of: model.selectedID) ?? browser.days.first?.id {
+                    dayFocus = day
+                    browser.toggle(day, open: event.keyCode == 124)
+                }
+            case 36, 49:
+                if let dayFocus { press(.day(dayFocus)) }
+                else if let id = model.selectedID { press(.row(id)) }
+            case 125, 126:
+                let ids = browser.visible
+                let delta = event.keyCode == 125 ? 1 : -1
+                guard !ids.isEmpty else {
+                    _ = moveDayFocus(delta)
+                    return
+                }
+                let index = ids.firstIndex { $0 == model.selectedID } ?? (delta > 0 ? -1 : ids.count)
+                let next = ids[min(ids.count - 1, max(0, index + delta))]
+                press(.row(next))
+                browser.moveSelection(to: next)
+            default: super.keyDown(with: event)
+            }
+        }
+    }
+
+    final class Scroll: NSScrollView {
+        let table = Table()
+        var input: HistoryTable?
+        private let sizing = NSHostingController(rootView: AnyView(EmptyView()))
+        private var cache: [CGFloat: [HistoryItem: CGFloat]] = [:]
+        private var cachedWidth: CGFloat = 0
+        private var frames: [LogHistoryAnchor: CGRect] = [:]
         private var epoch: UUID?
         private var inspecting = Set<UUID>()
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
-            if window != nil, let clip = enclosingScrollView?.contentView {
-                NotificationCenter.default.addObserver(self, selector: #selector(clipChanged(_:)),
-                    name: NSView.boundsDidChangeNotification, object: clip)
-                schedule()
+        private func loadRows(_ items: [HistoryItem], width: CGFloat) {
+            table.tableColumns[0].width = width
+            table.setFrameSize(NSSize(width: width, height: table.frame.height))
+            // Measure the exact button at the column width. Selection and
+            // focus are overlays, so neither invalidates a cached height.
+            table.heights = items.map { item in
+                if let height = cache[width]?[item] { return height }
+                sizing.rootView = AnyView(table.content(item).fixedSize(horizontal: false, vertical: true))
+                let height = ceil(sizing.sizeThatFits(in: CGSize(width: width, height: 0)).height)
+                cache[width, default: [:]][item] = height
+                return height
             }
+            table.reloadData()
+            table.layoutSubtreeIfNeeded()
+            tile()
         }
 
-        override func layout() { super.layout(); schedule() }
-
-        @objc private func clipChanged(_ notification: Notification) { schedule() }
-
-        func schedule() {
-            guard !scheduled else { return }
-            scheduled = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.scheduled = false
-                self.measure()
-            }
-        }
-
-        private func measure() {
-            guard window != nil, let scroll = enclosingScrollView else { return }
-            scroll.layoutSubtreeIfNeeded()
-            guard let info = layoutInfo else { return }
-            let browser = info.model.historyBrowser
-            let clip = scroll.contentView
-            guard info.request == browser.scrollRequest, info.frames.count == info.count,
-                  !clip.bounds.isEmpty else { return }
-            let viewport = convert(clip.bounds, from: clip)
-            if applied != info.request {
-                let reopening = applied == nil
-                let target = reopening ? browser.anchor : browser.scrollTarget
-                // SwiftUI preferences can arrive before AppKit has resized
-                // the document. Consume the request only for a complete layout.
-                if let bottom = info.frames.values.map(\.maxY).max() {
-                    guard abs(bottom - bounds.height) <= 1 else { return }
+        override func layout() {
+            super.layout()
+            guard !table.updating, let input, !contentView.bounds.isEmpty else { return }
+            let browser = input.model.historyBrowser
+            guard input.request == browser.scrollRequest else { return }
+            let old = table.input
+            let width = contentView.bounds.width
+            let metricsChanged = cachedWidth != bounds.width || old?.typeSize != input.typeSize || old?.font != input.font
+            let reload = metricsChanged || table.tableColumns[0].width != width || old?.items != input.items
+            let requested = old?.request != input.request
+            let target = old == nil || !requested ? browser.anchor : browser.scrollTarget
+            table.updating = true
+            table.input = input
+            if reload {
+                if metricsChanged || epoch != input.model.historyEpoch {
+                    cachedWidth = bounds.width
+                    cache.removeAll()
                 }
-                if let target {
-                    guard let row = info.frames[target], !row.isEmpty else { return }
-                    var y = floor(row.minY)
-                    if !reopening && browser.centerSelection {
-                        y = viewport.contains(row) ? viewport.minY : row.midY - viewport.height / 2
-                    } else if !reopening, case .day = target, browser.frames[target] != nil {
-                        y = min(row.minY, max(viewport.minY, row.maxY - viewport.height))
-                    }
-                    var destination = clip.bounds
-                    destination.origin.y += (y - viewport.minY) * (clip.isFlipped ? 1 : -1)
-                    let origin = clip.constrainBoundsRect(destination).origin
-                    applied = info.request
-                    if origin != clip.bounds.origin {
-                        clip.scroll(to: origin)
-                        scroll.reflectScrolledClipView(clip)
-                        // Publish only the resulting clip geometry. Later
-                        // bounds changes never reapply this request.
-                        schedule()
-                        return
-                    }
-                } else { applied = info.request }
+                loadRows(input.items, width: width)
+                // A legacy scroller occupies space only when the document
+                // overflows. Resolve that width before positioning any row.
+                if contentView.bounds.width != width {
+                    loadRows(input.items, width: contentView.bounds.width)
+                }
+                frames.removeAll(keepingCapacity: true)
+                for (index, item) in input.items.enumerated() {
+                    var rect = table.rect(ofRow: index).insetBy(dx: 9, dy: 0)
+                    rect.size.height = table.heights[index]
+                    frames[item.id] = rect
+                }
             }
-            let frames = info.frames.mapValues { $0.offsetBy(dx: -viewport.minX, dy: -viewport.minY) }
-            browser.observe(frames, for: info.request, height: viewport.height)
-            updateInspections(info, viewport: viewport)
+            let selectedID = input.model.selectedID.map(LogHistoryAnchor.row)
+            let selection = input.items.firstIndex { $0.id == selectedID }
+            if table.selectedRow != (selection ?? -1) {
+                table.selectRowIndexes(selection.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
+                table.updateButtons()
+            }
+            if let day = table.dayFocus, frames[.day(day)] == nil { table.dayFocus = nil }
+            if window?.firstResponder === table, selection == nil, table.dayFocus == nil {
+                table.dayFocus = browser.day(of: input.model.selectedID) ?? browser.days.first?.id
+                table.updateButtons()
+                if table.dayFocus == nil && browser.filter != LogHistoryFilter() { input.reset() }
+            }
+            if (requested || reload), let target, let row = frames[target] {
+                let viewport = contentView.bounds
+                var y = row.minY
+                if requested && old != nil && browser.centerSelection {
+                    y = viewport.contains(row) ? viewport.minY : row.midY - viewport.height / 2
+                } else if requested && old != nil, case .day = target, browser.frames[target] != nil {
+                    y = min(row.minY, max(viewport.minY, row.maxY - viewport.height))
+                } else if !requested, let previous = browser.frames[target] {
+                    y -= previous.minY
+                }
+                var destination = viewport
+                destination.origin.y = y
+                contentView.scroll(to: contentView.constrainBoundsRect(destination).origin)
+                reflectScrolledClipView(contentView)
+            }
+            table.updating = false
+            scrolled()
         }
 
-        private func updateInspections(_ info: HistoryViewport, viewport: CGRect) {
-            let model = info.model
+        @objc func scrolled() {
+            guard !table.updating, let input = table.input else { return }
+            let model = input.model
+            let browser = model.historyBrowser
+            guard input.request == browser.scrollRequest else { return }
+            let viewport = contentView.bounds
+            guard table.tableColumns[0].width == viewport.width else {
+                needsLayout = true
+                return
+            }
+            browser.observe(frames.mapValues { $0.offsetBy(dx: -viewport.minX, dy: -viewport.minY) },
+                            for: input.request, height: viewport.height)
             if epoch != model.historyEpoch {
                 inspecting.removeAll()
                 epoch = model.historyEpoch
             }
-            let pending = model.historyBrowser.pending.filter {
-                $0.id != info.activeID && info.frames[.row($0.id)]?.intersects(viewport) == true
-            }
+            let pending = browser.pending.filter { frames[.row($0.id)]?.intersects(viewport) == true }
             let visible = Set(pending.map(\.id))
-            if !model.historyBrowser.filter.failedOnly {
+            if !browser.filter.failedOnly {
                 for id in inspecting.subtracting(visible) { model.cancelInspection(id) }
             }
             for entry in pending where !inspecting.contains(entry.id) { model.scheduleInspection(entry) }
@@ -894,19 +1033,11 @@ private struct HistoryViewport: NSViewRepresentable {
         }
 
         func detach() {
-            if let model = layoutInfo?.model, !model.historyBrowser.filter.failedOnly {
+            if let model = input?.model, !model.historyBrowser.filter.failedOnly {
                 for id in inspecting { model.cancelInspection(id) }
             }
-            layoutInfo = nil
+            input = nil
+            table.input = nil
         }
     }
-
-    func makeNSView(context: Context) -> Document { Document() }
-
-    func updateNSView(_ view: Document, context: Context) {
-        view.layoutInfo = self
-        view.schedule()
-    }
-
-    static func dismantleNSView(_ view: Document, coordinator: ()) { view.detach() }
 }

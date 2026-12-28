@@ -1062,7 +1062,7 @@ enum LogUXFixture {
                      "A delayed expanded layout replaced the collapsed day anchor")
         browser.observe([day: header, .row(rebuild.id): row], for: collapsed)
         precondition(browser.anchor == day && browser.frames == [day: header],
-                     "A row in a collapsed day must be ignored even in current preferences")
+                     "A row in a collapsed day must be ignored even in current measurements")
 
         browser.setFilter(.init(kind: .capture), selected: rebuild.id)
         let filtered = browser.scrollRequest
@@ -1082,7 +1082,7 @@ enum LogUXFixture {
         browser.setFilter(.init(kind: .rebuild, failedOnly: true), selected: rebuild.id)
         browser.observe(staleRows, for: expanded)
         check(browser.days.isEmpty && browser.anchor == nil && browser.scrollTarget == nil && browser.frames.isEmpty)
-        print("PASS: stale History preferences rejected across Collapse All, day collapse and filter changes")
+        print("PASS: stale History measurements rejected across Collapse All, day collapse and filter changes")
     }
 
     @MainActor static func historyDaysChecks() async throws {
@@ -1157,6 +1157,7 @@ enum LogUXFixture {
         // Deferred results arrive through the real bounded inspection queue.
         // No matches in the first batch must not hide the rest of the history.
         let sorted = OperationLogHistoryList.sorted(try await singleStore.history())
+        try await visibleInspectionChecks(sorted, store: singleStore)
         let delayed = sorted.filter { $0.finish?.eventType == "completed" }.prefix(4)
             + sorted.filter { $0.finish?.eventType == "failed" }
         let headers = delayed.map { OperationLogHistory(id: $0.id, header: $0.header, finish: nil, incomplete: true, needsInspection: true) }
@@ -1241,6 +1242,54 @@ enum LogUXFixture {
         print("PASS: 500 operations across \(days) day(s), oldest accessible, deferred 4+1, rotation invalidates selected Report")
     }
 
+    @MainActor static func visibleInspectionChecks(_ entries: [OperationLogHistory], store: OperationLogStore) async throws {
+        let headers = entries.map { OperationLogHistory(id: $0.id, header: $0.header, finish: nil,
+                                                       incomplete: true, needsInspection: true) }
+        let model = OperationLogViewerModel(store: store, target: headers[0].id, readHistory: { headers })
+        defer { model.close() }
+        await model.refreshHistory()
+        await model.waitForReport()
+        let host = NSHostingView(rootView: OperationLogHistoryList(model: model, activeID: nil))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 224, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        defer { window.close() }
+        let browser = model.historyBrowser
+        // Finished rows can grow when durations appear. Record which rows
+        // intersected the clip before each result changed the layout.
+        func historyScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(historyScroll).first
+        }
+        var visible = Set<UUID>()
+        let observation = model.$history.sink { _ in
+            guard let scroll = historyScroll(host) else { return }
+            let viewport = CGRect(origin: .zero, size: scroll.contentView.bounds.size)
+            for entry in headers where browser.frames[.row(entry.id)]?.intersects(viewport) == true {
+                visible.insert(entry.id)
+            }
+        }
+        defer { observation.cancel() }
+        try await waitForLayout(in: host) { !model.history[1].needsInspection }
+        precondition(!model.history[1].needsInspection, "Visible rows must check pending results")
+        // The queue is serial. Once this explicit last entry completes, any
+        // earlier reads scheduled by measuring the table have also finished.
+        model.scheduleInspection(headers.last!)
+        try await waitForLayout(in: host) { !model.history.last!.needsInspection }
+        precondition(!model.history.last!.needsInspection && browser.visible.count == headers.count)
+        let inspected = Set(model.history.dropLast().filter { !$0.needsInspection }.map(\.id))
+        precondition(visible.contains(headers[1].id) && !visible.contains(headers.last!.id)
+                     && inspected.isSubset(of: visible), "Sizing an expanded day must leave offscreen journals unread")
+        print("PASS: expanded History measures metadata and reads only visible or explicitly requested journals")
+    }
+
+    // AppKit table rows and cells expose their children through AXChildren.
+    @MainActor static func axChildren(_ view: AnyObject) -> [Any] {
+        view.accessibilityChildren?() ?? (view.accessibilityAttributeValue?(.children) as? [Any]) ?? []
+    }
+
     @MainActor static func historyBoundaryChecks(_ model: OperationLogViewerModel, store: OperationLogStore) async throws {
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let prior = NSApp.accessibilityAttributeValue(enhanced)
@@ -1266,13 +1315,32 @@ enum LogUXFixture {
         func button(_ view: AnyObject, for id: String, depth: Int = 0) -> AnyObject? {
             guard depth < 40 else { return nil }
             if view.accessibilityIdentifier?() == id && view.accessibilityRole?() == .button { return view }
-            return (view.accessibilityChildren?() ?? []).lazy.compactMap {
+            let rows = (view as? NSTableView)?.accessibilityAttributeValue(.visibleRows) as? [Any]
+            let children = rows ?? axChildren(view)
+            return children.lazy.compactMap {
                 button($0 as AnyObject, for: id, depth: depth + 1)
             }.first
         }
-        func fullyVisible(_ anchor: LogHistoryAnchor) -> Bool {
-            guard !model.historyLoading, currentLayout(), let frame = browser.frames[anchor] else { return false }
-            return frame.height > 0 && frame.minY >= -1 && frame.maxY <= history.contentView.bounds.height + 1
+        guard let table = history.documentView as? NSTableView else {
+            preconditionFailure("Missing native History table")
+        }
+        if model.history.count == 500 && browser.days.count == 1 { history.scrollerStyle = .legacy }
+        let clip = history.contentView
+        func accessible(_ id: UUID, selected: Bool = false) -> AnyObject? {
+            guard !model.historyLoading, let item = button(host, for: id.uuidString),
+                  item.isAccessibilityEnabled?() == true, let frame = item.accessibilityFrame?(), !frame.isEmpty else { return nil }
+            let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
+            guard viewport.insetBy(dx: -1, dy: -1).contains(frame) else { return nil }
+            let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+            let row = table.row(at: table.convert(point, from: nil))
+            guard row >= 0, let measured = browser.frames[.row(id)], !measured.isEmpty,
+                  measured.minY >= -1, measured.maxY <= clip.bounds.height + 1 else { return nil }
+            if selected {
+                guard row == table.selectedRow, model.selectedID == id,
+                      let rows = table.accessibilityAttributeValue(.selectedRows) as? [AnyObject], rows.count == 1,
+                      button(rows[0], for: id.uuidString) != nil else { return nil }
+            }
+            return item
         }
         func visible(_ anchor: LogHistoryAnchor) -> Bool {
             guard !model.historyLoading, currentLayout(), let frame = browser.frames[anchor] else { return false }
@@ -1286,17 +1354,27 @@ enum LogUXFixture {
         func revealAndSelect(_ id: UUID) async throws {
             let anchor = LogHistoryAnchor.row(id)
             browser.setAll(false)
-            func collapsed() -> Bool { currentLayout() && browser.expanded.isEmpty && browser.frames[anchor] == nil }
+            func collapsed() -> Bool {
+                currentLayout() && browser.expanded.isEmpty && browser.frames[anchor] == nil
+                    && table.numberOfRows == browser.days.count && button(host, for: id.uuidString) == nil
+            }
             try await waitForLayout(in: host, until: collapsed)
             precondition(collapsed(), "Collapse All must remove the operation rows")
             browser.reveal(id)
-            try await waitForLayout(in: host) { fullyVisible(anchor) && button(host, for: id.uuidString) != nil }
-            guard fullyVisible(anchor), let item = button(host, for: id.uuidString) else {
+            // The first expanded table layout must already contain the target.
+            // SwiftUI can deliver the changed model on a later event-loop turn.
+            try await waitForLayout(in: host) { table.numberOfRows > browser.days.count }
+            precondition(currentLayout() && visible(anchor), "Reveal did not scroll during layout. \(layoutDetails(for: anchor))")
+            try await waitForLayout(in: host) { accessible(id) != nil }
+            guard let item = accessible(id) else {
                 preconditionFailure("History must reveal the entire operation row \(id). \(layoutDetails(for: anchor))")
             }
             precondition(item.accessibilityPerformPress?() == true && model.selectedID == id,
                          "Revealed operation \(id) must be selectable")
             await model.waitForReport()
+            try await waitForLayout(in: host) { accessible(id, selected: true) != nil }
+            precondition(accessible(id, selected: true) != nil && model.canReport && model.report.activity.header?.storageID == id,
+                         "Selection, AX button and readable journal must agree for \(id)")
         }
         try await revealAndSelect(first)
         try await revealAndSelect(last)
@@ -1305,15 +1383,15 @@ enum LogUXFixture {
         let middle = model.history[model.history.count / 2].id
         let middleRow = LogHistoryAnchor.row(middle)
         browser.reveal(middle)
-        let clip = history.contentView
-        func middleAvailable() -> Bool {
-            guard fullyVisible(middleRow), let item = button(host, for: middle.uuidString),
-                  item.isAccessibilityEnabled?() == true, let frame = item.accessibilityFrame?(), !frame.isEmpty else { return false }
-            let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
-            return viewport.insetBy(dx: -1, dy: -1).contains(frame)
-        }
+        func middleAvailable() -> Bool { currentLayout() && accessible(middle) != nil }
         try await waitForLayout(in: host, until: middleAvailable)
         precondition(middleAvailable(), "History must show the accessible middle operation \(middle). \(layoutDetails(for: middleRow))")
+        for size in [NSSize(width: 1080, height: 640), NSSize(width: 800, height: 500)] {
+            window.setContentSize(size)
+            try await waitForLayout(in: host) { host.bounds.size == size && middleAvailable() }
+            precondition(host.bounds.size == size && middleAvailable() && model.selectedID == last && model.canReport,
+                         "Resize lost the middle row or selected Report. \(layoutDetails(for: middleRow))")
+        }
         guard let position = browser.anchor, visible(position) else {
             preconditionFailure("History must observe a visible anchor before filtering. \(layoutDetails(for: browser.anchor ?? middleRow))")
         }
@@ -1327,13 +1405,22 @@ enum LogUXFixture {
         check(browser.count == 0 && browser.hidden(last) && model.canReport)
         browser.setFilter(.init(), selected: last)
         func restoredPosition() -> Bool {
-            browser.scrollTarget == position && browser.anchor == position && visible(position)
+            browser.scrollTarget == position && browser.anchor == position && visible(position) && middleAvailable()
         }
         try await waitForLayout(in: host, until: restoredPosition)
         precondition(restoredPosition(), "History must restore the observed anchor \(position). \(layoutDetails(for: position))")
         precondition(browser.expanded == expanded && model.selectedID == last && model.canReport,
                      "Filter reset must restore the expanded days and retain operation \(last) with its Report")
-        print("PASS: first and last History operations selectable after Collapse All, filter reset restores position and selection")
+        guard let item = accessible(middle), item.accessibilityPerformPress?() == true else {
+            preconditionFailure("The restored middle operation must remain accessible and selectable")
+        }
+        await model.waitForReport()
+        try await waitForLayout(in: host) { accessible(middle, selected: true) != nil }
+        precondition(accessible(middle, selected: true) != nil && model.canReport, "Middle selection lost after reset")
+        model.openReport()
+        check(model.diagnosticRequest?.id == middle)
+        model.diagnosticRequest = nil
+        print("PASS: first, last and middle History AX selections, Collapse All, resize, filter restoration and Report")
     }
 
     @MainActor static func oneWindowChecks() async throws {
@@ -1669,8 +1756,7 @@ enum LogUXFixture {
         await model.refreshHistory()
         precondition(model.history.count == 48, "Refresh must load 48 operations, found \(model.history.count)")
         precondition(model.selectedID == oldest, "Refresh must retain \(oldest), found \(String(describing: model.selectedID))")
-        // restore() assigns the requested anchor before SwiftUI scrolls. Wait
-        // for the clip view and row preferences to reflect the refreshed list.
+        // The restored anchor must be backed by the refreshed table and clip geometry.
         func restoredGeometry() -> Bool {
             browser.observedScrollRequest == browser.scrollRequest && browser.frames != previousFrames
                 && abs(history.contentView.bounds.minY - previousOffset) > 1 && visible(anchor)
@@ -1901,7 +1987,7 @@ enum LogUXFixture {
 
         func elements(_ view: AnyObject, depth: Int = 0) -> [AnyObject] {
             guard depth < 40 else { return [] }
-            return [view] + (view.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject, depth: depth + 1) }
+            return [view] + axChildren(view).flatMap { elements($0 as AnyObject, depth: depth + 1) }
         }
         func buttons() -> [AnyObject] {
             elements(window.contentView!).filter { $0.accessibilityRole?() == .button || $0.accessibilityRole?() == .link }
@@ -2200,6 +2286,12 @@ enum LogUXFixture {
                 try await key(36, "\r")
                 check(browser.expanded == [selectedDay])
                 try await key(49, " ")
+                check(browser.expanded.isEmpty)
+                let nextDay = browser.days[browser.days.firstIndex { $0.id == selectedDay }! + 1].id
+                try await key(125, "\u{f701}")
+                try await key(124, "\u{f703}")
+                check(browser.expanded == [nextDay] && model.generation == original && model.canReport)
+                try await key(123, "\u{f702}")
                 check(browser.expanded.isEmpty)
                 try await command("Expand All")
                 check(browser.visible.count == 100)
