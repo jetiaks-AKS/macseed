@@ -2686,8 +2686,8 @@ private struct CaptureRefinementHost: View {
         print("PASS: Result-only neutral Unverified/questionmark.circle; other colors/symbols and global Unverified unchanged; one Rebuild Cancelled render")
     }
 
-    @MainActor static func summaryMetricVisibilityChecks() async throws {
-        _ = NSApplication.shared; NSApp.appearance = NSAppearance(named: .aqua)
+    @MainActor static func summaryMetricVisibilityChecks(evidenceOnly: Bool = false) async throws {
+        if !evidenceOnly { _ = NSApplication.shared; NSApp.appearance = NSAppearance(named: .aqua) }
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("macseed-summary-metrics-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: fixture) }
         for folder in ["modules/core/application-interface", "config", "home", "tmp"] {
@@ -2728,6 +2728,43 @@ private struct CaptureRefinementHost: View {
         precondition(runtime.state == .completed)
         let result = RestoreExecutionPresentation(runtime: runtime, payload: payload, expectedID: planID)
         precondition(result.outcome == .clean && result.findings.isEmpty)
+        func predicatePayload(_ rows: [CoreJSON], count: Int = 3) -> [String: CoreJSON] {
+            var copy = payload, verification = payload["verification"]!.object!
+            verification["selected_count"] = .integer(count)
+            verification["verified_count"] = .integer(count)
+            verification["details"] = .object(["status": .string("complete"), "verification_records": .array(rows)])
+            copy["verification"] = .object(verification)
+            return copy
+        }
+        let repository = ["worktree", "origin", "branch"].enumerated().map { index, predicate in
+            CoreJSON.object(["domain": .string("git-repositories"), "item_id": .string("repository-1"),
+                "record_id": .string("v:\(index)"), "predicate": .string(predicate),
+                "support": .string("supported"), "conformity": .string("verified")])
+        }
+        let distinct = predicatePayload(repository)
+        precondition(RestoreExecutionPresentation(runtime: runtime, payload: distinct, expectedID: planID).outcome == .clean)
+        let receipt = CoreJSON.object(["domain": .string(CoreRestorePreparation.secureDomain),
+            "item_id": .string(CoreRestorePreparation.secureItem), "record_id": .string("v:secure:0"),
+            "predicate": .string("identity_set_matches_package"), "support": .string("supported"), "conformity": .string("verified")])
+        let pair = CoreJSON.object(["domain": .string(CoreRestorePreparation.secureDomain),
+            "item_id": .string("opaque:key"), "record_id": .string("v:3"),
+            "predicate": .string("identity_pair_matches_package"), "support": .string("supported"), "conformity": .string("verified")])
+        let imported = RestoreVerificationSummary(payload: predicatePayload(repository + [pair, receipt], count: 4))
+        precondition(imported.selectionVerified && imported.verified == 4)
+        var repeatOrigin = repository[2].object!
+        repeatOrigin["predicate"] = .string("origin")
+        let repeated = predicatePayload(Array(repository.prefix(2)) + [.object(repeatOrigin)])
+        let duplicate = RestoreExecutionPresentation(runtime: runtime, payload: repeated, expectedID: planID)
+        precondition(runtime.state == .completed && duplicate.outcome == .attention, "Duplicate predicate accepted as clean")
+        precondition(RestoreVerificationSummary(payload: repeated).requirementsTitle != "Verified")
+        precondition(duplicate.structuredEvidence == repeated)
+        var partial = distinct, verification = distinct["verification"]!.object!
+        verification["status"] = .string("incomplete")
+        verification["verdict"] = .string("incomplete")
+        verification["details"] = .object(["status": .string("partial"), "verification_records": .array(repository)])
+        partial["verification"] = .object(verification)
+        let unfinished = RestoreExecutionPresentation(runtime: runtime, payload: partial, expectedID: planID)
+        precondition(unfinished.outcome == .attention && unfinished.structuredEvidence?["verification"] == .object(verification))
         func checkIncomplete(_ change: (inout [String: CoreJSON]) -> Void) {
             var copy = payload, verification = payload["verification"]!.object!
             change(&verification)
@@ -2765,6 +2802,8 @@ private struct CaptureRefinementHost: View {
             let aggregate = RestoreVerificationSummary(payload: copy)
             precondition(aggregate.requirementsTitle == "Verified" && aggregate.overallResult(outcome: .clean) != "OK")
         }
+        print("PASS: Verification predicates, importer receipt, retained evidence and independent process outcome")
+        if evidenceOnly { return }
         let rows = (1...9).map { index in
             TaskItemPresentation(id: "repository-\(index)", item: DisplayItem(id: "repository-\(index)", title: "Repository \(index)", status: .ready, action: "Clone"),
                 state: .completed, executionAction: "Clone", resultLabels: ["Applied", "Verified"])
@@ -8546,6 +8585,7 @@ private struct CaptureRefinementHost: View {
         defer { DesktopTestArtifacts.finish() }
         setbuf(stdout, nil)
         print("CHECK: PresentationTests entry")
+        if CommandLine.arguments.contains("--verification-evidence-only") { try! await summaryMetricVisibilityChecks(evidenceOnly: true); return }
         if CommandLine.arguments.contains("--environment-selection-summary-only") { environmentSelectionSummaryChecks(); return }
         if CommandLine.arguments.contains("--shell-declaration-check-only") { try! shellDeclarationCheckInfoChecks(); return }
         if CommandLine.arguments.contains("--shell-skips-only") { try! shellSkipProtocolChecks(); return }

@@ -7,6 +7,10 @@ Close future gates with the evidence location, revision, host/runtime, selected 
 and result. Preserve accepted evidence and obtain only missing evidence under the
 authorized gate; an interrupted run is not a full PASS and does not justify broad reruns.
 
+**Next implementation:** [Stage 17 autonomous distribution](#distribution-prerequisites-and-packaged-runtime-16k--stage-17).
+The Stage 16 cases below are retained qualification gates. Run the comprehensive
+matrix against the packaged candidate before Alpha / Early Access.
+
 For each functional checkpoint, apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise).
 Define what Capture discloses before Bundle save and what Preview, Verification
 and Check can establish when only part of the environment is supported.
@@ -41,8 +45,9 @@ and [open dependency cases](docs/toolkit/CONFIGURATION.md#remaining-shell-recove
 
 ## Developer Environment Integration
 
-- [ ] Complete the [isolated Git-over-SSH qualification gate](#ssh-environment-completion--developer-environment-closure)
-  with a real transport during Final Qualification.
+The [isolated Git-over-SSH gate](#ssh-environment-completion--developer-environment-closure)
+covers real transport for this integration.
+
 - [ ] Investigate the intermittent HomebrewLaunchTests deadline from CI #198 attempt 1
   during Final Qualification. Attempt 2 passed; the cause remains unresolved.
 
@@ -61,7 +66,7 @@ separate implemented Core Capture/Restore from remaining capability and real-Mac
   separately with confirmed Missing/Different and no Apply; all-matching results
   intentionally offer no handoff. Prior independent GUI acceptance does not close this gate.
 - [ ] Qualify full SIGTERM reconciliation/recovery and successful fresh re-entry
-  after the [Stage 3C reconciliation implementation](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary),
+  under the [Stage 3C contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary),
   beyond the accepted fail-closed fence. Inspect retained uncertainty and reconcile
   only with sufficient evidence before fresh Preview/Execute, Verification and no-op;
   blocked retry is not completed recovery. No automatic journal clearing or rollback.
@@ -72,27 +77,11 @@ SSH/filter/LFS support, and bounded Core acceptance does not close Workspace or 
 
 ## Consolidated test/CI stabilization
 
-The [successful CI #127 baseline](ROADMAP.md#product-direction-native-ui-alignment-and-later-ci-baselines)
-supersedes the earlier CI #123/#124 failure notes. The Capture event-count repair
-is already present in `a1fa2a5`; it checks exact inventory correspondence rather
-than a fixed count. Those historical failures are not current open defects.
-
-The consolidated evidence assessment is accepted; no repair task remains from
-those failures. Run additional canonical validation for identified gaps or changes,
-without weakening assertions, skipping tests or changing workflows merely to obtain PASS.
-
 - [ ] Investigate intermittent Shell Settings pixel comparisons in
   `CaptureTests --settings-presentation-only`. During local CI #206 repair,
   the History icon differed in Light mode and a diagnostic run found a
   selection header mismatch. The same strict checks later passed. The cause
   remains unknown. Preserve exact pixel equality for both comparisons.
-
-- [ ] Stabilize Secure Restore test runtime after [CI #153](https://github.com/jetiaks-AKS/macseed/actions/runs/42480406327).
-  The suite exceeded its approximately 750-second deadline (752.009s including termination),
-  independently of the stale capabilities assertion. Inspect per-case timing and
-  cleanup evidence before a bounded optimization or partition change; do not
-  raise timeouts blindly. The SSH checkpoint validates selected cases only and
-  does not close this hosted runtime gate.
 
 <a id="secure-ssh-desktop-16h"></a>
 
@@ -230,8 +219,9 @@ broader Git and macOS 27 gates below remain separate from that completed repair 
 
 - [ ] Complete manual Native acceptance of [Logging & Diagnostics](docs/qualification/README.md#hosted-ci-216)
   after authorization. Check immediate
-  Quit and relaunch, history under load, Important and All, report-only incident
-  attribution, accessibility, copy and the Save panel.
+  Quit and relaunch, History under load, grouping, filters, retention, scrolling,
+  Summary and All events, report-only incident attribution, accessibility,
+  copy and the Save panel including cancellation and errors.
 - [ ] Decide technical-log retention limits and unresolved-incident protection
   before enabling automatic removal. Preserve existing operator history.
 - [ ] Qualify native installer Stop timing and detached/privileged process
@@ -242,8 +232,9 @@ broader Git and macOS 27 gates below remain separate from that completed repair 
   admission does not qualify every native lifecycle; App Store installation is
   manual and outside Core's installer cancellation boundary.
 - [ ] Qualify application Restore's VS Code CLI absolute budgets, real owned-process
-  termination and, after [Stage 3C implementation](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary),
-  durable re-entry/reconciliation; interrupted installs remain
+  termination and durable re-entry under the
+  [Stage 3C contract](docs/core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary).
+  Interrupted installs remain
   fail-closed even after observed tree termination. Fixtures do not qualify detached workers or
   external services.
 - [ ] Real-Mac qualify implemented application clone budgets, SSH transport,
@@ -261,13 +252,9 @@ broader Git and macOS 27 gates below remain separate from that completed repair 
   deadlines alone do not establish a stall.
 - [ ] Independently qualify a real approximately 180-second no-progress watchdog
   stall, owned descendant termination and continued independent work.
-The 52 formerly standalone Python methods were admitted to mandatory Full CI;
-[CI #163](https://github.com/jetiaks-AKS/macseed/actions/runs/42974858672) passed at
-`7709d56`. This closes that execution-evidence gap, not the separate native/GUI
-release gates below. Preserve every registered test and existing scheduling;
-Fast/Full CI separation is deferred. [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1)
-is not automatically closed. The [historical admission report](docs/qualification/TEST-SUITE-AUDIT-2026-11-10.md#mandatory-admission-follow-up--11-november-2026)
-remains unchanged; current inventory belongs to CONTRIBUTING.
+
+Keep the separate [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1)
+gates below in addition to the [mandatory inventory](CONTRIBUTING.md#focused-feedback-and-ci).
 
 - [ ] **Before release — separate standalone native integration gate:** explicitly
   decide and document enforceable qualification for
@@ -290,6 +277,8 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
 
 ## Distribution prerequisites and packaged runtime (16K / Stage 17)
 
+Follow the [Stage 17 delivery boundary](docs/DISTRIBUTION.md#delivery-boundary).
+
 - [ ] Implement/qualify a managed private writable Core workspace for root-relative
   logs and configuration; preserve read-only signed resources and the controlled
   child environment. Current bundled workflow roots are rejected.
@@ -298,14 +287,18 @@ remains unchanged; current inventory belongs to CONTRIBUTING.
 - [ ] Sign nested age/runtime before the outer app with Developer ID and configure
   Hardened Runtime; bind post-signing helper integrity to verified upstream bytes
   and the release identity without weakening runtime validation.
-- [ ] Complete notarization, stapling, DMG and downloaded-app Gatekeeper checks.
-- [ ] Qualify packaged Capture → Restore → Verify and read-only Saved Environment
-  Status on clean Apple Silicon.
+- [ ] Complete notarization, stapling and DMG delivery.
+
+### Packaged checks during Final Comprehensive Qualification
+
+- [ ] Validate Gatekeeper after download and installation.
+- [ ] Qualify packaged Capture → Rebuild → Verify → read-only Check → no-op
+  on clean Apple Silicon against the same saved environment.
 - [ ] Qualify Intel runtime/E2E separately before claiming support, if included.
 - [ ] Validate Operation Logs, interruption details and Diagnostic Report privacy /
   exact snapshot export in the signed/notarized app and clean-Mac flows.
-- [ ] Manually verify Diagnostic Report Save panel cancellation/error handling and
-  user-driven scrolling; programmatic byte-identity/TextKit tests are not these gates.
+  Include the [manual Native checks](#cancellation-recovery-and-runtime-reliability)
+  for user-driven scrolling and Save panel behavior.
 
 ## Settings and future application updates
 

@@ -12,14 +12,18 @@ Stage 16 implements the application's Core/runtime integration contract.
 Stage 17 proves that the distributed application contains the runtime and works
 outside the developer checkout.
 
-- Bundle Core, Python/runtime and resources; separate signed read-only files from
-  user-writable state.
+- First provide a managed private writable Core workspace for configuration and
+  logs. Integrate checkout-independent Core, Python/runtime and secure tools,
+  keeping signed resources read-only and the child environment controlled.
+  The current [explicit Settings recovery procedure](toolkit/CONFIGURATION.md#recovery-before-vs-code-settings-exchange)
+  uses a checkout. Its development evidence does not qualify packaged recovery.
   Include `modules/core/logger/technical.py` beside `logger.sh`. The development
   runtime resolves both from the checkout. No independent packaged Core collector
   exists yet. Verify the signed inventory, writer launch with bundled Python,
   private writable placement and failure isolation without the checkout.
-- Apply Developer ID signing to the app and nested executables, enable Hardened
-  Runtime and justify required entitlements.
+- Then sign nested components before the outer app with Developer ID, bind
+  helper integrity to authenticated release metadata, enable Hardened Runtime
+  and justify required entitlements.
 - Complete notarization, stapling and DMG delivery; validate Gatekeeper after
   download and installation in Applications.
 - Qualify runtime placement, dependencies, permissions, temporary state and
@@ -205,10 +209,11 @@ integrity qualification; Settings diagnostics reuse that single runtime policy.
 ```text
 Configured Mac → Capture → private Bundle transfer
 → clean Mac → install Macseed.app → Preview / prerequisites
-→ confirm Restore → selected Secure Restore → Verify → explicit Compare
+→ confirm Rebuild → selected Secure Restore → Verify → read-only Check → repeat/no-op
 ```
 
-Also qualify missing dependencies → external installation → Check Again → new
+Run this packaged flow during [Final Comprehensive Qualification](../ROADMAP.md#current-practical-execution-order)
+against the same saved environment. Also qualify missing dependencies → external installation → Check Again → new
 Preview → confirmation, plus cancellation, conflicts, partial failure and retry.
 Repeated identical Restore should skip matching supported state. Mock and local
 Core tests do not replace packaged qualification.

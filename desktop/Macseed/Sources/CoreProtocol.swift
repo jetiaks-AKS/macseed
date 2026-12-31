@@ -604,7 +604,8 @@ struct CoreEventStream {
             throw CoreRuntimeError.invalidLifecycle
         }
         guard let data = event.data else { return }
-        for key in ["read_only", "publication_started", "publication_occurred", "target_mutation_may_have_started",
+        for key in ["prepared_plan_id", "prepared_capture_id", "read_only",
+                    "publication_started", "publication_occurred", "target_mutation_may_have_started",
                     "unknown_consequences", "independent_work_completed", "execution_status", "bootstrap_status",
                     "secure_restore_status", "warning_count", "error_count", "verification", "comparison",
                     "records", "comparison_records", "extra", "summary", "selected_item_counts",

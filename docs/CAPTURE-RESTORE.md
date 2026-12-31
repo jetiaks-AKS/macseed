@@ -173,6 +173,13 @@ supported scalar Git settings with ordinary value drift are planned changes:
 Restore writes the saved value, verifies it and then converges to Already Matches.
 Unselected settings remain untouched; observation errors never mean absence.
 
+For interrupted operations, [Stage 3C](core/APPLICATION-INTERFACE.md#stage-3c-reconciliation-boundary)
+requires collection and ownership evidence before a fresh Rebuild can proceed.
+An interrupted VS Code Settings replacement has a separate
+[explicit recovery procedure](toolkit/CONFIGURATION.md#recovery-before-vs-code-settings-exchange)
+for a proven pre-exchange observation. Recovery preserves the settings and
+backup and requires a fresh Preview. Check and Preview never clear either fence.
+
 Application Prepare returns a plan and prerequisites. Execute rebuilds them and
 rejects a stale ID before publication. External prerequisite resolution requires
 Refresh Preview and confirmation of the new plan. Desktop offers Fix Issues… for

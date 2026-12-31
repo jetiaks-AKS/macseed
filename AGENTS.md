@@ -6,8 +6,14 @@ Macseed reconstructs supported environment state: **Capture → Rebuild → Veri
 Core owns Discovery, Generated Configuration, Selection / Blueprint, Preview,
 Bootstrap, Verification, Comparison, Bundle and Secure Migration. The official CLI
 is implemented; native SwiftUI Desktop consumes the same Core. Core/CLI 3.4.0
-includes completed Stage 15 Protocol V1. Desktop Stage 16 is in progress: supported
-16B–16G flows, final Restore Result/Visual Unification and Stage 16J diagnostics are
+includes completed Stage 15 Protocol V1. **Stage 16 functional implementation is
+complete. Qualification remains open.** The next implementation checkpoint,
+when authorized, is [Stage 17 autonomous distribution](docs/DISTRIBUTION.md#delivery-boundary).
+Start with a managed private writable Core workspace, checkout-independent
+Core, bundled Python/runtime and secure tools. Keep signed resources read-only.
+Signing, nested integrity, notarization, stapling and DMG delivery follow.
+
+Supported 16B–16G flows, final Restore Result/Visual Unification and Stage 16J diagnostics are
 implemented; Result UI and controlled Graceful Stop cases are manually accepted.
 Performance optimization/opt-in trace is implemented through `c06e530`. Assisted
 App Store Restore is an accepted development milestone: capture requirements,
@@ -35,8 +41,8 @@ Check and Preview item statistics replace its contribution with qualified Host e
 when available, without double counting or changing execution/Result accounting.
 Other qualified requirement identities remain independent in the same hierarchy.
 Rebuild Preview retains ordinary visibility and authoritative plan gates.
-Continuing Homebrew, remaining 16I/16K,
-real interruption recovery and Stage 17 distribution qualification remain open. Existing
+Homebrew, 16I/16K edge cases, real interruption recovery and packaged
+distribution still require qualification. Existing
 durable journals, Stop and safety fences remain implemented. Unified UI Scenario
 Catalog is deferred tooling. B4 Custom Commands, B5 Variables & PATH and B6A Shell Settings have
 controlled real-Mac functional acceptance. The final B6A Native UI is visually
@@ -52,8 +58,7 @@ host-scoped defaults, bounded static preferences, Include graphs and single-hop
 ProxyJump dependencies. Forwarding and multiplexing are configuration data.
 Preserve the independent Git transport gate and keep sockets and listeners
 outside recovery. Operator Native Capture and read-only Check are accepted. Hosted CI #195 passed all nine jobs at
-`90db4ed` for the accumulated SSH patch. Use focused qualification and hosted CI for
-the remaining functional checkpoints. Mixed Native SSH recovery is deferred to
+`90db4ed` for the accumulated SSH patch. Mixed Native SSH recovery is deferred to
 comprehensive Final Qualification before Alpha / Early Access.
 Git Configuration Completion and bundled age v1.4.0 passed all nine jobs in CI #198
 on attempt 2 at `b0850d7`. Developer Environment Integration passed all nine hosted
@@ -64,14 +69,19 @@ Stage 3C hosted qualification. Functional scope is frozen until Alpha / Early Ac
 The December 16 Logging & Diagnostics Audit is accepted. [CI #216](docs/qualification/README.md#hosted-ci-216)
 passed all nine jobs at `bd94b8c`, qualifying Corrective A Core safety, Corrective B
 Native and Recovery and the completed Logging & Diagnostics work. Keep Operation
-Logs development closed. Preserve manual Native, real-Mac interruption and
+Logs and History development closed. The [final Stage 16 record](docs/qualification/README.md#stage-16-final-implementation)
+separates the owner-confirmed hosted baseline at `e54e6f1` from local A1/A2
+validation. Preserve preparation ID consistency, unique Verification predicates
+and independent effect evidence. Preserve manual Native, real-Mac interruption and
 recovery, independent security and packaged clean-Mac gates.
 Obtain the product owner's decision before deferring an approved
 priority or advancing to another major stage. Fast/Full CI separation is deferred; retain all
 mandatory coverage. Follow the current
 [execution order](ROADMAP.md#current-practical-execution-order), one checkpoint
 at a time without unrelated task hopping; historical slice IDs are unchanged.
-Stage 17 owns packaging and clean-Mac qualification.
+Final Comprehensive Qualification follows distribution implementation.
+Keep Alpha / Early Access, Commercialization and Licensing, Release Security
+Qualification and public 1.0 in that order.
 
 The D1–D4/R5 repair queue is accepted within documented implementation and
 automated integration boundaries; Roadmap records the baseline and successful CI.

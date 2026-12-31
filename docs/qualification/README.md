@@ -17,7 +17,10 @@ Attempt 1 passed lint, Desktop and regression shards 1 and 4; shards 2 and 3 wer
 cancelled. Attempt 2 reran shards 2 and 3 and the aggregate validation, retaining
 the other successful jobs. This qualifies the configured inventory, not the
 standalone coverage and release gates tracked in [TODO](../../TODO.md#cancellation-recovery-and-runtime-reliability).
-The subsequent optimization checkpoint remains **HOSTED NOT YET VERIFIED**.
+[Secure Restore case partitioning](FULL-CI-PHASE1-2026-11-10.md#core-scheduling-and-timing)
+replaced the single suite budget that expired in [CI #153](https://github.com/jetiaks-AKS/macseed/actions/runs/42480406327).
+CI #161 covered the split inventory. The [subsequent admission checkpoint](TEST-SUITE-AUDIT-2026-11-10.md#mandatory-admission-follow-up--11-november-2026)
+passed Full CI #163 at `7709d56`. Performance targets require separate measurements.
 
 ## Security and privacy audit evidence
 
@@ -411,6 +414,27 @@ the subsequent Operation Logs changes. Manual Native checks, real interruption
 and recovery, independent security review and packaged clean-Mac qualification
 remain open. The separate 512-function Preview case falls outside this run.
 
+## Stage 16 final implementation
+
+The product owner confirmed a successful hosted run for `e54e6f1`. This
+baseline includes [large Shell Preview](#large-shell-preview), [VS Code Settings
+recovery](#vs-code-settings-recovery) and the [History](../DESKTOP.md#viewer-and-history)
+scrolling corrections through native table row positioning. The hosted result
+does not cover the subsequent A1/A2 patch.
+
+On macOS 27.3 arm64, Swift Debug fixtures reproduced both failures against
+the unchanged production sources at `e54e6f1`. Focused local checks passed
+after the corrections.
+
+| Contract | Local evidence |
+| --- | --- |
+| A1 — Protocol V1 | `CoreRuntimeTests --diagnostic-completion-only` rejected conflicting preparation IDs, accepted equal plan IDs and an empty completion, and retained publication and possible mutation evidence. |
+| A2 — Rebuild Verification | Supervised `PresentationTests --verification-evidence-only` rejected repeated predicates with distinct record IDs, accepted different Git predicates, excluded the SSH package receipt from counts and retained partial evidence independently of process completion. |
+| Core controls | Three `RestorePrepareTests.test_verification_summary_*` cases passed under the repository runner, covering contradictory evidence, resolved scopes and predicate sets, and preservation of operation and predecessor evidence. |
+
+Hosted verification of A1/A2 remains separate. These checks do not qualify
+manual Native interaction, real interruptions, packaged recovery or release security.
+
 ## Large Shell Preview
 
 On macOS 27.3 arm64, supervised Debug `RestoreTests --secure-functions-preview-only`
@@ -479,11 +503,13 @@ real power loss, Native and packaged qualification remain separate.
 
 - [Test suite audit and optimization — 2026-11-10](TEST-SUITE-AUDIT-2026-11-10.md) —
   complete source inventory, CI #161 timing evidence, bounded optimizations and
-  focused local validation; optimized hosted Full CI remains unmeasured.
+  focused local validation and subsequent mandatory admission. The hosted
+  performance target remains unverified.
 
 - [Full CI Phase 1 — 2026-11-10](FULL-CI-PHASE1-2026-11-10.md) — focused fixes,
   bounded Desktop diagnostics, native mouse-tracking correction and case scheduling;
   the configured hosted follow-up completed successfully in CI #161 as recorded above.
 - [SSH Core E2E — 2026-11-10](SSH-E2E-2026-11-10.md) — partial
   qualification, focused convergence and Capture privacy follow-ups;
-  positive Git-over-SSH and native/hosted gates remain open.
+  real Git-over-SSH and mixed Native qualification remain open. See
+  [Roadmap](../../ROADMAP.md#current-practical-execution-order) for subsequent hosted checkpoints.

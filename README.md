@@ -78,7 +78,8 @@ Performance optimization and an opt-in private trace are implemented through
 `c06e530`; individual real-Mac measurements and limits are recorded in
 [Desktop qualification](docs/DESKTOP.md#recent-restore-qualification-and-performance).
 
-**Stage 16 remains open.** Assisted App Store Restore is an accepted development
+**Stage 16 functional implementation is complete. Qualification remains open.**
+Assisted App Store Restore is an accepted development
 milestone: capture requirements, select/preview, install manually in Apple App Store
 and refresh Core verification. Confirmed identity overlap uses Cask-first precedence;
 automatic MAS development is archived on `archive/mas-automatic-restore-v4`.
@@ -89,11 +90,11 @@ SSH → Git dependencies are implemented. Unified Developer UI is visually accep
 SSH Configuration v3–v5 is implemented and audited. Operator Native Capture and
 read-only Check are accepted. Hosted CI #195 passed all nine jobs for the SSH checkpoint.
 Mixed Native SSH recovery belongs to Final Qualification before Alpha / Early Access.
-Continuing Homebrew qualification, remaining completion/runtime qualification and
-Stage 3C durable recovery remain open. Stage 17 packaged
-clean-Mac qualification and Early Access
-precede **Macseed 1.0**, the first complete Desktop product release. See the
-[Current Execution Order](ROADMAP.md#current-practical-execution-order). The CLI
+Stage 3C recovery permits fresh Rebuild with verified collection and ownership
+evidence. Real interruption, Homebrew Installer and Native lifecycle checks
+remain open. Stage 17 autonomous distribution comes next, followed by comprehensive
+qualification before Alpha / Early Access. The [Current Execution Order](ROADMAP.md#current-practical-execution-order)
+lists the remaining gates for **Macseed 1.0**, the first complete Desktop release. The CLI
 remains supported and released toolkit/CLI history is preserved.
 
 ## Documentation

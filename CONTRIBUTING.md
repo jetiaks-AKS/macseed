@@ -122,8 +122,8 @@ The admitted Graceful Stop (23), cancellation mocks (10) and external SSH identi
 once in the mandatory Desktop job, outside the Core inventory. Registration is
 implemented and [Full CI #163](https://github.com/jetiaks-AKS/macseed/actions/runs/42974858672)
 passed at `7709d56`, including all 52 additions. Separate native/GUI release gates
-under [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1) remain open. The
-subsequent SSH and Shell checkpoints require their own qualification.
+under [Issue #1](https://github.com/jetiaks-AKS/macseed/issues/1) remain open.
+[Roadmap](ROADMAP.md#current-practical-execution-order) records later hosted checkpoints.
 `--list` prints the selected plan
 and all partitions as JSON without executing tests. Four CI runners use longest
 estimated work first to balance whole suites and independent methods from
@@ -287,12 +287,15 @@ are disposable. The stage stays visible as passed/failed/not-run in Desktop summ
 with exact method statuses in the runner output. Each Desktop shard retains the
 45-minute job cap. Both prepare their own Debug app/runtime and shared test module;
 this deliberately duplicates build work instead of sharing mutable test artifacts.
-The split is locally validated; hosted shard durations and full completion remain
-unqualified until a new approved publication is measured.
+Subsequent hosted runs including [CI #216](docs/qualification/README.md#hosted-ci-216)
+passed both partitions. Performance targets still require measured timings.
 Capture/Restore keep `--no-renders`. Debug tests compile their common production
 sources once per invocation as an internal, testable Swift module, retaining
 `-Onone`, `-g`, `DEBUG` and whole-module compilation. Ten test executables link that
 object; the two Core transport/storage executables keep their smaller source sets.
+Compile the shared module and test executables with `-D MACSEED_TESTS`.
+The shared log store then denies access to live history and preferences.
+Use temporary stores and isolated preference domains for recording tests.
 Generated import wrappers preserve original source locations. There is no persistent
 binary/result cache; compile failure stops execution. App and Release builds keep
 their existing source sets and compilation path.

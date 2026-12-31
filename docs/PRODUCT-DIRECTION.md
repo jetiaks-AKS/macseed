@@ -275,9 +275,9 @@ for the remaining qualification gates. Stage 3C implements receipt-bound recover
 through fresh Preview and explicit Rebuild. [CI #202](qualification/README.md#stage-3c2-recovery-lifecycle)
 closed hosted qualification for Stage 3C. Functional scope is frozen until
 Alpha / Early Access. The cross-domain Logging & Diagnostics Audit is accepted.
-Its [corrective work](qualification/README.md#logging-and-diagnostics-corrective-b)
-has focused local evidence. Hosted and manual acceptance, Recovery follow-ups
-and the real-Mac and security gates remain open.
+[CI #216](qualification/README.md#hosted-ci-216) qualified Logging & Diagnostics
+A–D and the Core safety and Native recovery corrections. Manual Native,
+real-Mac recovery, packaged and independent security gates remain open.
 
 ### Checkpoint 7 — Stage 17, Early Access and Macseed 1.0
 
@@ -444,15 +444,16 @@ Final Qualification owns the real transport and mixed Native gates.
 
 ## 7. Next action
 
-Shell functional development closed with hosted CI #192. SSH v3–v5 implementation
-and audit are complete. Operator Native Capture and read-only Check are accepted.
-Hosted CI #195 qualified the accumulated SSH patch. [Roadmap](../ROADMAP.md#current-practical-execution-order)
-owns the remaining sequence and the comprehensive pre-Alpha Native gate.
+Stage 16 functional implementation is complete. [Stage 17](DISTRIBUTION.md#delivery-boundary)
+starts with the private writable workspace and checkout-independent bundled
+runtime. [Roadmap](../ROADMAP.md#current-practical-execution-order) owns the
+sequence through Final Comprehensive Qualification, Alpha / Early Access,
+Commercialization and Licensing, Release Security Qualification and Macseed 1.0.
 
 Fast CI / Full CI separation is deferred. Keep mandatory Full CI, its registered
 coverage and existing scheduling unchanged. Use focused regression, security and
 integration checks during functional work; full application-wide Native Desktop,
 packaged clean-Mac, interoperability, interruption and accessibility qualification
 follow functional development and distribution implementation. Existing open gates
-and future proposals are retained. No ordinary checkpoint closes Stage 16, Stage 3C,
-Stage 17 or release readiness, and no GitHub issue is automatically closed.
+and future proposals are retained. Implementation completion alone does not
+establish release readiness or close any GitHub issue.

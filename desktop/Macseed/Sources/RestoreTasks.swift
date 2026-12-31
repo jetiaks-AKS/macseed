@@ -788,6 +788,7 @@ struct RestoreVerificationSummary {
         let facts: [CoreJSON]
         if case .array(let rows) = details?["verification_records"] { facts = rows } else { facts = [] }
         var ids = Set<String>()
+        var predicates = Set<[String]>()
         var packageSeen = false
         var count = 0
         let confirmed = facts.allSatisfy { value in
@@ -795,7 +796,8 @@ struct RestoreVerificationSummary {
                   let item = row["item_id"]?.string, !item.isEmpty,
                   let predicate = row["predicate"]?.string, !predicate.isEmpty,
                   row["conformity"]?.string == "verified", row["support"]?.string == "supported",
-                  let id = row["record_id"]?.string, !id.isEmpty, ids.insert(id).inserted else { return false }
+                  let id = row["record_id"]?.string, !id.isEmpty, ids.insert(id).inserted,
+                  predicates.insert([domain, item, predicate]).inserted else { return false }
             if domain == CoreRestorePreparation.secureDomain && item == CoreRestorePreparation.secureItem {
                 guard !packageSeen, predicate == "identity_set_matches_package" else { return false }
                 packageSeen = true

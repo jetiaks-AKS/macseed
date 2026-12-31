@@ -142,7 +142,8 @@ New Desktop captures use capability 3 for alias/source recovery and explicitly
 negotiated Scripts capability 5 for file transfer. Legacy capability 4 remains
 readable under its original limits. Aliases & Scripts v5 is **Implemented / Real
 GUI E2E Accepted** within the [four-object A/B/C scope](../qualification/SHELL-RECOVERABILITY-2026-11-12.md#real-gui-abc-acceptance--2026-11-15).
-Broader dynamic/managed-source recovery and hosted qualification remain open.
+Broader dynamic/managed-source recovery remains outside this scope.
+See [Roadmap](../../ROADMAP.md#current-practical-execution-order) for Shell hosted qualification.
 
 The capability taxonomy is **Shell → Custom Commands / Variables & PATH / Settings**.
 Capture/Rebuild Selection groups **Aliases & Functions / Scripts** under Custom

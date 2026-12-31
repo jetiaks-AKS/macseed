@@ -1192,7 +1192,9 @@ sequences allow a provisional result. Environment Compare can report a partial
 observation before failure or cancellation. Restore Prepare can be cancelled
 after a Preview arrives during Refresh. Neither sequence authorizes Apply.
 The terminal decides the operation outcome. Repeated snapshot fields such as
-publication, Verification and Comparison must agree. Desktop rejects conflicting
+publication, Verification and Comparison must agree. If both events carry
+`prepared_plan_id` or `prepared_capture_id`, each repeated ID must match.
+An empty `completed` remains valid after a result. Desktop rejects conflicting
 or duplicate results and retains independently observed effects. Unknown additive
 events and optional fields do not change result multiplicity. A successful process
 exit alone cannot establish conformity or journal completeness.

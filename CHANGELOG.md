@@ -259,7 +259,7 @@ The format is based on the principles of **Keep a Changelog**.
   stops subsequent admission at safe checkpoints. Desktop distinguishes request
   delivery, acceptance, refusal and handled stop; Force Stop is a separate confirmed
   emergency action. Controlled Early Cancelled/Partial Stopped cases are accepted;
-  broader installer quiescence and ordinary-Cask durable recovery remain open.
+  broader installer quiescence and real interruption qualification remain open.
 * Private Desktop Operation Logs with bounded retention, restart history and
   safe inactive-log clearing. Collapsible days, daily failure counts and
   operation filters help locate past runs. Switching runs preserves each
@@ -355,6 +355,12 @@ The format is based on the principles of **Keep a Changelog**.
   Native assertions remain mandatory and private Desktop artifacts are not uploaded.
 
 ### Fixed
+
+* Native workflows reject conflicting preparation IDs in Core responses.
+  Rebuild no longer reports full verification when a repeated check inflates
+  the confirmed total.
+* Operation History uses native table row positions to restore the visible
+  day or operation after filtering and layout changes.
 
 * VS Code Settings recovery can now archive an interrupted pre-exchange
   observation and allow a fresh Preview when the original settings and backup

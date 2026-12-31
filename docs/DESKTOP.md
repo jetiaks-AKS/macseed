@@ -5,9 +5,9 @@ Native SwiftUI Desktop is a development client of the same **Core/CLI 3.4.0** as
 Bundle-backed Environment Status and its Restore handoff are implemented. Visually
 accepted Home, Capture, Restore, Environment Status, Settings/About and Stage 16J
 diagnostics are the current foundation. Native UI Alignment is **Visually Accepted**
-by explicit user approval on **2026-11-02**. Stage 16 remains open;
-completed flows do not establish full capability, remaining lifecycle or packaged
-clean-Mac qualification. Stage 16H identity acceptance is recorded under
+by explicit user approval on **2026-11-02**. Stage 16 functional implementation
+is complete. Remaining Native, lifecycle, security and packaged clean-Mac
+qualification stays open. Stage 16H identity acceptance is recorded under
 [Secure interactions](#secure-interactions).
 
 This document owns native presentation, interaction and runtime boundaries.
@@ -1920,7 +1920,11 @@ projection is separate from persistent diagnostic logs and is not a Resume journ
 Process completion, the Verification verdict, record completeness and individual
 results are separate. Overall success requires the current plan, successful
 execution, consistent counts and complete positive Verification evidence.
-Selected predicates must agree with their records. The additional SSH importer
+Selected predicates must agree with their records. Native checks both unique
+record IDs and unique `(domain, item_id, predicate)` combinations in the final
+Verification records. Different predicates for one item count separately.
+A repeated predicate cannot establish overall success, even with a new record ID
+and matching totals. The additional SSH importer
 receipt does not increase that total. Missing, invalid or truncated evidence
 cannot establish overall success. Independently verified requirements remain
 visible even when another step fails. A confirmed failure before process launch
@@ -2497,7 +2501,7 @@ finish proof. The writer syncs the finish body before appending its required
 newline, then checks final sync and close. A later successful read establishes
 which bytes survived. Sequence gaps are legal. An unchecked tail cannot establish
 completeness. A damaged history retains its safe prefix for investigation.
-History, Important, All and Diagnostic Report withhold the finish and derived
+History, Summary, All events and Diagnostic Report withhold the finish and derived
 summaries when the proof fails, including on damage after a parsed finish.
 This local check cannot authenticate a rewrite by the same account.
 
@@ -2576,6 +2580,11 @@ with the same timestamp.
 The information and question mark symbols identify incomplete logs and
 legacy logs of unknown integrity. Their explanations are available in tooltips
 and accessibility labels.
+
+History uses an `NSTableView` for day headers and operation rows. Restoration
+uses native row rectangles and the actual clip view bounds. The observed
+viewport confirms positioning. Manual scrolling remains under user control,
+and measuring rows does not require opening every journal.
 
 The History menu filters by **Capture**, **Rebuild** or **Check** and offers
 an independent **Failed Only** switch. Day counts reflect matching operations.
@@ -2736,7 +2745,7 @@ save cancellation/errors, unavailable/crash-tail sources, close-during-load and
 bounded native rendering of a 6000-record fixture. CI #108 includes the diagnostic
 suites and native PresentationTests. This does not qualify user-driven report
 scrolling, native Save panel interaction or signed/notarized clean-Mac behavior.
-Those checks remain in [TODO](../TODO.md#distribution-prerequisites-and-packaged-runtime-16k--stage-17);
+Those checks remain in [TODO](../TODO.md#cancellation-recovery-and-runtime-reliability).
 Secure Capture and Restore have disposable-key log/report privacy fixtures; broader
 real application and packaged privacy qualification remains open.
 
@@ -2744,12 +2753,12 @@ real application and packaged privacy qualification remains open.
 
 [Roadmap](../ROADMAP.md#stage-16--native-macseed-desktop) owns the historical slice
 IDs and completion table; they are identifiers, not a new execution order. Supported
-16B–16G flows, Result/Visual Unification and 16J diagnostics are implemented;
-16H SSH Identities is completed. SSH Environment Completion's configuration,
+16B–16G flows, 16H SSH Identities, 16I Result, 16J diagnostics and 16K
+development-runtime integration are implemented. SSH Environment Completion's configuration,
 destinations, independent selection and Git dependencies are implemented; joint E2E
 qualification remains open. Unified Developer UI is visually accepted. Secure Check
-is implemented with the saved-state boundary above; its current local validation
-does not establish hosted CI or real-Mac acceptance. Remaining 16I/16K cases and real-Mac recovery qualification stay open.
+is implemented with the saved-state boundary above. Remaining 16I/16K cases
+and real-Mac recovery qualification stay open.
 Accepted UI/controlled Stop checks do not establish universal native lifecycle safety.
 
 The repository Core/external Python runtime is not an installed-app distribution.

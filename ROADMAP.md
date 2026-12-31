@@ -8,6 +8,11 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
 
 ## Current project status
 
+**Stage 16 functional implementation is complete.** The [final corrective
+checks](docs/qualification/README.md#stage-16-final-implementation) passed locally.
+Stage 17 autonomous distribution is the next implementation milestone.
+Native, packaged, real-Mac and security qualification remain open.
+
 - **Completed:** Core/CLI 3.4.0 and Stages 1–15, supported native Capture/Rebuild/Check
   flows, accepted Native UI Alignment, Stage 16J diagnostics and Stage 16H SSH
   identity migration. These are bounded milestones, not a finished Desktop release.
@@ -37,7 +42,7 @@ contracts, [TODO](TODO.md) owns concrete unfinished actions, and
   deliberately removed and restored two aliases and two scripts, ending with
   four Match and a no-op Preview. Independent integrity and final fixture-cleanup
   checks passed. [Evidence and limits](docs/qualification/SHELL-RECOVERABILITY-2026-11-12.md#real-gui-abc-acceptance--2026-11-15)
-  retain partial Shell coverage; hosted/release qualification remains separate.
+  retain partial Shell coverage. Hosted Shell qualification closed with B6B.3.
 - **Retained qualification evidence:** [Full CI #163](https://github.com/jetiaks-AKS/macseed/actions/runs/42974858672)
   passed at `7709d56`, including the 52 admitted Python methods. The SSH presentation
   checkpoint at `7cf6c402` has its own [CI #164](https://github.com/jetiaks-AKS/macseed/actions/runs/43005030411);
@@ -203,8 +208,8 @@ it does not expand this historical acceptance. Stage 17 remains separate.
 
 ## Stage 16 — Native Macseed Desktop
 
-**In Development.** Slice IDs 16A–16K are historical identifiers, not execution
-order. Completed slices retain their supported scope; the entire stage remains open.
+**Implemented — Qualification Open.** Slice IDs 16A–16K are historical identifiers.
+Completed slices retain their supported scope.
 
 Statuses are **Completed**, **Implemented — Qualification Open**, **In Development**,
 **Next**, and **Planned / Deferred**. Implementation completion does not imply all
@@ -214,15 +219,15 @@ manual, security, accessibility, runtime or release gates have passed.
 |---|---|---|
 | 16A — Product / UX contract | Completed | Defined native Protocol V1 client contract; Core remains authoritative |
 | 16B — Native shell and design | Completed | Approved Minimal Premium, navigation, shared components and Debug fixtures |
-| 16C — Runtime and capabilities | Implemented — Qualification Open | Owned Core processes and validated development transport; hardening remains. Checkout-independent packaged writable runtime is planned under Stage 17 |
+| 16C — Runtime and capabilities | Implemented — Qualification Open | Owned Core processes and validated development transport. Stage 17 owns the checkout-independent packaged writable runtime |
 | 16D — Environment Status | Completed | Read-only comparison; Saved Environment reference and Restore handoff accepted |
 | 16E — Capture | Completed | Supported inventory/selection, preparation and publication; secure identities completed under 16H |
 | 16F — Restore preparation | Completed | Supported inspection, selection, prerequisites and fresh Preview |
 | 16G — Restore execution | Implemented — Qualification Open | Core Rebuild/Verification and Assisted App Store Restore; continuing Cask and interruption/re-entry qualification |
 | 16H — Secure SSH Identities | Completed | Accepted 2026-11-05; [identity migration evidence and fixed destinations](#stage-16h-ssh-identities--accepted-2026-11-05) |
-| 16I — Verification and completion | Implemented — Qualification Open | Manually accepted final category/item Result, disjoint confirmed cards and Process/Verification separation; completion edge cases remain |
-| 16J — Logging & Diagnostics | Completed | Typed persistent logs, history, Important/All and immutable Diagnostic Report preview/copy/save; report-panel manual checks and packaged qualification stay separate |
-| 16K — Desktop integration hardening | In Development | Bundle-backed Status completed; runtime, transport, security, accessibility and packaged-state hardening remain |
+| 16I — Verification and completion | Implemented — Qualification Open | Final category/item Result, disjoint confirmed cards and Process/Verification separation manually accepted. Predicate uniqueness locally verified. Real-Mac edge cases remain open |
+| 16J — Logging & Diagnostics | Completed | Typed persistent logs, History, Summary, All events and immutable Diagnostic Report preview/copy/save. Manual checks and packaged qualification stay separate |
+| 16K — Desktop integration hardening | Implemented — Qualification Open | Bundle-backed Status, owned development runtime and consistent Protocol V1 preparation IDs. Transport, lifecycle, security and accessibility qualification remain open |
 
 ### Cross-cutting Desktop milestones and remaining gates
 
@@ -247,7 +252,7 @@ implementations or the closed general D1–D4/R5 Restore audit.
 
 The [Shell contract](docs/toolkit/CONFIGURATION.md#shell--zsh-configuration)
 defines the implemented recovery behavior. Retain its [qualification tasks](TODO.md#shell-qualification)
-alongside the following sequence. Remaining functional checkpoints use focused qualification and hosted CI.
+alongside the following sequence. Steps 1–6 record implemented milestones.
 
 1. **Shell functional completion.** Full mixed Native recovery and guarded cleanup passed.
    [B6B.3 hosted CI #192](docs/qualification/SHELL-INTEGRATIONS-B6B3-NATIVE-PROCEDURE.md) passed on attempt 5 at `282c542`. Packaged clean-Mac qualification belongs to Stage 17.
@@ -278,17 +283,16 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    Core safety, Corrective B Native and Recovery, and the completed Logging &
    Diagnostics work. Manual Native checks, real-Mac interruption and recovery,
    independent security review and packaged clean-Mac qualification remain open.
-6. **Remaining Stage 16 functional completion.** The [512-function Shell and SSH Keys
-   Preview](docs/qualification/README.md#large-shell-preview) passed locally within
-   the existing deadline. Close outstanding implementation
-   gaps in existing supported capabilities, including remaining 16I/16K work, without
-   reopening accepted UI, Assisted Restore or completed D1–D4/R5 behavior. Preserve
-   Homebrew Setup, Workspace, SSH, security, lifecycle and accessibility qualification
-   requirements separately from implementation status.
+6. **Stage 16 final implementation — complete.** The [final checkpoint](docs/qualification/README.md#stage-16-final-implementation)
+   records the hosted baseline for History, large Shell Preview and VS Code
+   Settings recovery, and focused local validation of Native Protocol V1
+   consistency and Verification predicate uniqueness. Retain the accepted UI,
+   Assisted Restore and completed D1–D4/R5 behavior.
 7. **[Stage 17 — autonomous distribution](#stage-17--distribution--clean-mac-e2e).**
-   Implement checkout-independent bundled Core/Python/runtime, a managed writable
-   workspace, signing, notarization and DMG delivery. Packaging implementation does
-   not itself establish clean-Mac or release qualification.
+   Start with the managed private writable workspace, checkout-independent Core,
+   bundled Python/runtime and secure tools, keeping signed resources read-only.
+   Then implement signing, notarization, stapling and DMG delivery.
+   Clean-Mac and release qualification require separate evidence.
 8. **Final comprehensive qualification.** Complete full application-wide Native
    Desktop Capture → Rebuild → Verify → Check → no-op in an isolated macOS account,
    packaged clean-Mac E2E, supported-platform/interoperability matrices, real
@@ -305,10 +309,11 @@ alongside the following sequence. Remaining functional checkpoints use focused q
    technical users with unrestricted functionality and refine recovery and usability from their feedback.
 10. **[Commercialization and Licensing](#commercialization-and-licensing).**
     Qualify the official Free and Pro distribution before public release.
-11. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
+11. **[Release Security Qualification](docs/PRODUCT-DIRECTION.md#mandatory-security-and-privacy-qualification).**
+    Qualify the final Free and Pro candidates after Early Access and commercial
+    integration. Require independent professional human review of critical components.
+12. **[Macseed 1.0](#macseed-10).** Complete release preparation after mandatory
     gates are satisfied, feedback is addressed and supported limits are documented.
-    After Early Access and Commercialization and Licensing, complete Release
-    Security Qualification for the public 1.0 candidate and its packaged editions.
 
 Apply the [product scope criteria](docs/PRODUCT-DIRECTION.md#1-product-promise)
 at each bounded checkpoint. Obtain the product owner's decision before deferring
@@ -363,8 +368,8 @@ remain accepted; the following gates qualify that existing capability.
 safe native HOME/journal isolation was not established), full SIGTERM
 reconciliation/recovery, and [packaged/clean-Mac qualification](#stage-17--distribution--clean-mac-e2e).
 Prior native Status/handoff acceptance remains valid within its independent scope;
-it does not replace the missing same-Bundle GUI gate. Workspace and Stage 16/17
-are not complete. CI #127 supplies successful hosted validation, not these real gates.
+it does not replace the missing same-Bundle GUI gate. CI #127 supplies successful
+hosted validation. Real Workspace and packaged qualification remain open.
 [Configuration](docs/toolkit/CONFIGURATION.md#linked-git-worktree-capability-limits)
 owns the contracts and compatibility limits. Independent-clone fallback is forbidden.
 

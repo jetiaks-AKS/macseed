@@ -164,6 +164,22 @@ private final class SecureTestClock: @unchecked Sendable {
 
         let command = CoreCommand.restoreExecute(path: "/fixture.mbt", disabledGroups: [], includeSecure: false,
                                                  preparedID: String(repeating: "a", count: 64))
+        let plan = CoreJSON.string(String(repeating: "a", count: 64))
+        let other = CoreJSON.string(String(repeating: "b", count: 64))
+        let prepared = encodedEvent(3, "result", data: .object(["prepared_plan_id": plan,
+            "publication_occurred": .bool(true), "target_mutation_may_have_started": .bool(true)]))
+        try check(.restoreExecute, [started, prepared, completed], 0)
+        try check(.restoreExecute, [started, prepared, encodedEvent(9, "completed",
+            data: .object(["prepared_plan_id": plan]))], 0)
+        let conflict = encodedEvent(9, "completed", data: .object(["prepared_plan_id": other]))
+        let mismatched = await run(try fixture(directory, body: script([started, prepared, conflict])), command: command)
+        precondition(mismatched.error == .invalidLifecycle && mismatched.state == .failed && mismatched.latestResult == nil,
+                     "Conflicting prepared_plan_id accepted")
+        precondition(mismatched.publicationOccurred == true && mismatched.mutationMayHaveStarted == true)
+        let capture = encodedEvent(3, "result", data: .object(["prepared_capture_id": plan]))
+        try check(.captureExecute, [started, capture, encodedEvent(9, "completed",
+            data: .object(["prepared_capture_id": other]))], 0, invalid: true)
+        print("PASS: preparation ID consistency and preservation of publication and mutation evidence")
         let publishing = encodedEvent(3, "execution_event", data: .object(["publication_occurred": .bool(true)]))
         let conflicts = [started, publishing, result, encodedEvent(6, "result", data: .object([
             "publication_occurred": .bool(false)])), completed]

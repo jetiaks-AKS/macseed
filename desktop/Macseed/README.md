@@ -5,7 +5,9 @@ and Release run real capabilities through **Capture**, **Rebuild** and **Check**
 Explicit DEBUG design-preview uses samples and launches no Core.
 [Desktop](../../docs/DESKTOP.md) owns UX, runtime and safety contracts;
 [Roadmap](../../ROADMAP.md#current-practical-execution-order) owns implementation order.
-Desktop CI is complete at `411cd712` / CI #108; distribution remains unqualified.
+CI #108 at `411cd712` established the original Desktop baseline. See the
+[Stage 16 implementation record](../../docs/qualification/README.md#stage-16-final-implementation)
+for current evidence. Packaged distribution remains unqualified.
 
 ## Requirements
 
@@ -229,33 +231,36 @@ without builds, syntax checks or runtime tests.
 
 ## Focused Desktop tests
 
-Run already-built harnesses from **desktop/Macseed**: PresentationTests uses
-relative paths. Build the matching configuration first if sources have changed.
+Run matching harnesses from **desktop/Macseed**. Compile tests and shared
+support with `-D MACSEED_TESTS` to isolate Operation Logs and retention
+preferences. Run one relevant selector at a time. Use the existing supervisor
+for rendering suites.
+For example, the following commands check Protocol V1 and Rebuild evidence.
 
 ```bash
 cd desktop/Macseed
-./build/Debug/PresentationTests --workflow-layout-only
-./build/Debug/PresentationTests --workflow-scroll-only
-./build/Debug/PresentationTests --workflow-controls-only
-./build/Debug/PresentationTests --native-controls
-./build/Debug/PresentationTests --preview-expansion-only
+./build/Debug/CoreRuntimeTests --diagnostic-completion-only
+python3 -B ../../scripts/desktop_test_runner.py --timeout 600 \
+  ./build/Debug/PresentationTests --verification-evidence-only
 ```
 
 | Selector | Purpose / limits |
 |---|---|
-| `--workflow-layout-only` | Aggregation, recursive disclosure, count geometry and native viewports; six representative PNGs under ignored `build/Debug/` |
+| `--verification-evidence-only` | Rebuild outcome and Verification records without rendering |
+| `--workflow-layout-only` | Aggregation, recursive disclosure, count geometry and native viewports with disposable renders |
 | `--workflow-scroll-only` | ProductionWorkspace with disposable Protocol fixture; result arrival, native wheel to bottom/back, disclosure and changed Check Again at 1000 × 700 and 1200 × 800 |
 | `--workflow-controls-only` | Leaf indicators, native selection controls, log visibility, status alignment and recursive macOS disclosure |
 | `--native-controls` | Actual NSButton mixed states/actions and checkbox/label bounds; not full-window mouse automation |
 | `--preview-expansion-only` | Bounded Preview expansion probe; `--stress` expands the optional benchmark |
 
-Native tests need WindowServer access. The selectors use fixtures, not real Core
-workflows. For optional Capture/Restore rendering, omit `--no-renders`:
+Native layout tests need WindowServer access. The supervisor owns disposable
+renders. Set `MACSEED_UI_ARTIFACTS` to a task-owned directory only when retention
+is needed. For optional Capture/Restore rendering, omit `--no-renders`.
 
 ```bash
 # Still in desktop/Macseed:
-./build/Debug/RestoreTests "$(cd ../.. && pwd -P)" "$(xcrun --find python3)" --preview-appstore-layout-only
-./build/Debug/CaptureTests "$(cd ../.. && pwd -P)" "$(xcrun --find python3)"
+python3 -B ../../scripts/desktop_test_runner.py ./build/Debug/RestoreTests "$(cd ../.. && pwd -P)" "$(xcrun --find python3)" --preview-appstore-layout-only
+python3 -B ../../scripts/desktop_test_runner.py ./build/Debug/CaptureTests "$(cd ../.. && pwd -P)" "$(xcrun --find python3)"
 ```
 
 These optional render/stress matrices are not additions to the standard gate.
